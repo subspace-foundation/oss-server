@@ -564,7 +564,11 @@ fn start_linkable(global: &str, passwd: &str, early: bool) -> RunningServer {
     let src = MemSource::new([
         ("conf/global.conf", global),
         ("conf/passwd.conf", passwd),
-        ("conf/groupdef.conf", "[default]\ncmd_go = 1\n"),
+        // `?passwd` for everyone: auth_file's own check decides who may
+        (
+            "conf/groupdef.conf",
+            "[default]\ncmd_go = 1\ncmd_passwd = 1\n",
+        ),
         ("conf/staff.conf", ""),
         ("arenas/(default)/arena.conf", "[Team]\nDesiredTeams = 2\n"),
     ]);
@@ -698,6 +702,54 @@ fn a_chat_token_logs_in_as_the_bound_name() {
         std::thread::sleep(Duration::from_millis(20));
     }
     drop(bob);
+    assert!(server.stop().is_some());
+}
+
+/// Waits for a line from the zone that starts with `prefix` and holds
+/// `text`.
+fn ws_wait_for(s: &mut TcpStream, prefix: &str, text: &str) -> String {
+    loop {
+        let line = ws_wait(s, prefix);
+        if line.contains(text) {
+            return line;
+        }
+    }
+}
+
+/// zone-link 0.30.0: a zone MUST NOT count a chat-token login as a
+/// verified password for changes to the account. `?passwd` from a token
+/// login is refused and the name's password stays as it was; from a login
+/// with that password it is set.
+#[test]
+fn a_chat_token_login_cannot_change_the_password() {
+    let server = start_linkable(TOKENS, &passwd_with(&listed("Nova")), false);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    link(&server, &[("b_nova", "Nova")], 0);
+
+    let (mut ws, answer) = try_login(web, "198.51.100.60", "Nova", &token("b_nova", "Nova", 30));
+    assert_eq!(answer, "LOGINOK:Nova");
+    ws_send(&mut ws, "GO:");
+    ws_wait(&mut ws, "INARENA:");
+    ws_send(&mut ws, "SEND:CMD:passwd taken");
+    ws_wait_for(
+        &mut ws,
+        "MSG:",
+        "You must be authenticated to change your local password.",
+    );
+
+    // the new password was not set, and the old one still works
+    let (_, bad) = try_login(web, "198.51.100.61", "Nova", "taken");
+    assert_eq!(bad, BAD);
+    let (mut ws2, answer) = try_login(web, "198.51.100.62", "Nova", "right");
+    assert_eq!(answer, "LOGINOK:Nova");
+    closed(&mut ws, "the token connection");
+
+    // a login with the password may change it
+    ws_send(&mut ws2, "GO:");
+    ws_wait(&mut ws2, "INARENA:");
+    ws_send(&mut ws2, "SEND:CMD:passwd taken");
+    ws_wait_for(&mut ws2, "MSG:", "Password set");
+    drop(ws2);
     assert!(server.stop().is_some());
 }
 

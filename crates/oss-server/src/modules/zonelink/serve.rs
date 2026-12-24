@@ -531,6 +531,38 @@ fn owner_entry_of(z: &Zone, arena: &str, id: &str) -> Value {
         .map_or(Value::Null, |(r, st)| lf::owner_entry(r, arena, st))
 }
 
+/// `set_arena_feature_settings` with `dry_run` (zone-link 0.30.0), once
+/// Authorizing a request has passed up to `busy`: steps 3 (`blocked`) and 4
+/// (`not_installed`) as for the write, then the settings' checks, answered
+/// as `changes` and `refused`. It never holds the feature-op slot, begins,
+/// counts, logs or audits nothing, and changes nothing.
+fn owner_set_dry_run(
+    z: &Zone,
+    op: &str,
+    args: &Map<String, Value>,
+    begun: FeatureBegun,
+) -> Result<Map<String, Value>, ErrorObj> {
+    let err = |e: &OpError| lf::error(op, args, e);
+    fops::admit_owner(z, op, &begun.id, &begun.arena).map_err(|e| err(&e))?;
+    let req = OwnerSet {
+        arena: begun.arena.clone(),
+        id: begun.id.clone(),
+        settings: begun.settings,
+    };
+    let (changes, problems) = fops::owner_set_dry_run(z, &req).map_err(|e| err(&e))?;
+    let refused: Vec<Value> = problems
+        .iter()
+        .map(|s| json!({"arena": s.arena, "key": s.key, "problem": s.problem}))
+        .collect();
+    Ok(obj(json!({
+        "arena": begun.arena,
+        "id": begun.id,
+        "dry_run": true,
+        "changes": lf::changes_json(&changes),
+        "refused": refused,
+    })))
+}
+
 /// The owner feature ops' checks before any fetch, and the ops that need
 /// none, on the game thread: as [`first`].
 #[allow(clippy::too_many_arguments)]
@@ -558,6 +590,9 @@ fn owner_first(
         Ok(b) => b,
         Err(e) => return (First::Done(Err(e)), false),
     };
+    if begun.dry_run {
+        return (First::Done(owner_set_dry_run(z, op, args, begun)), false);
+    }
     changing.store(true, Ordering::SeqCst);
     let who = Who {
         binding: Some(binding.to_owned()),
