@@ -1152,24 +1152,94 @@ fn a_lowered_max_trims_the_arenas_bots() {
     assert!(!h.started.get(2).1.load(Ordering::SeqCst), "Osprey stopped");
 }
 
+/// Writes an executable script for a launcher test: to a name of its own,
+/// closed and made executable there, then renamed into place. The file the
+/// launcher runs is never open for writing, so another test thread's fork
+/// can't hold a write handle to it and make the spawn fail with "text file
+/// busy" (`ETXTBSY`).
+#[cfg(unix)]
+fn write_script(path: &std::path::Path, text: impl AsRef<[u8]>) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = path.with_extension("writing");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+/// A program whose `--help` never answers in the launcher's wait gets none
+/// of the newer flags, and still starts. The zone waits [`bots::HELP_WAIT`];
+/// this launcher waits a fifth of a second for a `--help` that sleeps a
+/// minute, so the result never depends on how busy the machine is.
+#[cfg(unix)]
+#[test]
+fn a_program_whose_help_never_answers_gets_no_new_flags() {
+    assert_eq!(bots::HELP_WAIT, std::time::Duration::from_secs(3));
+    assert_eq!(
+        bots::ProgramLauncher::new("oss-bot".into()).help_wait,
+        Some(bots::HELP_WAIT)
+    );
+    let dir = temp_zone(false, "");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("silent-bot.sh");
+    write_script(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then exec sleep 60; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    );
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "0".into(),
+        ship: 3,
+        behaviour: Behaviour::Chase,
+        route: None,
+        region: None,
+        skill: Skill::Hard,
+        senses: Senses::Machine,
+        radar_px: Some(512),
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+        help_wait: Some(std::time::Duration::from_millis(200)),
+    };
+    let asked = std::time::Instant::now();
+    let _child = launcher.start(&launch).expect("the script starts");
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(30),
+        "the --help was stopped, not waited out"
+    );
+    assert_eq!(launcher.takes, Some(bots::Takes::default()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --no-extensions\n"), "{seen}");
+    for flag in ["--skill", "--senses", "--no-packs", "--radar-px"] {
+        assert!(!seen.contains(flag), "{flag}: {seen}");
+    }
+}
+
 /// The real launcher keeps the last lines a program writes to its standard
 /// error, each cut short, and says how it ended.
 #[cfg(unix)]
 #[test]
 fn the_real_launcher_keeps_how_a_program_ended() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let script = dir.0.join("crashing-bot.sh");
     let long = "x".repeat(bots::ENDED_LINE_CHARS + 50);
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\ni=1\nwhile [ $i -le 12 ]; do echo \"line $i\" >&2; i=$((i+1)); done\necho '{long}' >&2\necho \"thread 'main' panicked at invented.rs:1:1\" >&2\nexit 3\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
         name: "Kestrel".into(),
@@ -1186,6 +1256,7 @@ fn the_real_launcher_keeps_how_a_program_ended() {
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let mut child = launcher.start(&launch).expect("the script starts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1210,16 +1281,12 @@ fn the_real_launcher_keeps_how_a_program_ended() {
 #[cfg(unix)]
 #[test]
 fn the_real_launcher_cuts_output_with_no_line_breaks() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let script = dir.0.join("chatty-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nhead -c 2000000 /dev/zero | tr '\\000' y >&2\nexit 4\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
         name: "Kestrel".into(),
@@ -1236,6 +1303,7 @@ fn the_real_launcher_cuts_output_with_no_line_breaks() {
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let mut child = launcher.start(&launch).expect("the script starts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1257,21 +1325,17 @@ fn the_real_launcher_cuts_output_with_no_line_breaks() {
 #[cfg(unix)]
 #[test]
 fn the_pass_goes_in_the_environment_not_on_the_command_line() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let out = dir.0.join("seen.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\n{{ for a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done; printf 'env %s\\n' \"${}\"; }} > '{}'\n",
             bots::PASS_ENV,
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
@@ -1298,6 +1362,7 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let mut child = launcher.start(&launch).expect("the script starts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1322,22 +1387,18 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
 #[cfg(unix)]
 #[test]
 fn the_program_gets_only_the_flags_its_help_lists() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let out = dir.0.join("seen.txt");
     let asked = dir.0.join("asked.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --help ]; then echo help >> '{}'; printf '  --senses <how>         human or machine\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}'\n",
             asked.display(),
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
         name: "Kestrel".into(),
@@ -1354,6 +1415,7 @@ fn the_program_gets_only_the_flags_its_help_lists() {
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let seen = |launcher: &mut bots::ProgramLauncher, l: &Launch| {
         let _ = std::fs::remove_file(&out);
@@ -1394,20 +1456,16 @@ fn the_program_gets_only_the_flags_its_help_lists() {
 #[cfg(unix)]
 #[test]
 fn a_program_that_takes_no_packs_keeps_the_extensions() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let out = dir.0.join("seen.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --no-packs             Offer the extensions\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}'\n",
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
         name: "Kestrel".into(),
@@ -1424,6 +1482,7 @@ fn a_program_that_takes_no_packs_keeps_the_extensions() {
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let mut child = launcher.start(&launch).expect("the script starts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1442,12 +1501,10 @@ fn a_program_that_takes_no_packs_keeps_the_extensions() {
 #[cfg(unix)]
 #[test]
 fn a_program_whose_help_lacks_radar_px_gets_no_radar_flag() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(true, "Radar = 512");
     let out = dir.0.join("seen.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --skill <level>  easy\\n  --senses <how>\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
@@ -1455,9 +1512,7 @@ fn a_program_whose_help_lacks_radar_px_gets_no_radar_flag() {
             out.display(),
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut h = H::new(&dir);
     // The real launcher, which asks the program itself what it takes.
     bots::set_launcher(
@@ -1465,6 +1520,7 @@ fn a_program_whose_help_lacks_radar_px_gets_no_radar_flag() {
         Box::new(bots::ProgramLauncher {
             program: script,
             takes: None,
+            help_wait: None,
         }),
     );
     let staff = h.join("staff-pilot", true);
