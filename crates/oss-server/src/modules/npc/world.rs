@@ -206,6 +206,30 @@ pub(super) fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
     let Some(map) = super::super::mapdata::arena_map(zone, arena) else {
         return BTreeMap::new();
     };
+    regions_of(map)
+}
+
+/// The regions of the map of the arena named `arena`: its running map, else
+/// the one its `arena.conf` names, read from disk.
+fn regions_by_name(zone: &Zone, arena: &str) -> BTreeMap<String, Region> {
+    use crate::config::search;
+    use crate::modules::mapdata::{self, ArenaMap};
+    if let Some(id) = zone.arenas.find(arena)
+        && let Some(m) = mapdata::arena_map(zone, id)
+    {
+        return regions_of(m);
+    }
+    let src = zone.cfg.source();
+    let map = crate::config::ConfigFile::load(src, Some(arena), "arena.conf")
+        .and_then(|c| c.get("General", "Map").map(str::to_owned))
+        .filter(|m| m.ends_with(".lvl") && search::is_valid_path(m))
+        .and_then(|m| src.find(search::LVL_SEARCH_PATH, &[('b', arena), ('m', &m)]))
+        .and_then(|p| src.read(Path::new(&p)));
+    regions_of(&ArenaMap::from_bytes(map.as_deref().unwrap_or_default()))
+}
+
+/// A map's regions, exactly as their tiles.
+fn regions_of(map: &crate::modules::mapdata::ArenaMap) -> BTreeMap<String, Region> {
     map.regions
         .iter()
         .filter(|r| !r.name.is_empty())
@@ -436,6 +460,42 @@ pub struct Inputs {
     pub ships: BTreeMap<i64, ShipFlight>,
 }
 
+/// Whether the arena named `arena` could build its world with the config
+/// `cfg` (the arena's config as it would be): its `[Npc] Packs`, in their
+/// order, with the pack `fresh` (its directory and its `server/` files)
+/// read from those files, not from disk. A throwaway build, read as
+/// [`inputs`] reads a running arena's, with its map's regions. It catches a
+/// file that two packs both have, the packs' limits together, reserved
+/// ships and settings, and a reference the merged pack cannot resolve. An
+/// arena whose packs do not list `fresh` passes. The problems, one a line.
+pub fn check_packs(
+    zone: &Zone,
+    arena: &str,
+    cfg: &crate::config::ConfigFile,
+    fresh: (&str, &BTreeMap<String, String>),
+) -> Result<(), Vec<String>> {
+    let packs = limits::packs(cfg);
+    if !packs.iter().any(|p| p == fresh.0) {
+        return Ok(());
+    }
+    let into = |e: BuildError| match e {
+        BuildError::NoPacks => vec!["no NPC packs".to_owned()],
+        BuildError::Pack(p) => p,
+    };
+    let inputs = read_inputs(
+        zone,
+        cfg,
+        packs,
+        regions_by_name(zone, arena),
+        Some(fresh),
+        0,
+    )
+    .map_err(into)?;
+    build_from(ArenaId(u32::MAX), inputs)
+        .map(|_| ())
+        .map_err(into)
+}
+
 /// Reads what `arena`'s world is built from.
 pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
     let a = zone.arenas.get(arena).ok_or(BuildError::NoPacks)?;
@@ -444,9 +504,34 @@ pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
     if packs.is_empty() {
         return Err(BuildError::NoPacks);
     }
+    let seed = u64::from(arena.0) ^ zone.now().0;
+    read_inputs(zone, &cfg, packs, regions(zone, arena), None, seed)
+}
+
+/// What a world is built from, as [`inputs`] and [`check_packs`] both read
+/// it: the files of `packs` in their order (`fresh`'s from memory), checked
+/// against the arena config `cfg` and `regions`.
+fn read_inputs(
+    zone: &Zone,
+    cfg: &crate::config::ConfigFile,
+    packs: Vec<String>,
+    regions: BTreeMap<String, Region>,
+    fresh: Option<(&str, &BTreeMap<String, String>)>,
+    seed: u64,
+) -> Result<Inputs, BuildError> {
     let root = zone.dir.as_ref().map(|d| d.root().to_path_buf());
     let mut files = BTreeMap::new();
     for p in &packs {
+        if let Some((_, given)) = fresh.filter(|(dir, _)| dir == p) {
+            for (path, text) in given {
+                if files.insert(path.clone(), text.clone()).is_some() {
+                    return Err(BuildError::Pack(vec![format!(
+                        "{p}: {path}: in more than one pack"
+                    )]));
+                }
+            }
+            continue;
+        }
         let Some(root) = root.as_ref().filter(|_| safe_dir(p)) else {
             return Err(BuildError::Pack(vec![format!(
                 "{p}: not a directory inside the zone"
@@ -459,18 +544,17 @@ pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
     if let Err(problem) = pack.within_limits() {
         return Err(BuildError::Pack(vec![problem.message]));
     }
-    let regions = regions(zone, arena);
     let names: BTreeSet<String> = regions.keys().cloned().collect();
-    let ps = pack_settings(&pack.files, &limits::pack_section(&cfg), &names)?;
+    let ps = pack_settings(&pack.files, &limits::pack_section(cfg), &names)?;
     Ok(Inputs {
         packs,
         pack,
         regions,
         ps,
-        reserved: limits::reserved_ships(&cfg),
-        lim: Limits::read(zone.cfg.global(), &cfg),
-        seed: u64::from(arena.0) ^ zone.now().0,
-        ships: ships(&cfg),
+        reserved: limits::reserved_ships(cfg),
+        lim: Limits::read(zone.cfg.global(), cfg),
+        seed,
+        ships: ships(cfg),
     })
 }
 

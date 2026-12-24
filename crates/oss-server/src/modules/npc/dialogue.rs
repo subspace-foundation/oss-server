@@ -236,16 +236,58 @@ pub fn unit_of(n: usize) -> Option<u16> {
     u16::try_from(n).ok().filter(|&u| u != u16::MAX)
 }
 
-/// The pack id of a world built from the pack directories `packs`: the
-/// last part of the first, when it is a pack id, else
-/// [`FALLBACK_PACK_ID`].
+/// The pack id of a world built from the pack directories `packs`, which
+/// keys its players' progress (XP, flags, standings, quest state, the HUD
+/// track): that of the first directory, when it is a pack id, else
+/// [`FALLBACK_PACK_ID`]. A feature bundle's folder,
+/// `features/<id>/<version>`, gives its feature id, so the id stays the same
+/// across the feature's updates; any other directory gives its last part.
 pub fn pack_id(packs: &[String]) -> String {
     packs
         .first()
-        .and_then(|p| p.trim_end_matches('/').rsplit('/').next())
+        .and_then(|p| dir_pack_id(p))
         .filter(|id| super::super::extension::valid_pack_id(id))
         .unwrap_or(FALLBACK_PACK_ID)
         .to_owned()
+}
+
+/// The pack id one pack directory names, before it is checked.
+fn dir_pack_id(dir: &str) -> Option<&str> {
+    let parts: Vec<&str> = dir.trim_end_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["features", id, _version] => Some(id),
+        _ => parts.last().copied(),
+    }
+}
+
+#[cfg(test)]
+mod pack_id_tests {
+    use super::{FALLBACK_PACK_ID, pack_id};
+
+    fn of(dirs: &[&str]) -> String {
+        pack_id(&dirs.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_feature_folder_gives_its_feature_id_at_every_version() {
+        assert_eq!(of(&["features/example.npc-rift/1.0.0"]), "example.npc-rift");
+        assert_eq!(
+            of(&["features/example.npc-rift/1.1.0/"]),
+            "example.npc-rift"
+        );
+        assert_eq!(of(&["features/example.npc-reef/1.0.0"]), "example.npc-reef");
+    }
+
+    #[test]
+    fn any_other_folder_gives_its_last_part() {
+        assert_eq!(of(&["packs/harbour.npcs"]), "harbour.npcs");
+        assert_eq!(
+            of(&["packs/own.npcs", "features/example.npc-rift/1.0.0"]),
+            "own.npcs"
+        );
+        assert_eq!(of(&["deep/features/a.b/1.0.0"]), "1.0.0");
+        assert_eq!(of(&[]), FALLBACK_PACK_ID);
+    }
 }
 
 fn pack_key(st: &ArenaNpcs) -> String {
