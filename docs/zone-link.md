@@ -230,7 +230,10 @@ through the same fetch, signature and journal as any bundle:
   `[Npc] Packs` the store would write there: the arena's own packs, the
   features' folders in their order with this one in them (in place of an
   earlier version of it), and the zone-wide features' folders the store adds
-  to an arena once a feature reaches it. The build uses the arena's map,
+  to an arena once a feature reaches it. An arena is read from its base
+  name's folder, as it runs (`0` from `(public)`, `duel2` from `duel`), and
+  a zone-wide pack is also checked against `arenas/(public)/arena.conf`,
+  whether or not a public arena runs. The build uses the arena's map,
   limits, reserved ships and settings, as the arena's own build does. If it
   does not build, the install or update is refused (`load_failed`, at
   `checking`, with the arena and the problem) and nothing changes. An arena
@@ -245,8 +248,9 @@ through the same fetch, signature and journal as any bundle:
   theirs apart. An arena's own pack listed first gives its id to the arena's
   world, as before. Installing another feature never changes an arena's
   pack id, since the new folder goes last. Removing the arena's first pack
-  does: the next one names the world, and progress kept under the old id
-  waits for that pack's return.
+  does: the next one names the world. Progress kept under the old id stays,
+  but a pack installed again also goes last, so it names the arena again
+  only if no other pack is ahead of it.
 - **Updating** puts the new version's folder in place of the old in
   `[Npc] Packs`, and the world is built again from it. The rebuild ends the
   arena's live NPCs and quest runs, as any change to `[Npc] Packs` does: a

@@ -1026,6 +1026,13 @@ fn npc_pack_clash(
 ) -> Result<(), OpError> {
     let f = &checked.feature;
     let dir = format!("features/{}/{}", f.id, f.version);
+    // an arena builds from its base name's folder ("0" from (public),
+    // "duel2" from duel); a zone-wide pack reaches the public arenas'
+    // folder whether or not one runs
+    let mut folders: BTreeSet<String> = arenas.iter().map(|a| crate::arena::basename(a)).collect();
+    if record.scope == "zone" && arena_conf(p, crate::arena::PUBLIC_BASENAME).is_file() {
+        folders.insert(crate::arena::PUBLIC_BASENAME.to_owned());
+    }
     let mut after = records.clone();
     after.insert(record.id.clone(), record);
     let written = render(zone, p, &after, &Edits::new()).map_err(|e| {
@@ -1046,7 +1053,7 @@ fn npc_pack_clash(
         .filter(|(k, _)| k.starts_with("server/"))
         .filter_map(|(k, v)| String::from_utf8(v.clone()).ok().map(|t| (k.clone(), t)))
         .collect();
-    for a in arenas {
+    for a in &folders {
         let cfg = ConfigFile::load(&src, Some(a), "arena.conf").unwrap_or_default();
         if let Err(problems) =
             crate::modules::npc::world::check_packs(zone, a, &cfg, (&dir, &files))

@@ -957,3 +957,41 @@ fn a_pack_clashing_with_a_zone_wide_one_the_store_would_add_is_refused() {
     assert_eq!(e.detail.arena.as_deref(), Some(ARENA));
     assert!(tree(&dir) == before, "nothing changed");
 }
+
+/// The public arenas' folder with its own NPC pack, which a zone-wide pack
+/// of [`rift_server`]'s files clashes with; `running` sends a player to
+/// arena "0" first.
+fn public_clash(running: bool) {
+    let dir = temp_zone();
+    arena_with_own_pack(&dir, "(public)");
+    let mut h = H::new(&dir);
+    let zero = running.then(|| {
+        let p = h.join("public-pilot", "0");
+        h.tick(100);
+        let a = h.arena_of(p);
+        assert!(npc::has_world(&h.zone, a), "arena 0 runs (public)'s pack");
+        a
+    });
+    let before = tree(&dir);
+    let mut req = install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0");
+    req.scope = Scope::Zone;
+    let e = h.install(req).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some("(public)"));
+    assert!(e.message.contains("server/places.toml"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+    if let Some(a) = zero {
+        h.tick(100);
+        assert!(npc::has_world(&h.zone, a), "arena 0's world still runs");
+    }
+}
+
+#[test]
+fn a_zone_wide_pack_clashing_with_the_public_arenas_pack_is_refused() {
+    public_clash(false);
+}
+
+#[test]
+fn a_zone_wide_pack_clashing_with_a_running_public_arenas_pack_is_refused() {
+    public_clash(true);
+}
