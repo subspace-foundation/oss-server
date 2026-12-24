@@ -297,3 +297,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `transfer_arena`'s, checking their count, and `zone_info`'s script policy;
   the `owner_script` cases, which run scripts, and the cases of
   `OwnerSettings` `all` wait for those parts.
+- `zone-link/owner-settings-keys.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.31.0 wrote it):
+  owner settings over several keys, `OwnerSettings` then `OwnerSettings2`
+  to `OwnerSettings16`, which
+  `oss_server::modules::zonelink::writes::owner_settings_entries` reads.
+  `tests/zonelink_vectors.rs` runs every case and checks the case count;
+  the other files stay at the commits above.

@@ -381,13 +381,41 @@ Sources = https://subspacefoundation.com
 | Key | Meaning |
 |---|---|
 | `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
-| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
+| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
 | `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. For testing, an `http://` origin on the zone's own machine (`localhost`, `127.0.0.1` or `[::1]`, with an optional port) is taken too, as for `[Features] Sources` ([the zone link](zone-link.md#feature-bundles)). |
+
+### Several keys
+
+A configuration line holds at most 4096 bytes, about 120 owner settings.
+To offer more, go on in `OwnerSettings2`, then `OwnerSettings3`, and so on
+up to `OwnerSettings16` (zone-link 0.31.0). The zone reads them in that
+order as one list, as if they were one key with commas between:
+
+```ini
+[Arenas]
+OwnerSettings = Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000
+OwnerSettings2 = Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
+```
+
+- Reading stops at the first key that is absent, and the zone warns about
+  any later key it skipped: with `OwnerSettings` absent, no key is read;
+  with `OwnerSettings2` absent, `OwnerSettings3` is not read. An empty key
+  (`OwnerSettings2 =`) is present: it adds nothing, and reading goes on.
+- `OwnerSettings1` and keys above 16 (`OwnerSettings17`) are never read;
+  the zone warns when one is set.
+- An entry for a setting an earlier entry already lists, in the same key
+  or an earlier one, is ignored with a warning: the first, with its range,
+  wins.
+- `all` in `OwnerSettings2` or a later key is an ignored entry, with a
+  warning (zone-link keeps `all` for the start of `OwnerSettings`, which
+  this server doesn't offer yet).
+
+The site sees one list either way, in the same order.
 
 ### Words for the settings
 
