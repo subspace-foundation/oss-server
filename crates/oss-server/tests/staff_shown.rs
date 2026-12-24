@@ -254,7 +254,7 @@ fn full_list_on_entry_then_updates() {
     assert_eq!(got.len(), 1);
     let mut list = StaffList::new();
     list.enter();
-    assert!(list.apply_datagram(&got[0]));
+    assert!(list.apply_datagram(&got[0], ext::DEFAULT_FRAME_LIMIT));
     assert_eq!(
         (
             list.tag(zed.0),
