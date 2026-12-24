@@ -39,7 +39,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use oss_sandbox::{Limits, Value};
+use oss_sandbox::Value;
 
 use crate::arena::ArenaId;
 use crate::commands::Invocation;
@@ -2864,7 +2864,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         &source,
         files,
         Rc::new(RefCell::new(sh)),
-        Limits::default(),
+        super::engine::zone_limits(),
         now,
         manifest,
     );
