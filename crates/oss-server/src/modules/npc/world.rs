@@ -30,7 +30,7 @@ use crate::player::{ClientKind, PlayerId};
 use crate::time::Ticks;
 use crate::zone::Zone;
 
-use super::combat::{Tap, Target};
+use super::combat::{Estimates, Tap, Target};
 use super::dialogue;
 use super::encounter;
 use super::hud;
@@ -64,8 +64,14 @@ pub struct ArenaNpcs {
     pub emits: EmitCounts,
     /// Each living NPC's id and position, from its events.
     pub at: BTreeMap<usize, (String, (i64, i64))>,
-    /// The weapon tap's copy of the arena, from the first shot near an NPC.
+    /// The weapon tap's copy of the arena, from the first shot near an NPC
+    /// or by one.
     pub tap: Option<Tap>,
+    /// Hits NPCs' shots are estimated to have made, waiting on the
+    /// players' own reports ([`combat`](super::combat)).
+    pub estimates: Estimates,
+    /// Estimated hits no report answered, for the quest host.
+    pub estimated: Vec<i64>,
     /// What dialogue needs of each NPC, by id.
     pub talk: BTreeMap<String, dialogue::Talker>,
     /// The NPCs on the game HUD.
@@ -668,6 +674,8 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         emits: EmitCounts::default(),
         at: BTreeMap::new(),
         tap: None,
+        estimates: Estimates::default(),
+        estimated: Vec::new(),
         timings: Timings::default(),
     })
 }
@@ -711,8 +719,42 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     }
     for gone in st.players.difference(&now) {
         st.world.remove_player(*gone);
+        st.estimates.forget(*gone);
     }
     st.players = now;
+}
+
+/// Flies the shots an NPC just sent in the arena's copy, for the hit
+/// estimate ([`combat`](super::combat)); builds the copy if the arena has
+/// none yet and a player is there to take its settings from.
+fn npc_shots(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &mut ArenaNpcs,
+    shots: &[(PlayerId, oss_proto::position::C2SPosition)],
+) {
+    if shots.is_empty() {
+        return;
+    }
+    if st.tap.is_none() {
+        let Some(p) = zone
+            .players
+            .in_arena(arena)
+            .find(|p| p.kind != ClientKind::Fake)
+            .map(|p| p.id)
+        else {
+            return;
+        };
+        st.tap = Tap::new(zone, arena, p);
+    }
+    let Some(tap) = st.tap.as_mut() else {
+        return;
+    };
+    for (pid, pkt) in shots {
+        if let Some(f) = zone.players.get(*pid) {
+            tap.fire_npc(*pid, f.ship.0.min(7), f.freq, pkt);
+        }
+    }
 }
 
 /// The living NPCs, as the weapon tap aims at them.
@@ -747,17 +789,30 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
     if st.tap.as_ref().is_some_and(|t| t.in_flight() > 0) {
         let tracking = Instant::now();
         let targets = targets(st);
-        let hits = st
+        let victims = st
+            .tap
+            .as_ref()
+            .map(|t| super::combat::victims(zone, arena, t))
+            .unwrap_or_default();
+        let stepped = st
             .tap
             .as_mut()
-            .map(|t| t.step(&targets))
+            .map(|t| t.step(&targets, &victims))
             .unwrap_or_default();
-        for h in hits {
+        let now = zone.now().0;
+        for pid in stepped.struck {
+            st.estimates.struck(pid, now);
+        }
+        for h in stepped.hits {
             st.world
                 .hit(h.npc, h.pid, h.part.as_deref(), h.weapon, h.damage);
         }
         st.timings.track_ns = st.timings.track_ns.saturating_add(ns_since(tracking));
         st.timings.track_calls += 1;
+    }
+    if !st.estimates.is_empty() {
+        let due = st.estimates.due(zone.now().0);
+        st.estimated.extend(due);
     }
     let t = st.t;
     st.world.step(t);
@@ -817,7 +872,8 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
             ("hit", Some(_)) => outputs::hit(&mut st.damage, &ev),
             ("emit", Some(n)) => {
                 if let Some(f) = st.fakes.get_mut(&n) {
-                    outputs::emit(zone, f, &ev, &mut st.emits);
+                    let shots = outputs::emit(zone, f, &ev, &mut st.emits);
+                    npc_shots(zone, arena, st, &shots);
                 } else {
                     st.emits.dropped += ev
                         .get("dropped")

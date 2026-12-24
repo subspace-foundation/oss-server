@@ -30,12 +30,31 @@
 //! armor, parts and phases to it. NPCs on the shooter's frequency are not
 //! hit. The copy has no ships to hit, so proximity bombs go off only when
 //! they strike, and a bomb that strikes an NPC leaves no shrapnel.
+//!
+//! **NPCs' shots at players: the hit estimate.** A quest's `hit_taken`
+//! comes from the clients' own damage reports, so a client that never
+//! reports would pass a no-hit goal. So each shot an NPC fires is also
+//! flown in the copy ([`Tap::fire_npc`]; the copy is built at an NPC's first
+//! shot too), and each tick its path is tested against the players in the
+//! arena ([`victims`]): real players in a ship, alive, not on the shot's
+//! frequency and not in a safe zone, where their last position puts them
+//! now (moved on by its velocity for its age, at most [`MAX_AGE`]). A
+//! player's circle is their ship's radius less [`ESTIMATE_SLACK_PX`], so a
+//! shot that only grazes them, as the server places them, doesn't count. A
+//! bullet, shrapnel or an armed burst that crosses it, or a bomb, mine or
+//! thor that strikes it or bursts within its blast radius (less the same
+//! slack), is a struck player; NPC shots never hit NPCs here.
+//!
+//! A struck player's own report wins ([`Estimates`]): the estimate waits
+//! [`MAX_AGE`], and is dropped if the player's client reported damage within
+//! [`MAX_AGE`] of it, before or after; otherwise it becomes a `hit_taken`.
+//! Struck again while one waits, it stays one estimate.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
 use oss_proto::Packet;
-use oss_proto::position::{C2SPosition, weapon_type};
+use oss_proto::position::{C2SPosition, status, weapon_type};
 use oss_sim::{
     ArenaSettings, POS_SCALE, Pos, Projectile, ProjectileKind, RemoteState, RemoteWeapon,
     RemoteWeaponKind, TileMap,
@@ -96,9 +115,39 @@ pub struct Hit {
     pub damage: i64,
 }
 
-/// An arena's oss-sim copy, built at the first shot near an NPC.
+/// Pixels taken off a ship's radius when an NPC's shot is tested against a
+/// player: the server places them where their last position says, which
+/// may be a few pixels from where their client has them.
+pub const ESTIMATE_SLACK_PX: i64 = 4;
+
+/// A player as an NPC's shot is tested against them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Victim {
+    /// Their pid.
+    pub pid: i64,
+    /// Where they are now, in pixels.
+    pub at: (i64, i64),
+    /// Their ship's radius less [`ESTIMATE_SLACK_PX`].
+    pub radius: i64,
+    /// Their frequency.
+    pub freq: u16,
+}
+
+/// What a tick of the copy hit.
+#[derive(Debug, Default, PartialEq)]
+pub struct Stepped {
+    /// Players' shots that hit NPCs.
+    pub hits: Vec<Hit>,
+    /// The pids NPCs' shots struck.
+    pub struck: Vec<i64>,
+}
+
+/// An arena's oss-sim copy, built at the first shot near an NPC or by an
+/// NPC.
 pub struct Tap {
     sim: oss_sim::World,
+    /// The fakes whose shots are NPCs'.
+    npcs: BTreeSet<u16>,
 }
 
 /// The arena's client settings for the oss-sim copy, as player `p` gets them.
@@ -131,7 +180,24 @@ impl Tap {
             .clone();
         Some(Tap {
             sim: oss_sim::World::new(map, settings, 0),
+            npcs: BTreeSet::new(),
         })
+    }
+
+    /// Recreates a shot an NPC's fake `p` sent (`pos`, from
+    /// [`super::players::fire`]), in `ship` on `freq`. It is tested against
+    /// players, not NPCs.
+    pub fn fire_npc(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition) {
+        self.npcs.insert(p.0);
+        self.fire(p, ship, freq, pos, 0);
+    }
+
+    /// A ship's radius in the copy's settings, in pixels.
+    pub fn ship_radius(&self, ship: u8) -> i64 {
+        match self.sim.settings.ships[usize::from(ship) % 8].radius {
+            0 => 14,
+            r => i64::from(r),
+        }
     }
 
     /// Projectiles in flight.
@@ -164,11 +230,17 @@ impl Tap {
             .fire_remote(index, &st, w, age.min(MAX_AGE), &mut events);
     }
 
-    /// Flies the projectiles one tick, and returns what they hit of
-    /// `targets`.
-    pub fn step(&mut self, targets: &[Target]) -> Vec<Hit> {
+    /// Whether NPC `owner`'s fake fired the projectile.
+    fn npcs(&self, pr: &Projectile) -> bool {
+        self.npcs.contains(&pr.owner)
+    }
+
+    /// Flies the projectiles one tick: what players' shots hit of the NPCs
+    /// `targets`, and which of `victims` NPCs' shots struck.
+    pub fn step(&mut self, targets: &[Target], victims: &[Victim]) -> Stepped {
+        let mut out = Stepped::default();
         if self.sim.projectiles.is_empty() {
-            return Vec::new();
+            return out;
         }
         let before: BTreeMap<u32, Projectile> = self
             .sim
@@ -178,7 +250,7 @@ impl Tap {
             .map(|p| (p.id, p.clone()))
             .collect();
         let events = self.sim.step(&[]);
-        let mut hits = Vec::new();
+        let hits = &mut out.hits;
         // bombs that burst on their own (a wall, their time): splash
         let alive: Vec<u32> = self.sim.projectiles.iter().map(|p| p.id).collect();
         let mut gone: Vec<&Projectile> =
@@ -192,12 +264,32 @@ impl Tap {
                     .position(|p| p.kind == *kind && p.level == *level)
             {
                 let pr = gone.remove(k);
-                hits.extend(self.splash(pr, *pos, targets));
+                if self.npcs(pr) {
+                    out.struck
+                        .extend(blasted(self.blast(pr), px(*pos), pr.freq, victims));
+                } else {
+                    hits.extend(self.splash(pr, *pos, targets));
+                }
             }
         }
-        // what struck an NPC
+        // what struck an NPC, or a player
         let mut struck = Vec::new();
         for pr in &self.sim.projectiles {
+            if self.npcs(pr) {
+                let Some(v) = strike_victim(pr, victims) else {
+                    continue;
+                };
+                // a burst not yet armed flies on through, as past an NPC
+                if pr.is_bomb_like() {
+                    struck.push(pr.id);
+                    out.struck
+                        .extend(blasted(self.blast(pr), px(pr.pos), pr.freq, victims));
+                } else if self.direct(pr).is_some_and(|(_, d)| d > 0) {
+                    struck.push(pr.id);
+                    out.struck.push(v.pid);
+                }
+                continue;
+            }
             let Some((t, part)) = strike(pr, targets) else {
                 continue;
             };
@@ -215,7 +307,20 @@ impl Tap {
             }
         }
         self.sim.projectiles.retain(|p| !struck.contains(&p.id));
-        hits
+        out.struck.sort_unstable();
+        out.struck.dedup();
+        out
+    }
+
+    /// A bomb's, mine's or thor's blast radius, in pixels.
+    fn blast(&self, pr: &Projectile) -> i64 {
+        let level = i64::from(pr.level)
+            + if pr.kind == ProjectileKind::Thor {
+                3
+            } else {
+                0
+            };
+        i64::from(self.sim.settings.bomb_explode_pixels) * (1 + level)
     }
 
     /// A bullet's, shrapnel's or burst's damage; `None` for a burst not yet
@@ -362,6 +467,119 @@ fn strike<'t>(pr: &Projectile, targets: &'t [Target]) -> Option<(&'t Target, Opt
     best.map(|(_, t, part)| (t, part))
 }
 
+/// The victim `pr` crossed this tick, if any: the first along its path.
+fn strike_victim<'v>(pr: &Projectile, victims: &'v [Victim]) -> Option<&'v Victim> {
+    if pr.kind == ProjectileKind::Decoy {
+        return None;
+    }
+    let (from, to) = (px(pr.prev_pos), px(pr.pos));
+    victims
+        .iter()
+        .filter(|v| v.freq != pr.freq && seg_dist(from, to, v.at) <= v.radius)
+        .min_by_key(|v| dist(from, v.at))
+}
+
+/// The pids within a blast of `radius` at `at` (less the slack), not on
+/// `freq`.
+fn blasted(radius: i64, at: (i64, i64), freq: u16, victims: &[Victim]) -> Vec<i64> {
+    victims
+        .iter()
+        .filter(|v| v.freq != freq && dist(at, v.at) < radius - ESTIMATE_SLACK_PX)
+        .map(|v| v.pid)
+        .collect()
+}
+
+/// The players NPCs' shots in `arena` are tested against now (see the
+/// module docs), with ship radii from `tap`.
+pub fn victims(zone: &Zone, arena: ArenaId, tap: &Tap) -> Vec<Victim> {
+    let now = zone.now().wire();
+    zone.players
+        .in_arena(arena)
+        .filter(|p| p.kind != ClientKind::Fake && !p.ship.is_spec())
+        .filter(|p| p.pos.status & status::SAFEZONE == 0 && !super::is_dead(zone, p.id))
+        .map(|p| {
+            let age = i64::from(now.wrapping_sub(p.pos.time).min(MAX_AGE));
+            // speeds are pixels per 10 s, ages in ticks of 10 ms
+            let at = (
+                i64::from(p.pos.x) + i64::from(p.pos.xspeed) * age / 1000,
+                i64::from(p.pos.y) + i64::from(p.pos.yspeed) * age / 1000,
+            );
+            Victim {
+                pid: i64::from(p.id.0),
+                at,
+                radius: (tap.ship_radius(p.ship.0) - ESTIMATE_SLACK_PX).max(1),
+                freq: p.freq,
+            }
+        })
+        .collect()
+}
+
+/// An arena's estimated hits waiting on the players' own reports (see the
+/// module docs), by tick.
+#[derive(Debug, Default)]
+pub struct Estimates {
+    /// Struck players, and the tick of the estimate.
+    pending: BTreeMap<i64, u64>,
+    /// The tick of each player's last damage report.
+    reported: BTreeMap<i64, u64>,
+}
+
+impl Estimates {
+    /// Player `pid` was struck at tick `now`; one estimate already waiting
+    /// stays the one.
+    pub fn struck(&mut self, pid: i64, now: u64) {
+        self.pending.entry(pid).or_insert(now);
+    }
+
+    /// Player `pid`'s client reported damage at tick `now`.
+    pub fn reported(&mut self, pid: i64, now: u64) {
+        self.reported.insert(pid, now);
+    }
+
+    /// Forgets player `pid` (they left the arena).
+    pub fn forget(&mut self, pid: i64) {
+        self.pending.remove(&pid);
+        self.reported.remove(&pid);
+    }
+
+    /// The estimates no report answered, now [`MAX_AGE`] old: each a
+    /// `hit_taken` for its player. Those a report answered are dropped.
+    pub fn due(&mut self, now: u64) -> Vec<i64> {
+        let window = u64::from(MAX_AGE);
+        let reported = &self.reported;
+        let mut due = Vec::new();
+        self.pending.retain(|pid, at| {
+            if reported.get(pid).is_some_and(|r| r.abs_diff(*at) <= window) {
+                return false;
+            }
+            if now.saturating_sub(*at) < window {
+                return true;
+            }
+            due.push(*pid);
+            false
+        });
+        self.reported
+            .retain(|_, r| now.saturating_sub(*r) <= 2 * window);
+        due
+    }
+
+    /// Whether nothing waits.
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+/// Player `pid`'s client in `arena` reported damage: an estimate of a hit
+/// on them within [`MAX_AGE`] is dropped, their report being the hit.
+pub fn reported(zone: &mut Zone, arena: ArenaId, pid: i64) {
+    let now = zone.now().0;
+    super::with(zone, |n| {
+        if let Some(st) = n.arenas.get_mut(&arena) {
+            st.estimates.reported(pid, now);
+        }
+    });
+}
+
 /// Whether player `p` may shoot NPCs now: a real player, in a ship.
 pub fn shooter(zone: &Zone, p: PlayerId) -> Option<(ArenaId, u8, u16)> {
     let pl = zone.players.get(p)?;
@@ -486,6 +704,56 @@ mod tests {
         };
         p.level = 1;
         p
+    }
+
+    fn victim(pid: i64, at: (i64, i64), freq: u16) -> Victim {
+        Victim {
+            pid,
+            at,
+            radius: 10,
+            freq,
+        }
+    }
+
+    #[test]
+    fn an_npcs_shot_strikes_the_first_player_on_its_path_not_on_its_freq() {
+        let vs = vec![
+            victim(1, (100, 0), 0),
+            victim(2, (50, 0), 0),
+            victim(3, (30, 0), 9999),
+        ];
+        let pr = bullet((0, 0), (120, 0), 9999);
+        assert_eq!(strike_victim(&pr, &vs).map(|v| v.pid), Some(2));
+        // a graze, outside the circle less the slack, misses
+        assert!(strike_victim(&bullet((0, 11), (120, 11), 9999), &vs).is_none());
+        assert!(strike_victim(&bullet((0, 10), (120, 10), 9999), &vs).is_some());
+        assert_eq!(blasted(30, (60, 0), 9999, &vs), vec![2]);
+        assert_eq!(blasted(30, (60, 0), 0, &vs), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn a_report_within_the_window_wins_over_an_estimate() {
+        let w = u64::from(MAX_AGE);
+        let mut e = Estimates::default();
+        // unanswered: due once MAX_AGE old, and only once
+        e.struck(1, 1000);
+        e.struck(1, 1050);
+        assert!(e.due(1000 + w - 1).is_empty());
+        assert_eq!(e.due(1000 + w), vec![1]);
+        assert!(e.due(1000 + 3 * w).is_empty());
+        // a report after it, within the window, drops it
+        e.struck(2, 2000);
+        e.reported(2, 2000 + w);
+        assert!(e.due(2000 + w).is_empty());
+        assert!(e.is_empty());
+        // and one before it
+        e.reported(3, 3000);
+        e.struck(3, 3000 + w);
+        assert!(e.due(3000 + 2 * w).is_empty());
+        // one too long before it doesn't
+        e.reported(4, 4000);
+        e.struck(4, 4000 + w + 1);
+        assert_eq!(e.due(4000 + 2 * w + 1), vec![4]);
     }
 
     #[test]

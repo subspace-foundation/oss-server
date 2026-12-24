@@ -497,7 +497,9 @@ pub fn wire_weapon(weapon: &str, level: i64) -> Option<WireWeapon> {
 /// Fires one projectile from the NPC: from the emitter `from` (an
 /// `[[emitter]]` or an emitting part), or from the body, at `at` with
 /// rotation `rot` (0–39). A hidden emitter is left standing there; the body
-/// is not moved, so `at` for the body should be where it is.
+/// is not moved, so `at` for the body should be where it is. Returns the
+/// fake that fired and the position packet it sent, for the hit estimate
+/// ([`super::combat`]).
 pub fn fire(
     zone: &mut Zone,
     f: &mut NpcFakes,
@@ -505,7 +507,7 @@ pub fn fire(
     at: (i64, i64),
     rot: i64,
     w: WireWeapon,
-) {
+) -> (PlayerId, C2SPosition) {
     let pid = match from.and_then(|id| f.emitters.iter_mut().find(|e| e.id == id)) {
         Some(e) => {
             if !e.part && e.fixed.is_none() {
@@ -520,6 +522,7 @@ pub fn fire(
     pkt.weapon.set_level(w.level);
     pkt.weapon.set_alternate(w.alternate);
     super::super::game::fake_position(zone, pid, &pkt);
+    (pid, pkt)
 }
 
 #[cfg(test)]
