@@ -30,6 +30,7 @@ pub mod controls;
 pub mod owner;
 pub mod owner_cmd;
 pub mod settings_cmd;
+mod timers;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1341,6 +1342,7 @@ pub fn finish_write(
     if let Some(p) = live.staged.take() {
         let _ = std::fs::remove_file(p);
     }
+    let timers_set = plan.op == "set_arena_timers" && res_code(&a.res).is_none();
     // a zone arena's write (0.25.0), kept with how it ended
     if plan.is_zone_arena() {
         let line = ZoneArenaAudit {
@@ -1358,6 +1360,10 @@ pub fn finish_write(
         if !a.events.is_empty() {
             s.save_book();
         }
+    }
+    // the new timers take over in the live arena, from `set` (0.32.0)
+    if timers_set {
+        timers::replaced(zone, &plan.arena);
     }
     (a.res, a.events)
 }
@@ -1643,6 +1649,40 @@ impl Module for ArenaOwnModule {
         // restarts set for later, their warnings and timed messages
         zone.set_timer(me, controls::CHECK, controls::CHECK, |z| {
             controls::check(z);
+            true
+        });
+        // owner timers (zone-link 0.32.0): each live arena's run from
+        // `set` when it loads, and stop with it
+        let running: Vec<crate::arena::ArenaId> = zone
+            .arenas
+            .iter()
+            .filter(|a| a.status == crate::arena::ArenaStatus::Running)
+            .map(|a| a.id)
+            .collect();
+        for a in running {
+            timers::loaded(zone, a);
+        }
+        zone.on::<crate::modules::arenaman::ArenaAction>(me, Scope::Global, |z, ev| {
+            use crate::modules::arenaman::ArenaActionKind;
+            match ev.action {
+                ArenaActionKind::Create => timers::loaded(z, ev.arena),
+                ArenaActionKind::Destroy => timers::stopped(z, ev.arena),
+                _ => {}
+            }
+        });
+        zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match (ev.action, ev.arena) {
+            (Action::EnterArena, Some(a)) => timers::entered(z, ev.player, a),
+            (Action::LeaveArena, a) => timers::left(z, ev.player, a),
+            _ => {}
+        });
+        zone.on::<crate::modules::flagcore::FlagResetDone>(me, Scope::Global, |z, ev| {
+            timers::flag_game_ended(z, ev.arena, ev.freq);
+        });
+        zone.on::<crate::modules::balls::Goal>(me, Scope::Global, |z, ev| {
+            timers::goal(z, ev.arena);
+        });
+        zone.set_timer(me, timers::CHECK, timers::CHECK, |z| {
+            timers::check(z);
             true
         });
         zone.add_command(

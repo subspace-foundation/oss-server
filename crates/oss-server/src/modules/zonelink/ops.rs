@@ -19,13 +19,16 @@ pub const OPS: &[&str] = &[
     "my_rights",
 ];
 /// Every op this version offers: the read ops, the feature ops, the arena
-/// ops, the owner writes, then the owner feature ops.
+/// ops, the owner writes, the owner feature ops, since 0.32.0 the timer
+/// ops, then the control ops.
 pub fn all_ops() -> Vec<&'static str> {
+    let timers = super::timers::OPS;
     OPS.iter()
         .chain(super::features::OPS.iter())
         .chain(super::arenas::OPS.iter())
-        .chain(super::writes::OPS.iter())
+        .chain(super::writes::OPS.iter().filter(|o| !timers.contains(o)))
         .chain(super::writes::FEATURE_OPS.iter())
+        .chain(timers.iter())
         .chain(super::controls::OPS.iter())
         .copied()
         .collect()
