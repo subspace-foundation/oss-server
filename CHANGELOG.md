@@ -21,6 +21,9 @@ notes on GitHub cover what is listed under its version here.
 - **Damaged owner scripts are kept** (oss-server#526). Before a script
   write replaces a `scripts.json` that doesn't parse, the zone moves it to
   `scripts.json.damaged` (or `.damaged.2` and on) and logs where it went.
+- **Staff list lines in `my_rights`** (oss-server#510, zone-link 0.34.0).
+  `my_rights` gives each arena entry's staff list line on its own, in
+  `staff`, so a site can tell a numbered copy's capabilities.
 - **Quests tell several NPCs of one pack id apart** (oss-server#515,
   npc 0.20.0 and 0.24.0). The quest host gives each spawned NPC of a pack
   id its own instance number, so an `npc_hp` on the id reads the lowest health among
@@ -110,6 +113,9 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Bundled zone:** `conf/modules.conf` loads `fg_wz`, so the ctf arena of
+  a new `--init-zone` zone has its flag game. An existing zone adds `fg_wz`
+  to its own `conf/modules.conf` (#478).
 - **Over the zone link, a staff list entry counts by the arena's base name**
   (oss-server#500, zone-link 0.28.1). A `[duel]` entry covers `duel2`, and
   a public arena (`0`, `1`, ...) takes the `[(public)]` entry, as in the game,
