@@ -4,6 +4,11 @@
 //! one version to the next. A bundle with no module needs a pack (a
 //! pack-only bundle, 0.3.0) or a native server half.
 //!
+//! Since 0.9.0 a bundle of `kind = "npcs"` is an NPC pack: its `server/`
+//! holds NPC files, checked with `oss_npc`'s `check_npc_pack` (step 14). A
+//! mode bundle may carry an `arena/` map and level files (step 15), checked
+//! as the zone link checks them.
+//!
 //! The codes and messages are the spec's, word for word. The spec's
 //! conformance vectors run against [`parse_feature`], [`check_feature`],
 //! [`verify_signature`], [`resolve`] and [`migrate`]
@@ -33,6 +38,16 @@ pub const MAX_TEXT_FILE: u64 = 64 * 1024;
 pub const MAX_MEDIA: u64 = 1024 * 1024;
 /// Largest unpacked total, declared sizes.
 pub const MAX_UNPACKED: u64 = 16 * 1024 * 1024;
+/// Largest NPC pack file in `server/` (0.9.0), declared size.
+pub const MAX_NPC_FILE: u64 = 64 * 1024;
+/// Largest map in `arena/` (0.9.0), declared size.
+pub const MAX_ARENA_MAP: u64 = 2 * 1024 * 1024;
+/// Largest level file in `arena/` (0.9.0), declared size.
+pub const MAX_ARENA_LVZ: u64 = 4 * 1024 * 1024;
+/// Most files in `arena/` (0.9.0).
+pub const MAX_ARENA_FILES: usize = 16;
+/// Most banner packs in `[uses] banners` (0.9.0).
+const MAX_BANNERS: usize = 16;
 /// Longest bundle path, in bytes.
 const MAX_PATH: usize = 128;
 /// Largest signature file, in bytes.
@@ -114,6 +129,8 @@ pub struct Uses {
     pub store: String,
     /// `zone` and/or `arena`.
     pub scope: Vec<String>,
+    /// The banner packs an NPC pack grants from (0.9.0); empty otherwise.
+    pub banners: Vec<String>,
 }
 
 impl Default for Uses {
@@ -122,6 +139,7 @@ impl Default for Uses {
             ledger: None,
             store: "none".into(),
             scope: vec!["zone".into(), "arena".into()],
+            banners: Vec::new(),
         }
     }
 }
@@ -193,7 +211,19 @@ pub struct Feature {
     /// `[pack_settings]` (0.5.0): key as written → the pack choice, in byte
     /// order of the keys. Empty without the table.
     pub pack_settings: BTreeMap<String, PackChoice>,
+    /// `kind` (0.9.0): `Some("npcs")` for an NPC pack.
+    pub kind: Option<String>,
 }
+
+impl Feature {
+    /// Whether the bundle is an NPC pack (`kind = "npcs"`, 0.9.0).
+    pub fn is_npc_pack(&self) -> bool {
+        self.kind.as_deref() == Some(KIND_NPCS)
+    }
+}
+
+/// The one `kind` (0.9.0).
+pub const KIND_NPCS: &str = "npcs";
 
 /// A pack choice (feature-bundle 0.5.0, "Pack choices"): a setting the zone
 /// passes to the bundle's pack.
@@ -603,11 +633,31 @@ pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
         None => None,
         Some(v) => Some(parse_pack(v)?),
     };
+    let kind = match doc.get("kind") {
+        None => None,
+        Some(v) => {
+            if text("kind", v)? != KIND_NPCS {
+                return Err(Problem::new(
+                    "bad_kind",
+                    Some("kind"),
+                    "kind must be \"npcs\".".into(),
+                ));
+            }
+            Some(KIND_NPCS.to_string())
+        }
+    };
     let requires = parse_requires(doc.get("requires"), &id, module.is_some(), pack.is_some())?;
     let uses = match doc.get("uses") {
         None => Uses::default(),
-        Some(v) => parse_uses(v, &requires)?,
+        Some(v) => parse_uses(v, &requires, kind.is_some())?,
     };
+    if kind.is_some() && !names_capability(&requires, "npc") {
+        return Err(Problem::new(
+            "npc_not_required",
+            Some("requires.server"),
+            "kind = \"npcs\" needs \"npc\" in [requires] server.".into(),
+        ));
+    }
     let migrate = match doc.get("migrate") {
         None => BTreeMap::new(),
         Some(v) => parse_migrate(v, &version)?,
@@ -636,7 +686,17 @@ pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
         migrate,
         owner,
         pack_settings,
+        kind,
     })
+}
+
+/// Whether `[requires] server` names the capability `name`.
+fn names_capability(requires: &Requires, name: &str) -> bool {
+    requires
+        .server
+        .iter()
+        .filter_map(|e| capability_requirement(e))
+        .any(|(n, _)| n == name)
 }
 
 fn bad_pack_settings(f: &str, v: &str) -> Problem {
@@ -1044,19 +1104,14 @@ fn amount(f: &str, v: &toml::Value, max: i64) -> Result<u32, Problem> {
     Ok(n as u32)
 }
 
-fn parse_uses(v: &toml::Value, requires: &Requires) -> Result<Uses, Problem> {
+fn parse_uses(v: &toml::Value, requires: &Requires, npc_pack: bool) -> Result<Uses, Problem> {
     let t = v.as_table().ok_or_else(|| wrong_type("uses", "a table"))?;
     let mut uses = Uses::default();
     if let Some(l) = t.get("ledger") {
         let lt = l
             .as_table()
             .ok_or_else(|| wrong_type("uses.ledger", "a table"))?;
-        let has_ledger = requires
-            .server
-            .iter()
-            .filter_map(|e| capability_requirement(e))
-            .any(|(n, _)| n == "ledger");
-        if !has_ledger {
+        if !names_capability(requires, "ledger") {
             return Err(Problem::new(
                 "ledger_not_required",
                 Some("uses.ledger"),
@@ -1104,6 +1159,27 @@ fn parse_uses(v: &toml::Value, requires: &Requires) -> Result<Uses, Problem> {
         }
         uses.store = s;
     }
+    // 0.9.0: after store and before scope, even without kind = "npcs"
+    if let Some(v) = t.get("banners") {
+        if !npc_pack {
+            return Err(Problem::new(
+                "bad_uses",
+                Some("uses.banners"),
+                "uses \"banners\" is not allowed in [uses].".into(),
+            ));
+        }
+        let list = text_list("uses.banners", v)?;
+        if list.len() > MAX_BANNERS {
+            return Err(too_many("uses.banners", MAX_BANNERS));
+        }
+        let mut seen = BTreeSet::new();
+        for b in &list {
+            if !pack_archive::is_pack_id(b) || !seen.insert(b.clone()) {
+                return Err(bad_uses("uses.banners", b));
+            }
+        }
+        uses.banners = list;
+    }
     if let Some(v) = t.get("scope") {
         let list = text_list("uses.scope", v)?;
         if list.is_empty() {
@@ -1119,7 +1195,7 @@ fn parse_uses(v: &toml::Value, requires: &Requires) -> Result<Uses, Problem> {
     }
     if let Some(k) = t
         .keys()
-        .find(|k| !matches!(k.as_str(), "ledger" | "store" | "scope"))
+        .find(|k| !matches!(k.as_str(), "ledger" | "store" | "banners" | "scope"))
     {
         return Err(bad_uses("uses", k));
     }
@@ -1264,6 +1340,19 @@ pub struct CheckedBundle {
     pub pack: Option<PackHalf>,
     /// Every file of the bundle, by path, for unpacking.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// What an NPC pack holds (0.9.0); `None` for any other bundle.
+    pub npc_pack: Option<NpcPackHalf>,
+}
+
+/// What an NPC pack's files hold, as `check_npc_pack` gives it (0.9.0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NpcPackHalf {
+    /// The valid NPCs' ids, in the checker's order.
+    pub npcs: Vec<String>,
+    /// The valid quests' ids, in the checker's order.
+    pub quests: Vec<String>,
+    /// Whether the pack has a module: `false` for a data-only pack.
+    pub hooks: bool,
 }
 
 /// The spec's bundle path rules: a pack path, or one of the two root files
@@ -1276,9 +1365,15 @@ fn is_bundle_path(s: &str) -> bool {
 
 fn layout_ok(path: &str, is_dir: bool) -> bool {
     if is_dir {
-        return matches!(path, "server" | "server/scripts" | "pack" | "media")
-            || path.starts_with("server/scripts/")
-            || path.starts_with("media/");
+        return matches!(
+            path,
+            "server" | "server/scripts" | "pack" | "media" | "arena"
+        ) || path.starts_with("server/scripts/")
+            || path.starts_with("media/")
+            || path.starts_with("arena/")
+            || NPC_DIRS
+                .iter()
+                .any(|d| path == &d[..d.len() - 1] || path.starts_with(d));
     }
     match path {
         "feature.toml" | "README.md" | "CHANGELOG.md" => true,
@@ -1286,9 +1381,31 @@ fn layout_ok(path: &str, is_dir: bool) -> bool {
         _ => {
             path.starts_with("server/scripts/")
                 || path.starts_with("media/")
+                || path.starts_with("arena/")
+                || is_npc_file(path)
                 || (path.starts_with("pack/") && !path["pack/".len()..].contains('/'))
         }
     }
+}
+
+/// The folders of an NPC pack's files in `server/` (0.9.0).
+const NPC_DIRS: [&str; 3] = ["server/npcs/", "server/loot/", "server/quests/"];
+/// The single NPC pack files in `server/` (0.9.0).
+const NPC_TOP_FILES: [&str; 3] = [
+    "server/places.toml",
+    "server/rewards.toml",
+    "server/spawners.toml",
+];
+
+/// An NPC pack file (0.9.0): anything in its folders, or one of its single
+/// files. The file type check holds each to its folder's ending.
+pub fn is_npc_file(path: &str) -> bool {
+    NPC_TOP_FILES.contains(&path) || NPC_DIRS.iter().any(|d| path.starts_with(d))
+}
+
+/// The name of a file directly in `dir`, if `path` is one.
+fn direct<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    path.strip_prefix(dir).filter(|n| !n.contains('/'))
 }
 
 fn file_type_ok(path: &str) -> bool {
@@ -1300,6 +1417,19 @@ fn file_type_ok(path: &str) -> bool {
     match path {
         "feature.toml" | "README.md" | "CHANGELOG.md" | "server/module.toml"
         | "server/main.lua" => true,
+        _ if NPC_TOP_FILES.contains(&path) => true,
+        _ if path.starts_with("server/npcs/") => {
+            direct(path, "server/npcs/").is_some_and(|n| n.ends_with(".npc.toml"))
+        }
+        _ if path.starts_with("server/loot/") => {
+            direct(path, "server/loot/").is_some_and(|n| n.ends_with(".toml"))
+        }
+        _ if path.starts_with("server/quests/") => {
+            direct(path, "server/quests/").is_some_and(|n| n.ends_with(".quest.toml"))
+        }
+        _ if path.starts_with("arena/") => {
+            direct(path, "arena/").is_some() && matches!(ext, Some("lvl" | "lvz"))
+        }
         _ if path.starts_with("server/scripts/") => ext == Some("lua"),
         _ if path.starts_with("pack/") => ext == Some("zip"),
         _ if path.starts_with("media/") => matches!(ext, Some("png" | "jpg")),
@@ -1313,6 +1443,11 @@ fn file_limit(path: &str) -> Option<(u64, &'static str)> {
         "feature.toml" | "README.md" | "CHANGELOG.md" | "server/module.toml" => {
             Some((MAX_TEXT_FILE, "file_too_large"))
         }
+        _ if is_npc_file(path) => Some((MAX_NPC_FILE, "file_too_large")),
+        _ if path.starts_with("arena/") && path.ends_with(".lvl") => {
+            Some((MAX_ARENA_MAP, "file_too_large"))
+        }
+        _ if path.starts_with("arena/") => Some((MAX_ARENA_LVZ, "file_too_large")),
         _ if path.starts_with("server/") => Some((MAX_SCRIPT, "script_too_large")),
         _ if path.starts_with("pack/") => Some((MAX_PACK, "file_too_large")),
         _ if path.starts_with("media/") => Some((MAX_MEDIA, "file_too_large")),
@@ -1427,6 +1562,17 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
             format!("The bundle has {media} files in media/; bundles may have at most 16 there."),
         ));
     }
+    let arena = entries
+        .iter()
+        .filter(|e| !e.is_dir() && e.name.starts_with("arena/"))
+        .count();
+    if arena > MAX_ARENA_FILES {
+        return Err(Problem::new(
+            "too_many_files",
+            Some("arena/"),
+            format!("The bundle has {arena} files in arena/; bundles may have at most 16 there."),
+        ));
+    }
     let unpacked: u64 = entries.iter().filter(|e| !e.is_dir()).map(|e| e.size).sum();
     if unpacked > MAX_UNPACKED {
         return Err(Problem::new(
@@ -1445,12 +1591,14 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
         ));
     }
     let mut files = BTreeMap::new();
+    let mut order = Vec::new();
     for e in entries.iter().filter(|e| !e.is_dir()) {
         let data = pack_archive::read_entry(bytes, e)
             .map_err(|p| Problem::new(p.code, p.at.as_deref(), p.message))?;
         files.insert(e.name.clone(), data);
+        order.push(e.name.clone());
     }
-    check_files(files, sha256(bytes))
+    check_files_in(files, &order, sha256(bytes))
 }
 
 /// Steps 9 on of [`check_feature`], on a bundle's files already read: an
@@ -1458,6 +1606,17 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
 /// archive's checks having passed when it was installed.
 pub fn check_files(
     files: BTreeMap<String, Vec<u8>>,
+    archive_sha256: [u8; 32],
+) -> Result<CheckedBundle, Problem> {
+    let order: Vec<String> = files.keys().cloned().collect();
+    check_files_in(files, &order, archive_sha256)
+}
+
+/// [`check_files`], with the files' zip order, which the steps that report
+/// a file "in zip order" follow.
+fn check_files_in(
+    files: BTreeMap<String, Vec<u8>>,
+    order: &[String],
     archive_sha256: [u8; 32],
 ) -> Result<CheckedBundle, Problem> {
     let Some(manifest) = files.get("feature.toml") else {
@@ -1475,7 +1634,10 @@ pub fn check_files(
         )
     })?;
     let feature = parse_feature(manifest_text)?;
-    let server_files = files.keys().any(|p| p.starts_with("server/"));
+    // an NPC pack's NPC files are not a module's (0.9.0)
+    let server_files = files
+        .keys()
+        .any(|p| p.starts_with("server/") && !is_npc_file(p));
     let pack_files: Vec<&String> = files.keys().filter(|p| p.starts_with("pack/")).collect();
     if feature.module.is_some() && !server_files {
         return Err(Problem::new(
@@ -1522,6 +1684,25 @@ pub fn check_files(
             "no_server_half",
             Some("requires.server"),
             "The bundle has no module and no pack, so [requires] server must name the capability that is its server half.".into(),
+        ));
+    }
+    // 10, 0.9.0: NPC files only in an NPC pack, arena files never in one
+    if !feature.is_npc_pack()
+        && let Some(p) = order.iter().find(|p| is_npc_file(p))
+    {
+        return Err(Problem::new(
+            "npc_files_undeclared",
+            Some(p),
+            format!("{p} is an NPC pack file, but feature.toml does not set kind = \"npcs\"."),
+        ));
+    }
+    if feature.is_npc_pack()
+        && let Some(p) = order.iter().find(|p| p.starts_with("arena/"))
+    {
+        return Err(Problem::new(
+            "arena_in_npc_pack",
+            Some(p),
+            format!("{p} is an arena file, which a bundle of kind \"npcs\" may not have."),
         ));
     }
     let module = match &feature.module {
@@ -1572,12 +1753,24 @@ pub fn check_files(
     if let Some(p) = &pack {
         check_pack_choices(&feature, p)?;
     }
+    let npc_pack = if feature.is_npc_pack() {
+        Some(check_npc_files(
+            &feature,
+            module.as_ref(),
+            pack.as_ref(),
+            &files,
+        )?)
+    } else {
+        None
+    };
+    check_arena_files(order, &files)?;
     Ok(CheckedBundle {
         archive_sha256,
         feature,
         module,
         pack,
         files,
+        npc_pack,
     })
 }
 
@@ -1605,10 +1798,10 @@ fn check_module(
         message: "server/module.toml is not a valid module manifest (bad_manifest).".into(),
         inner: Some("bad_manifest"),
     };
-    let manifest = std::str::from_utf8(manifest_bytes)
-        .ok()
-        .and_then(|t| settings::parse_manifest(t).ok())
-        .ok_or_else(invalid)?;
+    // every rule of the module manifest but its api against this server's
+    let text = std::str::from_utf8(manifest_bytes).map_err(|_| invalid())?;
+    let manifest = settings::parse_manifest_any_api(text).map_err(|_| invalid())?;
+    let npc = settings::npc_fields(text).map_err(|_| invalid())?;
     if manifest.version != feature.version {
         return Err(Problem::new(
             "version_mismatch",
@@ -1645,6 +1838,38 @@ fn check_module(
             ),
         ));
     }
+    // 11.8 and 11.9 (0.9.0)
+    if npc.npc != feature.is_npc_pack() {
+        return Err(Problem::new(
+            "npc_kind_mismatch",
+            Some("server/module.toml"),
+            "server/module.toml must set npc = true in a bundle of kind \"npcs\", and only there."
+                .into(),
+        ));
+    }
+    let required: Vec<String> = feature
+        .requires
+        .features
+        .iter()
+        .filter_map(|e| feature_requirement(e))
+        .map(|(id, _)| id)
+        .collect();
+    if let Some(v) = npc.npcs.iter().find(|v| !required.contains(v)) {
+        return Err(Problem::new(
+            "npcs_not_required",
+            Some("server/module.toml"),
+            format!(
+                "server/module.toml uses the NPC pack \"{v}\", which [requires] features does not name."
+            ),
+        ));
+    }
+    if !npc.npcs.is_empty() && !names_capability(&feature.requires, "npc") {
+        return Err(Problem::new(
+            "npc_not_required",
+            Some("requires.server"),
+            "A module with npcs needs \"npc\" in [requires] server.".into(),
+        ));
+    }
     let scripts = files
         .iter()
         .filter_map(|(p, d)| {
@@ -1659,6 +1884,153 @@ fn check_module(
         scripts,
         manifest_bytes: manifest_bytes.clone(),
     })
+}
+
+/// Step 14 (0.9.0), in an NPC pack: a data-only pack's pack holds no
+/// client scripts, the NPC files pass `check_npc_pack`, and `rewards.toml`
+/// grants only from the banner packs `[uses] banners` lists.
+fn check_npc_files(
+    feature: &Feature,
+    module: Option<&ModuleHalf>,
+    pack: Option<&PackHalf>,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<NpcPackHalf, Problem> {
+    if module.is_none()
+        && let Some(p) = pack
+    {
+        let scripts = p.checked.manifest.entry.is_some()
+            || pack_archive::central_directory(&p.archive).is_some_and(|es| {
+                es.iter()
+                    .any(|e| !e.is_dir() && e.name.starts_with("scripts/"))
+            });
+        if scripts {
+            return Err(Problem::new(
+                "npc_pack_scripts",
+                Some(&p.path),
+                format!(
+                    "{} holds client scripts, which a data-only NPC pack's pack may not have.",
+                    p.path
+                ),
+            ));
+        }
+    }
+    let server = files
+        .iter()
+        .filter(|(p, _)| p.starts_with("server/"))
+        .map(|(p, d)| (p.clone(), String::from_utf8_lossy(d).into_owned()));
+    let cx = oss_npc::check::CheckContext {
+        settings: module
+            .map(|m| m.manifest.settings.iter().map(setting_decl).collect())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let report = oss_npc::check::check_report(&oss_npc::check::parse_pack(server), &cx);
+    if let Some(e) = report
+        .problems
+        .iter()
+        .find(|p| p.severity == oss_npc::check::Severity::Error)
+    {
+        let at = e.file.clone().unwrap_or_else(|| "server/".into());
+        return Err(Problem {
+            code: "npc_pack_invalid",
+            message: format!("{at} is not a valid NPC pack file: {}", e.message),
+            at: Some(at),
+            inner: Some(e.code),
+        });
+    }
+    for b in rewards_banners(files) {
+        if !feature.uses.banners.contains(&b) {
+            return Err(Problem::new(
+                "banners_not_used",
+                Some("server/rewards.toml"),
+                format!(
+                    "server/rewards.toml uses the banner pack \"{b}\", which [uses] banners does not list."
+                ),
+            ));
+        }
+    }
+    Ok(NpcPackHalf {
+        npcs: report.npcs.into_iter().map(|n| n.id).collect(),
+        quests: report.quests.into_iter().map(|q| q.id).collect(),
+        hooks: module.is_some(),
+    })
+}
+
+/// A module setting as the NPC checker reads it: its key and type, and the
+/// range of a number.
+fn setting_decl(s: &settings::Setting) -> oss_npc::check::SettingDecl {
+    use settings::Kind;
+    let (kind, min, max) = match &s.kind {
+        Kind::Int { min, max } => ("int", Some(*min as f64), Some(*max as f64)),
+        Kind::Number { min, max } => ("number", Some(*min), Some(*max)),
+        Kind::Bool => ("bool", None, None),
+        Kind::Choice(_) => ("choice", None, None),
+        Kind::Text { .. } => ("text", None, None),
+        Kind::Freq => ("freq", None, None),
+        Kind::Region => ("region", None, None),
+        Kind::Regions { .. } => ("regions", None, None),
+        Kind::Staged { .. } => ("staged_regions", None, None),
+        Kind::Point => ("point", None, None),
+        Kind::Path { .. } => ("path", None, None),
+        Kind::Stops { .. } => ("stops", None, None),
+    };
+    oss_npc::check::SettingDecl {
+        key: s.key.clone(),
+        kind: kind.into(),
+        min,
+        max,
+    }
+}
+
+/// `server/rewards.toml`'s `uses_banners`, in order; empty when it has
+/// none. The NPC checker has already passed the file.
+fn rewards_banners(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    files
+        .get("server/rewards.toml")
+        .and_then(|d| std::str::from_utf8(d).ok())
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("uses_banners").cloned())
+        .and_then(|v| v.as_array().cloned())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Step 15 (0.9.0): the `arena/` files in zip order: one map at most, and
+/// each file's name and content pass the zone link's check for its kind.
+fn check_arena_files(order: &[String], files: &BTreeMap<String, Vec<u8>>) -> Result<(), Problem> {
+    use crate::modules::zonelink::writes;
+    let mut maps = 0;
+    for p in order.iter().filter(|p| p.starts_with("arena/")) {
+        let name = &p["arena/".len()..];
+        let data = files.get(p).map(Vec::as_slice).unwrap_or_default();
+        let (t, ok) = if p.ends_with(".lvl") {
+            maps += 1;
+            if maps > 1 {
+                return Err(Problem::new(
+                    "too_many_maps",
+                    Some(p),
+                    format!("{p} is a second map; arena/ may hold one."),
+                ));
+            }
+            let ok = writes::file_name(name, "lvl").is_some() && writes::check_map(data);
+            ("map", ok)
+        } else {
+            let ok = writes::file_name(name, "lvz").is_some() && writes::check_lvz(data);
+            ("level file", ok)
+        };
+        if !ok {
+            return Err(Problem::new(
+                "arena_file_invalid",
+                Some(p),
+                format!("{p} does not pass the zone link's check for a {t}."),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Steps 13.4 to 13.6: each pack choice has what it chooses from, and the
