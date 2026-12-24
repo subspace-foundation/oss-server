@@ -1319,6 +1319,8 @@ pub struct ModuleHalf {
     pub scripts: BTreeMap<String, Vec<u8>>,
     /// `server/module.toml`'s bytes.
     pub manifest_bytes: Vec<u8>,
+    /// Its NPC fields (lua-server-api 0.10.0), read at step 11.2.
+    pub npc: settings::NpcFields,
 }
 
 /// The pack half of a checked bundle.
@@ -1745,6 +1747,7 @@ fn check_files_in(
                 ));
             }
         }
+        check_module_npc(&feature, m)?;
     }
     let pack = match &feature.pack {
         None => None,
@@ -1838,7 +1841,28 @@ fn check_module(
             ),
         ));
     }
-    // 11.8 and 11.9 (0.9.0)
+    let scripts = files
+        .iter()
+        .filter_map(|(p, d)| {
+            p.strip_prefix("server/")
+                .filter(|r| r.starts_with("scripts/"))
+                .map(|r| (r.to_string(), d.clone()))
+        })
+        .collect();
+    Ok(ModuleHalf {
+        manifest,
+        main: main.clone(),
+        scripts,
+        manifest_bytes: manifest_bytes.clone(),
+        npc,
+    })
+}
+
+/// Steps 11.8 and 11.9 (0.9.0), after 11.7: the module manifest sets
+/// `npc = true` exactly in an NPC pack, and each NPC pack its `npcs` names
+/// is a required feature, with `npc` in `[requires] server`.
+fn check_module_npc(feature: &Feature, m: &ModuleHalf) -> Result<(), Problem> {
+    let npc = &m.npc;
     if npc.npc != feature.is_npc_pack() {
         return Err(Problem::new(
             "npc_kind_mismatch",
@@ -1870,20 +1894,7 @@ fn check_module(
             "A module with npcs needs \"npc\" in [requires] server.".into(),
         ));
     }
-    let scripts = files
-        .iter()
-        .filter_map(|(p, d)| {
-            p.strip_prefix("server/")
-                .filter(|r| r.starts_with("scripts/"))
-                .map(|r| (r.to_string(), d.clone()))
-        })
-        .collect();
-    Ok(ModuleHalf {
-        manifest,
-        main: main.clone(),
-        scripts,
-        manifest_bytes: manifest_bytes.clone(),
-    })
+    Ok(())
 }
 
 /// Step 14 (0.9.0), in an NPC pack: a data-only pack's pack holds no
@@ -1914,16 +1925,31 @@ fn check_npc_files(
             ));
         }
     }
-    let server = files
-        .iter()
-        .filter(|(p, _)| p.starts_with("server/"))
-        .map(|(p, d)| (p.clone(), String::from_utf8_lossy(d).into_owned()));
+    // the files as text. An NPC file must be UTF-8, as TOML is, and the
+    // loader reads it so; a script is only looked for by name.
+    let mut server = BTreeMap::new();
+    for (p, d) in files.iter().filter(|(p, _)| p.starts_with("server/")) {
+        let text = match std::str::from_utf8(d) {
+            Ok(t) => t.to_owned(),
+            Err(_) if is_npc_file(p) => {
+                return Err(Problem {
+                    code: "npc_pack_invalid",
+                    message: format!("{p} is not a valid NPC pack file: {p} is not valid TOML."),
+                    at: Some(p.clone()),
+                    inner: Some("toml_syntax"),
+                });
+            }
+            Err(_) => String::from_utf8_lossy(d).into_owned(),
+        };
+        server.insert(p.clone(), text);
+    }
     let cx = oss_npc::check::CheckContext {
         settings: module
             .map(|m| m.manifest.settings.iter().map(setting_decl).collect())
             .unwrap_or_default(),
         ..Default::default()
     };
+    let banners = rewards_banners(server.get("server/rewards.toml").map(String::as_str));
     let report = oss_npc::check::check_report(&oss_npc::check::parse_pack(server), &cx);
     if let Some(e) = report
         .problems
@@ -1938,7 +1964,7 @@ fn check_npc_files(
             inner: Some(e.code),
         });
     }
-    for b in rewards_banners(files) {
+    for b in banners {
         if !feature.uses.banners.contains(&b) {
             return Err(Problem::new(
                 "banners_not_used",
@@ -1982,13 +2008,10 @@ fn setting_decl(s: &settings::Setting) -> oss_npc::check::SettingDecl {
     }
 }
 
-/// `server/rewards.toml`'s `uses_banners`, in order; empty when it has
-/// none. The NPC checker has already passed the file.
-fn rewards_banners(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
-    files
-        .get("server/rewards.toml")
-        .and_then(|d| std::str::from_utf8(d).ok())
-        .and_then(|t| t.parse::<toml::Table>().ok())
+/// `uses_banners` of `server/rewards.toml`'s text, in order; empty when it
+/// has none. The text is the one the NPC checker passed.
+fn rewards_banners(text: Option<&str>) -> Vec<String> {
+    text.and_then(|t| t.parse::<toml::Table>().ok())
         .and_then(|t| t.get("uses_banners").cloned())
         .and_then(|v| v.as_array().cloned())
         .map(|a| {

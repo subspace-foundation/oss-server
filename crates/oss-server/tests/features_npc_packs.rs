@@ -99,3 +99,62 @@ fn the_module_manifest_npc_fields() {
     let many: Vec<String> = (0..17).map(|i| format!("\"p{i}\"")).collect();
     assert!(settings::npc_fields(&format!("{NEWER}npcs = [{}]\n", many.join(", "))).is_err());
 }
+
+/// The data-only pack's files with `path`'s text replaced by `bytes`.
+fn data_only_with(path: &str, bytes: &[u8]) -> bundle::Problem {
+    let mut files = bundle::check_feature(&fixture("npc-data-only.feature.zip"))
+        .expect("valid")
+        .files;
+    files.insert(path.to_string(), bytes.to_vec());
+    bundle::check_files(files, [0; 32]).expect_err("refused")
+}
+
+#[test]
+fn an_npc_file_that_is_not_utf8_is_refused() {
+    let e = data_only_with("server/npcs/drone.npc.toml", b"id = \"dr\xffone\"\n");
+    assert_eq!(e.code, "npc_pack_invalid");
+    assert_eq!(e.at.as_deref(), Some("server/npcs/drone.npc.toml"));
+    assert_eq!(e.inner, Some("toml_syntax"));
+    assert_eq!(
+        e.message,
+        "server/npcs/drone.npc.toml is not a valid NPC pack file: server/npcs/drone.npc.toml is not valid TOML."
+    );
+}
+
+#[test]
+fn a_rewards_file_that_is_not_utf8_is_refused_not_skipped() {
+    // its banner is unlisted, so a skipped file would hide banners_not_used
+    let e = data_only_with(
+        "server/rewards.toml",
+        b"# \xff\nuses_banners = [\"example.banners-rift\"]\n",
+    );
+    assert_eq!(e.code, "npc_pack_invalid");
+    assert_eq!(e.at.as_deref(), Some("server/rewards.toml"));
+}
+
+#[test]
+fn an_owner_mismatch_comes_before_npc_kind_mismatch() {
+    // two faults in a pack with hooks: its module loses npc = true (11.8),
+    // and [owner] names a setting the module lacks (11.6), checked first
+    let mut files = bundle::check_feature(&fixture("npc-npc-pack.feature.zip"))
+        .expect("valid")
+        .files;
+    let text = |files: &std::collections::BTreeMap<String, Vec<u8>>, p: &str| {
+        String::from_utf8(files[p].clone()).expect("utf-8")
+    };
+    let module = text(&files, "server/module.toml");
+    assert!(module.contains("npc = true"), "{module}");
+    files.insert(
+        "server/module.toml".into(),
+        module.replace("npc = true", "npc = false").into_bytes(),
+    );
+    let only_npc = bundle::check_files(files.clone(), [0; 32]).expect_err("refused");
+    assert_eq!(only_npc.code, "npc_kind_mismatch");
+    let feature = text(&files, "feature.toml");
+    files.insert(
+        "feature.toml".into(),
+        format!("{feature}\n[owner.settings]\nNoSuchSetting = {{}}\n").into_bytes(),
+    );
+    let e = bundle::check_files(files, [0; 32]).expect_err("refused");
+    assert_eq!(e.code, "owner_mismatch", "{e:?}");
+}
