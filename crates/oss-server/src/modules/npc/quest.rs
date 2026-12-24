@@ -712,6 +712,7 @@ fn kind(t: &Trigger) -> &'static str {
         Trigger::BallDrop { .. } => "ball_drop",
         Trigger::FlagPickup { .. } => "flag_pickup",
         Trigger::FlagDrop { .. } => "flag_drop",
+        Trigger::FlagLost { .. } => "flag_lost",
         Trigger::Prize { .. } => "prize",
         Trigger::Attach { .. } => "attach",
         Trigger::HitTaken { .. } => "hit_taken",
@@ -914,6 +915,12 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
             q.drops.remove(&ev.fid);
         }
     });
+    zone.res
+        .get_or_default::<FlagCarriers>()
+        .0
+        .entry(ev.arena)
+        .or_default()
+        .insert(ev.fid, ev.player);
     fire(
         zone,
         ev.arena,
@@ -928,8 +935,21 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
 /// drop is reported at [`on_flag_on_map`]. Only the reasons that put the
 /// flag on the map (`Dropped` and `InSafe`) record a drop: a kill transfer
 /// hands it to the killer via `FlagGain`, and a ship change, a frequency
-/// change, leaving the arena and the other cleanups don't place it at all.
+/// change and leaving the arena are carry-ending entries of their own. Any
+/// other take-back (`Cleanup::Other`) is a `flag_lost` (npc 0.26.0): the
+/// carry ends with no drop and no trigger.
 pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
+    if let Some(c) = zone
+        .res
+        .get_mut::<FlagCarriers>()
+        .and_then(|c| c.0.get_mut(&ev.arena))
+    {
+        c.remove(&ev.fid);
+    }
+    if ev.reason == flagcore::Cleanup::Other {
+        lose_flag(zone, ev.arena, ev.player, ev.fid);
+        return;
+    }
     if !matches!(
         ev.reason,
         flagcore::Cleanup::Dropped | flagcore::Cleanup::InSafe
@@ -945,6 +965,46 @@ pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
         }
     });
 }
+
+/// `FlagReset`: a flag game was reset, by a victory or with no winner, and
+/// every flag no module holds left its carrier with no `FlagLost`: each is a
+/// `flag_lost` (npc 0.26.0). Only flags still carried by the quest host's
+/// own count go, so one a standalone reset already reported as lost is not
+/// lost twice.
+pub fn on_flag_reset(zone: &mut Zone, ev: &flagcore::FlagReset) {
+    let carried: Vec<(usize, PlayerId)> = zone
+        .res
+        .get::<FlagCarriers>()
+        .and_then(|c| c.0.get(&ev.arena))
+        .map(|c| c.iter().map(|(&f, &p)| (f, p)).collect())
+        .unwrap_or_default();
+    for (fid, player) in carried {
+        if flagcore::is_held(zone, ev.arena, fid) {
+            continue;
+        }
+        if let Some(c) = zone
+            .res
+            .get_mut::<FlagCarriers>()
+            .and_then(|c| c.0.get_mut(&ev.arena))
+        {
+            c.remove(&fid);
+        }
+        lose_flag(zone, ev.arena, player, fid);
+    }
+}
+
+/// Feeds `arena`'s engine a `flag_lost` of flag `fid` by `player`.
+fn lose_flag(zone: &mut Zone, arena: ArenaId, player: PlayerId, fid: usize) {
+    let flag = flag_index(zone, arena, fid);
+    let pid = i64::from(player.0);
+    tracing::debug!(target: "npc", arena = arena.0, pid, flag, "flag_lost");
+    fire(zone, arena, Trigger::FlagLost { pid, flag });
+}
+
+/// Each arena's carried flags, by flag id, as the quest host last heard of
+/// them from `FlagGain` and `FlagLost`, so a reset reports only real carries.
+#[derive(Default)]
+struct FlagCarriers(HashMap<ArenaId, BTreeMap<usize, PlayerId>>);
 
 /// `FlagOnMap`: a flag `ev.fid` was placed; if it was just dropped, that
 /// drop is `flag_drop`, at the place the flag was put. A turf flag's owner
@@ -1776,11 +1836,15 @@ fn remove(zone: &mut Zone, q: &mut ArenaQuests, pid: i64) {
 pub fn register(zone: &mut Zone, me: Owner) {
     zone.add_command(me, "quest", None, Some(QUEST_HELP), c_quest);
     zone.on::<watchdamage::PlayerDamage>(me, Scope::Global, on_player_damage);
+    zone.on::<flagcore::FlagReset>(me, Scope::Global, on_flag_reset);
     zone.on::<ArenaAction>(me, Scope::Global, |z, ev| {
-        if ev.action == ArenaActionKind::Destroy
-            && let Some(k) = z.res.get_mut::<KeptFlags>()
-        {
-            k.0.remove(&ev.arena);
+        if ev.action == ArenaActionKind::Destroy {
+            if let Some(k) = z.res.get_mut::<KeptFlags>() {
+                k.0.remove(&ev.arena);
+            }
+            if let Some(c) = z.res.get_mut::<FlagCarriers>() {
+                c.0.remove(&ev.arena);
+            }
         }
     });
 }
@@ -1795,6 +1859,7 @@ pub fn unregister(zone: &mut Zone) {
     zone.res.remove::<Feeds>();
     zone.res.remove::<Inbox>();
     zone.res.remove::<KeptFlags>();
+    zone.res.remove::<FlagCarriers>();
 }
 
 // ---- players
