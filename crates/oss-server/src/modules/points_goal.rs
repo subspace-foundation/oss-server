@@ -493,7 +493,9 @@ mod tests {
     fn scoring_reads_the_mode_as_the_clients_do() {
         // oss-server#572: each number and every other non-name value means
         // the same goals to scoring as the byte the clients are sent
-        for value in ["0", "1", "2", "3", "4", "5", "6", " 1", "+2", "0x3", "y", "", "x"] {
+        for value in [
+            "0", "1", "2", "3", "4", "5", "6", " 1", "+2", "0x3", "y", "", "x",
+        ] {
             let byte = client_byte(value);
             let n = i32::try_from(byte).expect("a byte");
             assert_eq!(
