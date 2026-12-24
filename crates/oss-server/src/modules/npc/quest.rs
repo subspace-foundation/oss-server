@@ -99,9 +99,11 @@
 //!   dropped or scoring), `flag_pickup` and `flag_drop` (at the place the
 //!   flag is put back), `prize` (a green) and `attach` (to a host).
 //!   `hit_taken` comes from the client's own damage reports, over
-//!   `watchdamage`, while it is wanted (`watch`): a client that doesn't
-//!   report can pass a no-hit goal, and the server-side cross-check is
-//!   #432. `watchdamage` is opt-in (the shipped `modules.conf` leaves it
+//!   `watchdamage`, while it is wanted (`watch`), and from the server's
+//!   own estimate of NPCs' shots ([`hit_estimated`]), so a client that
+//!   doesn't report still fails a no-hit goal it is shot through; its own
+//!   report, where it sends one, is the hit instead of the estimate
+//!   ([`combat`](super::combat)). `watchdamage` is opt-in (the shipped `modules.conf` leaves it
 //!   out), and without it no hit reaches a quest: where a pack's quests
 //!   read hits (a `hit_taken` trigger, or a condition on `hits_taken`) and
 //!   it isn't loaded, the engine's build warns, and the arena's staff
@@ -1196,6 +1198,8 @@ pub fn on_attach(zone: &mut Zone, ev: &game::Attach) {
 /// The event only comes while a module watches them ([`watch`]), so while
 /// `hit_taken` is wanted; `fire` drops it if that changed.
 fn on_player_damage(zone: &mut Zone, ev: &watchdamage::PlayerDamage) {
+    // the report is the hit: an estimate of the same hit is dropped
+    super::combat::reported(zone, ev.arena, i64::from(ev.player.0));
     fire(
         zone,
         ev.arena,
@@ -1203,6 +1207,14 @@ fn on_player_damage(zone: &mut Zone, ev: &watchdamage::PlayerDamage) {
             pid: i64::from(ev.player.0),
         },
     );
+}
+
+/// The server's estimate says an NPC's shot hit player `pid` in `arena`
+/// ([`combat`](super::combat)), and no report of theirs answered it: a
+/// `hit_taken`, as a report would be. `fire` drops it while no quest wants
+/// `hit_taken`.
+pub fn hit_estimated(zone: &mut Zone, arena: ArenaId, pid: i64) {
+    fire(zone, arena, Trigger::HitTaken { pid });
 }
 
 /// The quest states the host keeps for `p` in their arena.
@@ -2016,8 +2028,8 @@ fn owner(zone: &Zone, pid: i64, name: &str) -> Option<PlayerId> {
 /// ([`on_player_damage`]). Off again once it isn't wanted: the quest ends,
 /// fails or completes, the player leaves, or the engine is dropped.
 ///
-/// These are the client's own reports: a client that doesn't report can
-/// pass a no-hit goal. The server-side cross-check is #432.
+/// A client that doesn't report is still caught by the server's estimate
+/// of NPCs' shots ([`hit_estimated`]), which needs no watching.
 fn watch(zone: &mut Zone, q: &mut ArenaQuests, pid: i64, want: bool) {
     let Some(m) = q.players.get_mut(&pid) else {
         return;

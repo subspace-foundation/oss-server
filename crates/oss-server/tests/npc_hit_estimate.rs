@@ -1,11 +1,13 @@
 //! The server-side estimate of NPCs' hits on players (oss-server#432): an
 //! NPC's shot is flown in the arena's oss-sim copy and tested against where
-//! the players' positions put them. Every name, pack and map here is
+//! the players' positions put them, and a hit no report of the player's
+//! answers is a quest's `hit_taken`. Every name, pack and map here is
 //! invented for the test.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use oss_npc::quest::Trigger;
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::position::{C2SPosition, status};
@@ -14,7 +16,8 @@ use oss_proto::wire::FixedStr;
 use oss_server::arena::ArenaId;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
-use oss_server::modules::npc;
+use oss_server::modules::npc::{self, quest};
+use oss_server::modules::watchdamage;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -34,6 +37,31 @@ on = [ { from = \"w\", when = \"aggro\", to = \"fight\" } ]\n\
 [[skill]]\nid = \"shoot\"\ncooldown_ms = 300\nsteps = [\n\
   { at_ms = 0, do = \"emit\", pattern = \"aimed\", target = \"top_threat\", weapon = \"bullet\", level = 1 },\n\
 ]\n";
+
+/// A no-hit run: five seconds untouched; a hit fails it.
+const UNTOUCHED: &str = r#"format = 1
+id = "untouched"
+name = "Untouched"
+repeat = "always"
+start = { on = "signal", name = "untouched" }
+[[stage]]
+id = "run"
+text = "Fly five seconds untouched."
+rules = [ { on = "hit_taken", do = [ { do = "fail", text = "You were hit." } ] } ]
+goals = [ { id = "ok", on = "elapsed", seconds = 5, text = "Untouched" } ]
+"#;
+
+/// Done at the second hit: counts each hit as the quest host passes it on.
+const TWO_HITS: &str = r#"format = 1
+id = "two_hits"
+name = "Two Hits"
+repeat = "always"
+start = { on = "signal", name = "two_hits" }
+[[stage]]
+id = "run"
+text = "Take two hits."
+goals = [ { id = "hits", on = "hit_taken", count = 2, text = "Hits" } ]
+"#;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -93,6 +121,14 @@ fn zone_dir() -> TempDir {
             "packs/test.npcs/server/npcs/hunter.npc.toml",
             HUNTER.as_bytes().to_vec(),
         ),
+        (
+            "packs/test.npcs/server/quests/untouched.quest.toml",
+            UNTOUCHED.as_bytes().to_vec(),
+        ),
+        (
+            "packs/test.npcs/server/quests/two_hits.quest.toml",
+            TWO_HITS.as_bytes().to_vec(),
+        ),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -113,7 +149,7 @@ impl H {
     fn new() -> Self {
         let dir = zone_dir();
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
-        modules.extend(["extension", "shipvisual", "fake", "npc"]);
+        modules.extend(["extension", "shipvisual", "fake", "npc", "watchdamage"]);
         let zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -205,14 +241,56 @@ impl H {
         self.send(p, &buf);
     }
 
-    /// The estimated hits, by pid, so far (those no report answered).
+    /// The players with estimated hits so far (those no report answered).
     fn estimated(&self) -> Vec<i64> {
         let a = self.arena();
         npc::with(&self.zone, |n| {
-            n.arenas.get(&a).map(|st| st.estimated.clone())
+            n.arenas
+                .get(&a)
+                .map(|st| st.estimated.keys().copied().collect())
         })
         .flatten()
         .unwrap_or_default()
+    }
+
+    /// Whether an estimate waits on a report.
+    fn waiting(&self) -> bool {
+        let a = self.arena();
+        npc::with(&self.zone, |n| {
+            n.arenas.get(&a).map(|st| !st.estimates.is_empty())
+        })
+        .flatten()
+        .unwrap_or(false)
+    }
+
+    /// Starts `quest` for `p`.
+    fn start(&mut self, p: PlayerId, quest: &str) {
+        let a = self.arena();
+        quest::fire(
+            &mut self.zone,
+            a,
+            Trigger::StartQuest {
+                pid: i64::from(p.0),
+                quest: quest.to_owned(),
+            },
+        );
+        self.tick(2);
+    }
+
+    /// `quest`'s state for `p`.
+    fn state(&self, p: PlayerId, quest: &str) -> Option<String> {
+        quest::states(&self.zone, p).get(quest).cloned()
+    }
+
+    /// `p`'s client reports damage, as watchdamage passes it on.
+    fn report(&mut self, p: PlayerId) {
+        let arena = self.arena();
+        self.zone.fire(&watchdamage::PlayerDamage {
+            arena,
+            player: p,
+            time: 0,
+            entries: Vec::new(),
+        });
     }
 
     /// Where the hunter is.
@@ -302,4 +380,86 @@ fn a_player_in_a_safe_zone_is_not_estimated_hit() {
     }
     assert!(shots > 0, "it fired");
     assert!(h.estimated().is_empty(), "{:?}", h.estimated());
+}
+
+/// The issue's case: a client that never reports damage, held in an NPC's
+/// line of fire, fails a no-hit goal on the server's estimate alone.
+#[test]
+fn a_silent_client_in_the_line_of_fire_fails_a_no_hit_goal() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let at = h.in_line(p);
+    h.start(p, "untouched");
+    assert_eq!(h.state(p, "untouched").as_deref(), Some("active"));
+    for _ in 0..300 {
+        h.at(p, at, (0, 0), 0);
+        h.tick(1);
+    }
+    assert_eq!(h.state(p, "untouched").as_deref(), Some("failed"));
+}
+
+/// One who keeps circling the NPC at 600 px/s, gone from where each aimed
+/// shot was aimed long before it arrives, passes it.
+#[test]
+fn a_client_circling_out_of_the_line_of_fire_passes_a_no_hit_goal() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.in_line(p);
+    h.start(p, "untouched");
+    let mut shots = 0;
+    for i in 0..600 {
+        let (cx, cy) = h.hunter();
+        // 250 px out, 2.4 rad/s, from the side away from the shots already
+        // fired at the point due east
+        let a = std::f64::consts::PI + f64::from(i) * 0.024;
+        let (s, c) = a.sin_cos();
+        let at = (
+            (cx as f64 + 250.0 * c) as i16,
+            (cy as f64 + 250.0 * s) as i16,
+        );
+        let v = ((-6000.0 * s) as i16, (6000.0 * c) as i16);
+        h.at(p, at, v, 0);
+        h.tick(1);
+        shots += h.shots(p);
+    }
+    assert!(shots > 0, "it fired");
+    assert_eq!(h.state(p, "untouched").as_deref(), Some("done"));
+}
+
+/// A client that reports its hit is counted once: the report is the hit,
+/// and the estimate of the same hit is dropped.
+#[test]
+fn a_reported_hit_is_counted_once() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let (x, y) = h.in_line(p);
+    h.start(p, "two_hits");
+    // held in line until the first shot is estimated to strike, and
+    // reporting that hit
+    let mut struck = false;
+    for _ in 0..300 {
+        h.at(p, (x, y), (0, 0), 0);
+        h.tick(1);
+        if h.waiting() {
+            h.report(p);
+            struck = true;
+            break;
+        }
+    }
+    assert!(struck, "a shot struck");
+    // then out of the line, across it
+    for i in 0..300i32 {
+        h.at(p, (x, (i32::from(y) + 300 + i * 6) as i16), (0, 6000), 0);
+        h.tick(1);
+    }
+    assert!(h.estimated().is_empty(), "{:?}", h.estimated());
+    assert_eq!(
+        h.state(p, "two_hits").as_deref(),
+        Some("active"),
+        "one hit, not two"
+    );
+    // a second report is the second hit
+    h.report(p);
+    h.tick(5);
+    assert_eq!(h.state(p, "two_hits").as_deref(), Some("done"));
 }

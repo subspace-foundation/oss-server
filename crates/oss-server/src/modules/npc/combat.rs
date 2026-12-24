@@ -47,8 +47,10 @@
 //!
 //! A struck player's own report wins ([`Estimates`]): the estimate waits
 //! [`MAX_AGE`], and is dropped if the player's client reported damage within
-//! [`MAX_AGE`] of it, before or after; otherwise it becomes a `hit_taken`.
-//! Struck again while one waits, it stays one estimate.
+//! [`MAX_AGE`] of it, before or after (the quest host tells it of each
+//! report, [`reported`]); otherwise it becomes a `hit_taken`
+//! ([`quest::hit_estimated`](super::quest::hit_estimated)). Struck again
+//! while one waits, it stays one estimate.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;

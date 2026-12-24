@@ -70,8 +70,10 @@ pub struct ArenaNpcs {
     /// Hits NPCs' shots are estimated to have made, waiting on the
     /// players' own reports ([`combat`](super::combat)).
     pub estimates: Estimates,
-    /// Estimated hits no report answered, for the quest host.
-    pub estimated: Vec<i64>,
+    /// How many estimated hits no report answered each player has had,
+    /// each passed to the quest host as a `hit_taken`
+    /// ([`quest::hit_estimated`]), while they are in the arena.
+    pub estimated: BTreeMap<i64, u64>,
     /// What dialogue needs of each NPC, by id.
     pub talk: BTreeMap<String, dialogue::Talker>,
     /// The NPCs on the game HUD.
@@ -675,7 +677,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         at: BTreeMap::new(),
         tap: None,
         estimates: Estimates::default(),
-        estimated: Vec::new(),
+        estimated: BTreeMap::new(),
         timings: Timings::default(),
     })
 }
@@ -720,6 +722,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     for gone in st.players.difference(&now) {
         st.world.remove_player(*gone);
         st.estimates.forget(*gone);
+        st.estimated.remove(gone);
     }
     st.players = now;
 }
@@ -811,8 +814,10 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
         st.timings.track_calls += 1;
     }
     if !st.estimates.is_empty() {
-        let due = st.estimates.due(zone.now().0);
-        st.estimated.extend(due);
+        for pid in st.estimates.due(zone.now().0) {
+            *st.estimated.entry(pid).or_default() += 1;
+            quest::hit_estimated(zone, arena, pid);
+        }
     }
     let t = st.t;
     st.world.step(t);
