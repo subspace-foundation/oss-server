@@ -2316,6 +2316,93 @@ pub fn owner_install(
     );
 }
 
+/// What `set_arena_feature_settings` checks: the installed features, the
+/// owner feature, its settings in the arena before and after the request,
+/// the keys whose text changes, and what Owner feature settings finds
+/// wrong (empty when the write passes `checking`).
+struct SetChecked {
+    records: Records,
+    installed: Record,
+    after: BTreeMap<String, String>,
+    changes: Vec<Change>,
+    problems: Vec<SettingProblem>,
+}
+
+/// The checks of `set_arena_feature_settings` up to `checking`, for the
+/// write and its dry run alike. `known` gets the feature's version and
+/// SHA-256 once it is found, for the audit entry of a refusal.
+fn owner_set_checked(
+    zone: &Zone,
+    p: &Paths,
+    req: &OwnerSet,
+    known: &mut Option<(String, String)>,
+) -> Result<SetChecked, OpError> {
+    let records = records(p, None)?;
+    let installed = owner_feature(&records, &req.id, &req.arena)?;
+    *known = Some((installed.version.clone(), installed.sha256.clone()));
+    let before = installed
+        .settings
+        .get(&req.arena)
+        .cloned()
+        .unwrap_or_default();
+    let mut after = before.clone();
+    apply_changes(&mut after, &req.settings);
+    let mut keys: BTreeSet<&String> = before.keys().collect();
+    keys.extend(after.keys());
+    let changes: Vec<Change> = keys
+        .into_iter()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .map(|k| Change {
+            key: k.clone(),
+            old: before.get(k).cloned(),
+            new: after.get(k).cloned(),
+        })
+        .collect();
+    let b = installed_bundle(p, &installed, Some("checking"))?;
+    // a version without [owner] lets the owner only remove it
+    let owner = b.feature.owner.clone().unwrap_or_default();
+    let problems = owner_problems(
+        zone,
+        b.module.as_ref().map(|m| &m.manifest),
+        &choices_of(&b),
+        &owner,
+        &req.arena,
+        &req.settings,
+        &after,
+    );
+    Ok(SetChecked {
+        records,
+        installed,
+        after,
+        changes,
+        problems,
+    })
+}
+
+/// A dry run of `set_arena_feature_settings` (zone-link 0.30.0): the
+/// write's checks, nothing applied, logged or audited. The changes the
+/// write would make, leaving out each key a problem names, and every
+/// problem, in the order `bad_settings` lists them. An error is one the
+/// write would answer before `checking` (`not_installed`, a bundle that no
+/// longer checks).
+pub fn owner_set_dry_run(
+    zone: &Zone,
+    req: &OwnerSet,
+) -> Result<(Vec<Change>, Vec<SettingProblem>), OpError> {
+    let p = paths(zone);
+    let c = owner_set_checked(zone, &p, req, &mut None)?;
+    let changes = c
+        .changes
+        .into_iter()
+        .filter(|ch| {
+            !c.problems
+                .iter()
+                .any(|pr| pr.key.eq_ignore_ascii_case(&ch.key))
+        })
+        .collect();
+    Ok((changes, c.problems))
+}
+
 /// `set_arena_feature_settings`: the arena's own settings for one of its
 /// owner features, as `configure_feature` sets them, checked as an owner's.
 pub fn owner_set(
@@ -2329,48 +2416,16 @@ pub fn owner_set(
     let op = "set_arena_feature_settings";
     let mut known: Option<(String, String)> = None;
     let result = (|| {
-        let records = records(&p, None)?;
-        let installed = owner_feature(&records, &req.id, &req.arena)?;
-        known = Some((installed.version.clone(), installed.sha256.clone()));
-        let before = installed
-            .settings
-            .get(&req.arena)
-            .cloned()
-            .unwrap_or_default();
-        let mut after = before.clone();
-        apply_changes(&mut after, &req.settings);
-        let mut keys: BTreeSet<&String> = before.keys().collect();
-        keys.extend(after.keys());
-        let changes: Vec<Change> = keys
-            .into_iter()
-            .filter(|k| before.get(*k) != after.get(*k))
-            .map(|k| Change {
-                key: k.clone(),
-                old: before.get(k).cloned(),
-                new: after.get(k).cloned(),
-            })
-            .collect();
-        let b = installed_bundle(&p, &installed, Some("checking"))?;
-        // a version without [owner] lets the owner only remove it
-        let owner = b.feature.owner.clone().unwrap_or_default();
-        let problems = owner_problems(
-            zone,
-            b.module.as_ref().map(|m| &m.manifest),
-            &choices_of(&b),
-            &owner,
-            &req.arena,
-            &req.settings,
-            &after,
-        );
-        if !problems.is_empty() {
-            return Err(bad_settings(problems));
+        let c = owner_set_checked(zone, &p, &req, &mut known)?;
+        if !c.problems.is_empty() {
+            return Err(bad_settings(c.problems));
         }
         if !still(zone) {
             return Err(moved_on());
         }
-        let mut record = installed;
-        record.settings.insert(req.arena.clone(), after);
-        Ok((records, changes, record))
+        let mut record = c.installed;
+        record.settings.insert(req.arena.clone(), c.after);
+        Ok((c.records, c.changes, record))
     })();
     let (mut records, changes, record) = match result {
         Ok(v) => v,

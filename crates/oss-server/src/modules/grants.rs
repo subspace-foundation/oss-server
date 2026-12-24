@@ -13,7 +13,12 @@
 //! - it reads a player's grants with [`held`] (online, cached at login) or
 //!   [`held_by_name`] (anyone, from the database);
 //! - anything, staff or another module (an event, a score reward, later a
-//!   site account), gives and takes them with [`grant`] and [`revoke`].
+//!   site account), gives and takes them with [`grant`] and [`revoke`];
+//! - a Lua module does with `grants.give`, `grants.take` and `grants.has`
+//!   ([`crate::lua::grants`]), for the kinds global.conf's `[Grants]
+//!   ScriptKinds` lists, naming items as the kind's [`Kind::list`] does;
+//!   it writes with [`store`] and [`unstore`], then [`stored`] tells the
+//!   rest.
 //!
 //! Staff commands, for any registered kind:
 //!
@@ -78,9 +83,38 @@ pub struct Kind {
     pub find: fn(&Zone, &str) -> Option<u32>,
     /// A name for id `id` in lists, if it is one the kind knows.
     pub describe: fn(&Zone, u32) -> Option<String>,
+    /// Every item the kind knows now (each id `describe` names), with the
+    /// name a Lua module gives it in `grants` calls (see [`Listed`]).
+    pub list: fn(&Zone) -> Vec<Listed>,
     /// Called after online `player` was given (`true`) or lost (`false`)
     /// grant `id` of this kind.
     pub changed: fn(&mut Zone, PlayerId, u32, bool),
+}
+
+/// One item of a kind as [`Kind::list`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// Its id.
+    pub id: u32,
+    /// Its name in a Lua module's `grants` calls: `<pack>/<local id>` for
+    /// what a pack brings (a banner pack's banner, a `rewards.toml` row),
+    /// otherwise the name `?grants` shows (a skin or name effect from the
+    /// zone's settings).
+    pub name: String,
+    /// The bare `<key>` of `name` may stand for it where only one item has
+    /// that key: a banner pack's banners only.
+    pub by_key: bool,
+}
+
+impl Listed {
+    /// An item named in full only.
+    pub fn named(id: u32, name: String) -> Self {
+        Self {
+            id,
+            name,
+            by_key: false,
+        }
+    }
 }
 
 /// The registered kinds (a zone resource): each kind's registrations, the
@@ -122,6 +156,12 @@ pub fn valid_name(name: &str) -> bool {
 
 fn key(name: &str) -> String {
     name.trim().to_ascii_lowercase()
+}
+
+/// The form of a player name grants are stored under: the same for every
+/// spelling of the name in case and surrounding spaces.
+pub fn name_key(name: &str) -> String {
+    key(name)
 }
 
 fn unix_now() -> i64 {
@@ -166,6 +206,12 @@ pub fn unregister_kinds(zone: &mut Zone, owner: Owner) {
 pub fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
     let k = kind_entry(zone, kind).ok()?;
     (k.find)(zone, text)
+}
+
+/// Every item of `kind` the zone knows now, as the module that registered
+/// the kind lists them (see [`Kind::list`]). Empty for an unknown kind.
+pub fn items(zone: &Zone, kind: &str) -> Vec<Listed> {
+    kind_entry(zone, kind).map_or_else(|_| Vec::new(), |k| (k.list)(zone))
 }
 
 fn kind_entry(zone: &Zone, kind: &str) -> Result<Kind, GrantError> {
@@ -236,33 +282,81 @@ pub fn grant(
     if !valid_name(name) {
         return Err(GrantError::BadName);
     }
+    let added = persist::with_db(zone, |db| store(db, kind, name, id, by, reason))
+        .ok_or(GrantError::Unavailable)?
+        .map_err(|_| GrantError::Unavailable)?;
+    if added {
+        changed(zone, k, kind, name, id, true);
+    }
+    Ok(added)
+}
+
+/// Writes grant `id` of `kind` for the player called `name` into the
+/// grant store's table, by `by` for `reason`, and logs it: [`grant`]'s
+/// write, for a caller that holds the database and not the zone (a Lua
+/// module's `grants.give`). `Ok(false)` if the name had it already. The
+/// caller checks the kind, id and name first, and calls [`stored`] once it
+/// has the zone again.
+pub fn store(
+    db: &Connection,
+    kind: &str,
+    name: &str,
+    id: u32,
+    by: &str,
+    reason: &str,
+) -> rusqlite::Result<bool> {
     let who = key(name);
     let reason: String = reason.trim().chars().take(REASON_MAX).collect();
-    let added = persist::with_db(zone, |db| {
-        db.execute(
-            "INSERT OR IGNORE INTO grants (name, kind, id, granted_by, reason, granted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![who, kind, id, by, reason, unix_now()],
-        )
-    })
-    .ok_or(GrantError::Unavailable)?
-    .map_err(|_| GrantError::Unavailable)?
-        > 0;
+    let added = db.execute(
+        "INSERT OR IGNORE INTO grants (name, kind, id, granted_by, reason, granted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![who, kind, id, by, reason, unix_now()],
+    )? > 0;
     tracing::info!(target: "grants", name = %who, kind, id, by, %reason, added, "grant");
-    if added && let Some(p) = online(zone, name) {
-        if let Some(h) = zone
-            .players
-            .get_mut(p)
-            .and_then(|p| p.ext.get_mut::<Held>())
-        {
-            let ids = h.0.entry(kind.to_owned()).or_default();
+    Ok(added)
+}
+
+/// Removes grant `id` of `kind` from the player called `name` in the grant
+/// store's table, and logs it: [`revoke`]'s write, as [`store`] is
+/// [`grant`]'s. `Ok(false)` if the name had no such grant.
+pub fn unstore(db: &Connection, kind: &str, name: &str, id: u32) -> rusqlite::Result<bool> {
+    let who = key(name);
+    let removed = db.execute(
+        "DELETE FROM grants WHERE name = ?1 AND kind = ?2 AND id = ?3",
+        params![who, kind, id],
+    )? > 0;
+    tracing::info!(target: "grants", name = %who, kind, id, removed, "revoke");
+    Ok(removed)
+}
+
+/// What follows a change [`store`] (`given`) or [`unstore`] wrote: an
+/// online player's cached grants are brought up to date and the kind's
+/// module hears of it, as after [`grant`] or [`revoke`].
+pub fn stored(zone: &mut Zone, kind: &str, name: &str, id: u32, given: bool) {
+    if let Ok(k) = kind_entry(zone, kind) {
+        changed(zone, k, kind, name, id, given);
+    }
+}
+
+fn changed(zone: &mut Zone, k: Kind, kind: &str, name: &str, id: u32, given: bool) {
+    let Some(p) = online(zone, name) else {
+        return;
+    };
+    if let Some(h) = zone
+        .players
+        .get_mut(p)
+        .and_then(|p| p.ext.get_mut::<Held>())
+    {
+        let ids = h.0.entry(kind.to_owned()).or_default();
+        if given {
             ids.push(id);
             ids.sort_unstable();
             ids.dedup();
+        } else {
+            ids.retain(|&x| x != id);
         }
-        (k.changed)(zone, p, id, true);
     }
-    Ok(added)
+    (k.changed)(zone, p, id, given);
 }
 
 /// Takes grant `id` of `kind` back from the player called `name`.
@@ -273,26 +367,11 @@ pub fn revoke(zone: &mut Zone, kind: &str, name: &str, id: u32) -> Result<bool, 
     if !valid_name(name) {
         return Err(GrantError::BadName);
     }
-    let who = key(name);
-    let removed = persist::with_db(zone, |db| {
-        db.execute(
-            "DELETE FROM grants WHERE name = ?1 AND kind = ?2 AND id = ?3",
-            params![who, kind, id],
-        )
-    })
-    .ok_or(GrantError::Unavailable)?
-    .map_err(|_| GrantError::Unavailable)?
-        > 0;
-    tracing::info!(target: "grants", name = %who, kind, id, removed, "revoke");
-    if removed && let Some(p) = online(zone, name) {
-        if let Some(h) = zone
-            .players
-            .get_mut(p)
-            .and_then(|p| p.ext.get_mut::<Held>())
-        {
-            h.0.entry(kind.to_owned()).or_default().retain(|&x| x != id);
-        }
-        (k.changed)(zone, p, id, false);
+    let removed = persist::with_db(zone, |db| unstore(db, kind, name, id))
+        .ok_or(GrantError::Unavailable)?
+        .map_err(|_| GrantError::Unavailable)?;
+    if removed {
+        changed(zone, k, kind, name, id, false);
     }
     Ok(removed)
 }
@@ -519,6 +598,7 @@ mod tests {
             owner: Owner(7),
             find: |_, text| (text == "regalia/laurel").then_some(12),
             describe: |_, _| None,
+            list: |_| Vec::new(),
             changed: |_, _, _, _| {},
         };
         register_kind(&mut zone, "banner", kind).expect("registered");
@@ -546,6 +626,7 @@ mod tests {
             owner: Owner(owner),
             find,
             describe: |_, _| None,
+            list: |_| Vec::new(),
             changed: |_, _, _, _| {},
         };
         register_kind(&mut zone, "banner", kind(1, |_, _| Some(1))).expect("first");

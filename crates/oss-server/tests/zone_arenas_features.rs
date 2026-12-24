@@ -127,6 +127,11 @@ impl T {
     /// with a player in arena `0`; staff `Zone Sysop` has
     /// `zonelink_zone` and `zonelink_features`, `Plain Player` nothing.
     fn new() -> T {
+        T::with("")
+    }
+
+    /// [`T::new`], with `extra` at the end of `global.conf`.
+    fn with(extra: &str) -> T {
         let i = case();
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -140,7 +145,7 @@ impl T {
         w(
             "conf/global.conf",
             format!(
-                "[Directory]\nName = Invented Zone\n[Features]\nKeys = {}\nOwnerMay = {}\nOwnerList = {}\n",
+                "[Directory]\nName = Invented Zone\n[Features]\nKeys = {}\nOwnerMay = {}\nOwnerList = {}\n{extra}",
                 strings(&i["keys"]).join(", "),
                 i["owner_may"].as_str().expect("owner_may"),
                 strings(&i["owner_list"]).join(", "),
@@ -391,4 +396,82 @@ fn a_player_who_is_not_staff_is_forbidden_and_it_is_audited() {
             .as_ref()
             .is_some_and(|d| d.root().join(arenaown::ZONE_ARENA_LOG).is_file())
     );
+}
+
+/// `set_arena_feature_settings` on arena `0`, as `binding`, with or without
+/// `dry_run`: its `res`.
+fn set_settings(t: &mut T, binding: &str, dry_run: bool) -> Value {
+    let mut args = json!({
+        "name": "0",
+        "id": "example.flag-duel",
+        "settings": {"RoundSecs": "900"},
+    });
+    if dry_run {
+        args["dry_run"] = true.into();
+    }
+    let args: Map<String, Value> = serde_json::from_value(args).expect("args");
+    t.serve(binding, "set_arena_feature_settings", args)
+        .pop()
+        .expect("res")
+}
+
+/// zone-link 0.30.0: a dry run goes in no audit log, the zone-arena log
+/// included, whether it is answered or refused.
+#[test]
+fn a_dry_run_on_arena_0_is_not_audited() {
+    let mut t = T::new();
+    let res = t.install("b_sys");
+    assert!(res["error"].is_null(), "{res}");
+    let before = t.audit();
+    assert_eq!(
+        before,
+        [line("b_sys", "Zone Sysop", "install_arena_feature", "done")]
+    );
+
+    let res = set_settings(&mut t, "b_sys", true);
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(res["ok"]["dry_run"], true, "{res}");
+    assert_eq!(
+        res["ok"]["changes"],
+        json!([{"key": "RoundSecs", "old": null, "new": "900"}]),
+        "{res}"
+    );
+    let res = set_settings(&mut t, "b_plain", true);
+    assert_eq!(res["error"]["code"], "forbidden", "{res}");
+    assert_eq!(t.audit(), before);
+
+    // the write itself is audited, as before
+    let res = set_settings(&mut t, "b_sys", false);
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(
+        t.audit()[1..],
+        [line(
+            "b_sys",
+            "Zone Sysop",
+            "set_arena_feature_settings",
+            "done"
+        )]
+    );
+}
+
+/// zone-link 0.30.0: a dry run is not begun and not counted toward
+/// `WritesPerMinute`. At one write a minute, a dry run then a write both
+/// pass, and a second write is the one refused.
+#[test]
+fn a_dry_run_is_not_counted_toward_writes_per_minute() {
+    let mut t = T::with("[Arenas]\nWritesPerMinute = 1\n");
+    t.zone.res.insert(arenaown::FixedNow(1_000_000));
+    let res = t.install("b_sys");
+    assert!(res["error"].is_null(), "{res}");
+    // the install was counted: start the minute afresh
+    arenaown::set_begun(&mut t.zone, "0", Vec::new());
+
+    let res = set_settings(&mut t, "b_sys", true);
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(arenaown::begun_times(&t.zone, "0"), Some(Vec::new()));
+    let res = set_settings(&mut t, "b_sys", false);
+    assert!(res["error"].is_null(), "{res}");
+    let res = set_settings(&mut t, "b_sys", false);
+    assert_eq!(res["error"]["code"], "limit_reached", "{res}");
+    assert_eq!(res["error"]["limit"], "per_minute", "{res}");
 }

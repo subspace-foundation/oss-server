@@ -47,6 +47,15 @@ money and the items (lua-server-api 0.7).
 - **Commands.** Players without the pack use `?shop` (the list), `?buy <item>
   [count]` and `?sell <item> [count]`, naming an item by its key or the start
   of its name.
+- **Banners.** `scripts/catalog.lua`'s `banners` lists animated banners of
+  the zone's banner packs, each by its ref `<pack_id>/<key>`, with a name and
+  a price; the example sells `example.banners/lanternkeeper`. They're sold by
+  chat command only (`?shop` lists them, `?buy <key or name>` buys one), as
+  the shop window carries ledger items alone, and only where the zone lists
+  `banner` in `[Grants] ScriptKinds` (lua-server-api 0.11). A buy checks
+  that the player doesn't hold the banner (`grants.has`) and can pay, debits
+  the price, then gives it with `grants.give`; if the give is refused the
+  price is credited back. A banner can't be sold back.
 
 ## Setting up
 
@@ -77,6 +86,20 @@ Categories = Hull          ; the window's categories
 A feature bundle declares the same four values in its `[uses] ledger`, and
 they take the place of `[Ledger.shop]`. The zone's per-call caps (`[Ledger]
 MoneyPerCall`, `ItemsPerCall`) still apply to each trade.
+
+To sell banners, the zone serves a banner pack and lets modules give
+banners:
+
+```ini
+; global.conf
+[Banners]
+Packs = example.banners
+[Grants]
+ScriptKinds = banner
+```
+
+and loads `grants` before `banners`. A refund is a credit, so
+`EarnPerPlayerHour` must leave room for it.
 
 Grant the commands in `groupdef.conf`:
 
