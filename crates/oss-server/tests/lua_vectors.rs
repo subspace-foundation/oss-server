@@ -3,18 +3,19 @@
 //! under the server profile, run against `oss_server::lua`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use oss_sandbox::{Limits, Value};
 use oss_server::lua::api::{
-    BallView, FlagView, Level, Out, PlayerInfo, RecordRole, Shared, Standing, Target,
+    BallView, FlagView, Level, NpcAct, Out, PlayerInfo, RecordRole, Shared, Standing, Target,
 };
 use oss_server::lua::engine::{Engine, Step, chat_kind};
 use oss_server::lua::grants::{GrantItem, GrantView};
 use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
 use oss_server::lua::matchmaking::{MatchStart, MmEvent};
+use oss_server::lua::npc::{self, AtOnce, NpcInfo, NpcView, RpgPlayer};
 use oss_server::lua::settings::{self, SettingsError};
 use serde_json::{Value as Json, json};
 
@@ -32,6 +33,9 @@ const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchm
 /// `cd73289d385b557ccd316e006d39bc3e75300acd` (lua-server-api 0.11.1).
 const GRANTS: &str = include_str!("vectors/extensions/lua-server-api/grants.json");
 const GRANTS_FAILED: &str = include_str!("vectors/extensions/lua-server-api/grants-failed.json");
+/// Copied unchanged from subspace-extensions at commit
+/// `2f85243282cb58abb22015a2f96dd67482234ec4` (lua-server-api 0.10.0).
+const NPC: &str = include_str!("vectors/extensions/lua-server-api/npc.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -222,6 +226,46 @@ fn out_json(o: &Out) -> Json {
             reason,
             ..
         } => json!({ "grant_take": { "pid": pid, "kind": kind, "item": item, "reason": reason } }),
+        Out::NpcSpawn {
+            handle,
+            id,
+            pid,
+            x,
+            y,
+            params,
+        } => {
+            let params: serde_json::Map<String, Json> =
+                params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+            json!({ "npc_spawn": { "handle": handle, "id": id, "pid": pid, "x": x, "y": y,
+                "params": params, "group": null } })
+        }
+        Out::NpcAction { handle, act, .. } => {
+            let mut m = serde_json::Map::new();
+            m.insert("handle".into(), json!(handle));
+            match act {
+                NpcAct::Signal(name) => {
+                    m.insert("do".into(), json!("signal"));
+                    m.insert("name".into(), json!(name));
+                }
+                NpcAct::Heal(amount) => {
+                    m.insert("do".into(), json!("heal"));
+                    m.insert("amount".into(), json!(amount));
+                }
+                NpcAct::Despawn => {
+                    m.insert("do".into(), json!("despawn"));
+                }
+            }
+            json!({ "npc_action": m })
+        }
+        Out::RpgGrant {
+            pid,
+            xp,
+            reason,
+            total,
+        } => json!({ "rpg_grant": { "pid": pid, "xp": xp, "reason": reason, "total": total } }),
+        Out::RpgFlag { pid, name, on } => {
+            json!({ "rpg_flag": { "pid": pid, "name": name, "on": on } })
+        }
     }
 }
 
@@ -265,6 +309,7 @@ fn player(j: &Json) -> PlayerInfo {
         flags: opt_u16(&j["flags"]).unwrap_or(0),
         points: j["points"].as_i64().unwrap_or(0),
         bot: j["bot"].as_bool().unwrap_or(false),
+        npc: None,
     }
 }
 
@@ -635,8 +680,97 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
             };
             engine.mm_event(id(d), &ev, now)
         }
+        // the engine's side of NPCs (0.10.0): `npc.on` waits for the NPC
+        // module's hook tap (oss-server#561), so a step only ends the NPC
+        // of a `death` or `despawn`
+        "npc" => {
+            let handle = d["handle"].as_u64().unwrap() as u32;
+            if matches!(d["event"].as_str(), Some("death" | "despawn")) {
+                let sh = engine.shared().clone();
+                let view = sh.borrow().npc.clone();
+                if let Some(view) = view {
+                    let pid = view.borrow_mut().handle_mut(handle).and_then(|h| {
+                        h.alive = false;
+                        h.pid
+                    });
+                    sh.borrow_mut().players.retain(|p| Some(p.pid) != pid);
+                }
+            }
+            engine.fire("npc.none", &[], now)
+        }
+        "level_up" => engine.fire(
+            npc::LEVEL_UP,
+            &[to_value(&d["pid"]), to_value(&d["level"])],
+            now,
+        ),
         k => panic!("game step {k}"),
     }
+}
+
+/// The test zone's NPC engine (lua-server-api 0.10.0) as module `manifest`
+/// sees it: `None` for a zone without one (no `npc` member), or a module
+/// it doesn't admit.
+fn npc_view(host: &Json, manifest: Option<&str>) -> Option<NpcView> {
+    let n = host.get("npc")?;
+    let fields = settings::npc_fields(manifest?).ok()?;
+    if !fields.npc && fields.npcs.is_empty() || n["admitted"] == json!(false) {
+        return None;
+    }
+    let id = settings::parse_manifest_any_api(manifest?).ok()?.id;
+    let own = n["own"].as_str().map_or(id, str::to_owned);
+    let usable: BTreeSet<String> = std::iter::once(own.clone()).chain(fields.npcs).collect();
+    let mut view = NpcView {
+        own,
+        access: fields.npc_access.into_iter().collect(),
+        ..NpcView::default()
+    };
+    let mut stats = BTreeMap::new();
+    for (pack, p) in n["packs"].as_object().into_iter().flatten() {
+        if !usable.contains(pack) {
+            continue;
+        }
+        for (id, npc) in p["npcs"].as_object().into_iter().flatten() {
+            let full = format!("{pack}/{id}");
+            let params = npc["params"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| s.as_str().unwrap().to_owned())
+                .collect();
+            let name = npc["name"].as_str().unwrap_or(id).to_owned();
+            view.defs.insert(full.clone(), NpcInfo { name, params });
+            let hp = npc["hp"].as_i64().unwrap_or(0);
+            let first = npc["initial"].as_str().unwrap_or_default().to_owned();
+            stats.insert(full, (hp, first));
+        }
+        for (place, at) in p["places"].as_object().into_iter().flatten() {
+            let at = (opt_u16(&at[0]).unwrap(), opt_u16(&at[1]).unwrap());
+            view.places.insert(format!("{pack}/{place}"), at);
+        }
+    }
+    for (pid, p) in n["players"].as_object().into_iter().flatten() {
+        let flags = p["flags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| f.as_str().unwrap().to_owned())
+            .collect();
+        view.rpg.insert(
+            pid.parse().unwrap(),
+            RpgPlayer {
+                xp: p["xp"].as_u64().unwrap_or(0),
+                level: p["level"].as_i64().unwrap_or(1),
+                flags,
+            },
+        );
+    }
+    view.usable = usable;
+    view.at_once = Some(AtOnce {
+        next_pid: 100,
+        limit: n["limit"].as_u64().unwrap_or(24) as usize,
+        stats,
+    });
+    Some(view)
 }
 
 /// A match step's match id.
@@ -644,7 +778,9 @@ fn id(d: &Json) -> u32 {
     d["id"].as_u64().unwrap() as u32
 }
 
-fn run(input: &Json) -> Json {
+/// Runs a `run` case; a manifest's `api` is checked against this server's
+/// unless `any_api`.
+fn run_api(input: &Json, any_api: bool) -> Json {
     // The sandbox's own vectors (`common`) hold for every profile.
     assert!(matches!(
         input["profile"].as_str(),
@@ -669,17 +805,16 @@ fn run(input: &Json) -> Json {
                 .collect()
         })
         .unwrap_or_default();
-    let manifest = input["host"]["manifest"]
-        .as_str()
-        .map(settings::parse_manifest);
-    let (mut engine, load) = Engine::load_with(
-        source,
-        files.clone(),
-        shared(&input["host"]),
-        limits(),
-        0,
-        manifest,
-    );
+    let text = input["host"]["manifest"].as_str();
+    let manifest = text.map(if any_api {
+        settings::parse_manifest_any_api
+    } else {
+        settings::parse_manifest
+    });
+    let shared = shared(&input["host"]);
+    shared.borrow_mut().npc = npc_view(&input["host"], text).map(|v| Rc::new(RefCell::new(v)));
+    let (mut engine, load) =
+        Engine::load_with(source, files.clone(), shared, limits(), 0, manifest);
     let mut now = 0;
     let mut steps = Vec::new();
     for step in input["steps"].as_array().cloned().unwrap_or_default() {
@@ -738,8 +873,9 @@ fn parse_settings(input: &Json) -> Result<Json, SettingsError> {
 /// lua-server-api 0.9.0 (owners' rectangle regions), which this server
 /// implements; `api-newer-patch` takes `api = "0.13.1"` as no newer, which
 /// holds for a 0.13 host. This server has 0.11.0's grants and 0.13.0's
-/// staff level calls but not 0.10.0's NPCs, so its manifests stay at API
-/// 0.9.0 (`settings::API`); [`a_newer_patch_of_this_servers_api_is_accepted`]
+/// staff level calls but only part of 0.10.0's NPCs, so its manifests stay
+/// at API 0.9.0 (`settings::API`; `npc.json` runs with the API unchecked,
+/// [`server_npc_vectors`]); [`a_newer_patch_of_this_servers_api_is_accepted`]
 /// checks the same rule at that version.
 const STALE_API: &[&str] = &["run-bad-manifest", "api-newer-patch"];
 
@@ -762,12 +898,25 @@ fn a_newer_patch_of_this_servers_api_is_accepted() {
 }
 
 fn check(name: &str, text: &str, count: usize) {
+    check_with(name, text, count, &[], false);
+}
+
+/// [`check`], leaving out the cases `skip` names (each with the issue it
+/// waits on), and with manifests' `api` unchecked when `any_api`.
+fn check_with(name: &str, text: &str, count: usize, skip: &[(&str, &str)], any_api: bool) {
     let file: Json = serde_json::from_str(text).unwrap();
     let cases = file["cases"].as_array().unwrap();
     assert_eq!(cases.len(), count, "{name}: case count");
+    for (id, _) in skip {
+        assert!(
+            cases.iter().any(|c| c["id"] == *id),
+            "{name}: skipped case {id} is not in the file"
+        );
+    }
     let mut failures = Vec::new();
     for case in cases {
-        if STALE_API.contains(&case["id"].as_str().unwrap_or_default()) {
+        let id = case["id"].as_str().unwrap_or_default();
+        if STALE_API.contains(&id) || skip.iter().any(|(s, _)| *s == id) {
             continue;
         }
         let (got, want) = if case["op"] == "parse_settings" {
@@ -777,7 +926,10 @@ fn check(name: &str, text: &str, count: usize) {
             };
             (got, case["expect"].clone())
         } else {
-            (run(&case["input"]), case["expect"]["ok"].clone())
+            (
+                run_api(&case["input"], any_api),
+                case["expect"]["ok"].clone(),
+            )
         };
         let want = &want;
         if !same(&got, want) {
@@ -838,6 +990,72 @@ fn server_matchmaking_vectors() {
 #[test]
 fn server_grants_vectors() {
     check("grants", GRANTS, 18);
+}
+
+/// The `npc.json` cases that wait on work after oss-server#549, each with
+/// its issue: the NPC module's hook tap (callbacks, hooks, the spawn
+/// queue's grants and group clears), the engine's other host calls
+/// (groups, spawners, loot, and the handle actions it has none for yet),
+/// and `quest`.
+const NPC_LATER: &[(&str, &str)] = &[
+    ("npc-tables", "oss-server#550: quest"),
+    ("spawn-full-and-queue", "oss-server#561: the queue's grants"),
+    ("spawn-group", "oss-server#579: npc.spawn_group"),
+    (
+        "spawn-group-never-in-part",
+        "oss-server#579: npc.spawn_group",
+    ),
+    ("group-cleared", "oss-server#561: on_group_cleared"),
+    ("spawner", "oss-server#579: npc.spawner"),
+    ("spawner-range", "oss-server#579: npc.spawner"),
+    (
+        "handle-actions",
+        "oss-server#579: set_state, use_skill, move_to, say",
+    ),
+    ("handle-dead", "oss-server#579: h:say"),
+    ("hook-death", "oss-server#561: npc.on"),
+    ("hook-damaged-body", "oss-server#561: npc.on"),
+    ("hook-talk-redirect", "oss-server#561: npc.on"),
+    ("callback-condition", "oss-server#561: script callbacks"),
+    (
+        "callback-condition-fails",
+        "oss-server#561: script callbacks",
+    ),
+    (
+        "callback-condition-acts",
+        "oss-server#561: script callbacks",
+    ),
+    (
+        "callback-quest-condition",
+        "oss-server#561: script callbacks",
+    ),
+    ("callback-behaviour", "oss-server#561: script callbacks"),
+    ("callback-pattern", "oss-server#561: script callbacks"),
+    ("callback-step-acts", "oss-server#561: script callbacks"),
+    (
+        "callback-condition-100ms",
+        "oss-server#561: script callbacks",
+    ),
+    ("callback-limit", "oss-server#561: script callbacks"),
+    ("quest-start-and-state", "oss-server#550: quest"),
+    ("quest-world-signal", "oss-server#550: quest"),
+    ("quest-standing", "oss-server#550: quest"),
+    ("quest-standing-other-pack", "oss-server#550: quest"),
+    ("quest-needs-access", "oss-server#550: quest"),
+    ("quest-on", "oss-server#550: quest"),
+    ("roll-loot", "oss-server#579: npc.roll_loot"),
+    ("roll-loot-needs-rewards", "oss-server#579: npc.roll_loot"),
+    ("quota", "oss-server#550: quest.fire"),
+];
+
+/// lua-server-api 0.10.0's NPC cases this server runs. Their manifests
+/// name API 0.10.0, newer than this server's (`settings::API`) until the
+/// rest of 0.10.0 lands (oss-server#550, #561 and #579), so they are
+/// parsed with `settings::parse_manifest_any_api`, as a feature bundle's
+/// module manifest is; the zone checks `api` when the module loads.
+#[test]
+fn server_npc_vectors() {
+    check_with("npc", NPC, 53, NPC_LATER, true);
 }
 
 #[test]
