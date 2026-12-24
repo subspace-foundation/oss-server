@@ -106,6 +106,12 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A bot program replaced on disk still starts** (oss-server#567). The
+  `bots` module tries again for a moment when the system says the program
+  is busy being written ("text file busy"), as it can be just after an
+  update copies a new `oss-bot` into place, instead of failing that bot's
+  start. Its `--help` is read while it runs, so a program that writes a long
+  help can't stall the 3-second wait.
 - **A quest attempt's NPCs go with it** (oss-server#480). When the last
   player leaves a quest's attempt, the NPCs it spawned are despawned
   (an event's stay: it goes on with nobody in it). A spawn with a `ref` that
