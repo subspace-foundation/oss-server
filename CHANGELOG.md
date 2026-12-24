@@ -15,7 +15,7 @@ notes on GitHub cover what is listed under its version here.
   `staff_levels` to clients that offer it and, while it is on, sends each
   one the zone-wide level of the staff in its arena, which such a client
   tags `M`, `S` or `Z`. Arena-only staff, owners and co-mods never show.
-  Turning it off sends one last empty list. oss-core is now at 37cca92+
+  Turning it off sends one last empty list. oss-core is now at b4b41aa
   (signed pack entries and `STAFF_LEVELS`); pack entries carry no
   signature yet.
 - **Lua modules give, take and check grants** (oss-server#309,
