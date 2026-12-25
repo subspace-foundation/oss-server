@@ -1,4 +1,4 @@
-//! `bots`: the server side of the Bots pack (spec page `bots`, 0.4.0 draft).
+//! `bots`: the server side of the Bots pack (spec page `bots`, 0.5.0 draft).
 //!
 //! A player holding the Bots pack opens its window; the pack asks for the
 //! arena's bots (`LIST_REQ`) and, for a player who may manage them, adds bots
@@ -18,16 +18,21 @@
 //!    bots. A player manages bots only in the arena they are in.
 //! 3. **Not the spectators.** An `ADD_REQ`, `SET_REQ` or `MATCH_REQ` for the
 //!    arena's spectator frequency is `RESULT` 10.
-//! 4. **Limits** ([`oss_proto::ext::bots::room`]). `Bots:MaxTotal` for the
-//!    zone (global, default 32; 0 turns bots off: `RESULT` 7), `Bots:Max` per
-//!    arena (default 8, at most 16) and `Bots:PerPlayer` (global; by default
-//!    the arena's `Max` or half of `MaxTotal` rounded up, whichever is
-//!    smaller; 0 for no per-player limit), else `RESULT` 3 or 11. Every bot
-//!    counts, waiting ones included, against the player whose `ADD_REQ`
-//!    added it until it is removed.
+//! 4. **Limits** ([`oss_proto::ext::bots::room_with_fill`]). `Bots:MaxTotal`
+//!    for the zone (global, default 32; 0 turns bots off: `RESULT` 7),
+//!    `Bots:Max` per arena (default 8, at most 16) and `Bots:PerPlayer`
+//!    (global; by default the arena's `Max` or half of `MaxTotal` rounded up,
+//!    whichever is smaller; 0 for no per-player limit), else `RESULT` 3 or
+//!    11. Every bot counts, waiting ones included, against the player whose
+//!    `ADD_REQ` added it until it is removed. Fill bots count against the
+//!    arena and zone limits, never a player's, and give way: `RESULT` 3 only
+//!    when added bots alone fill a limit; otherwise a fill bot is taken out
+//!    to make room (a `leaving` one if there is one, else the latest added).
+//!    `LIST`'s `max` leaves fill bots out.
 //! 5. **Names.** The spec's name rules, else `RESULT` 4; a name a player in
 //!    the zone, a bot, or an account in `passwd.conf` has, else `RESULT` 5.
-//!    An empty name gets the first free one of [`NAMES`].
+//!    An empty name gets the first free one of [`NAMES`]. A fill bot's name
+//!    is taken too.
 //! 6. **The region.** A `guard` bot's region must be one of the arena map's
 //!    regions, else `RESULT` 8. At most 8 teams have a match size, else
 //!    `RESULT` 9.
@@ -43,6 +48,27 @@
 //! waiting bot that should play comes back 3 to 15 seconds later, if it
 //! still should then, with a new program and a new pass; a leaving one goes
 //! back into its ship at once.
+//!
+//! **Filling teams.** Where `Bots:FillTeams` is on (a switch, arena or
+//! global; default off), the zone adds bots of its own, fill bots, to bring
+//! each team with a match size up to it ([`oss_proto::ext::bots::fill`]),
+//! after the bots players added are placed: a team wants its size less its
+//! pilots and its added bots that play, and an arena with no pilot wants
+//! none. Teams get fill bots in increasing team order, within the room the
+//! arena and zone limits leave. A fill bot takes the first free name of
+//! [`NAMES`] (none is added if all 16 are taken), plays in `Bots:FillShip`
+//! (1 to 8, default 1) as `Bots:FillBehaviour` (`roam` or `chase`, default
+//! `roam`) at the arena's skill and senses, ranks below every added bot, and
+//! never changes team. A new one joins 3 to 15 seconds later (`joining` in
+//! `LIST` meanwhile), if the arena still wants it then. A surplus fill bot
+//! goes, the latest added first: a playing one steps aside and is removed 20
+//! to 60 seconds later (it never waits), a joining one is removed at once,
+//! and a leaving one wanted again goes back in at once. Fill bots over a
+//! limit are taken out at once, leaving ones first. While the zone can't
+//! start bots it adds none. Players can't change or remove a fill bot:
+//! `SET_REQ` and `REMOVE_REQ` naming one are `RESULT` 6, and
+//! `REMOVE_ALL_REQ` leaves them. `LIST` marks them and puts them last. The
+//! zone link sees and changes only the bots players added.
 //!
 //! **Starting a bot.** A bot that is to play starts the bot program
 //! (`Bots:Program`, global; default `oss-bot` beside the server's own
@@ -95,18 +121,21 @@
 //! owner's restart) keeps its bots: their programs run on and they enter
 //! it again, playing or stepping aside as before. Each running arena's bots
 //! follow its settings as they are now: a program started with another
-//! skill, senses or radar range starts again, and bots over a lowered
-//! `Bots:Max` go. A program whose bot left the arena gets 3 seconds to end
+//! skill, senses or radar range starts again (a fill bot is replaced), and
+//! its teams are filled again. A lowered `Bots:Max` never removes bots
+//! players added: they stay, and `ADD_REQ` is `RESULT` 3 until the arena is
+//! under it; fill bots over it go. A program whose bot left the arena gets 3 seconds to end
 //! before the module stops it, and one that never logged in is stopped at
 //! once; either way how it ended is logged too. Unloading the module stops
 //! every program, those still in their 3 seconds too.
 //! An arena's match sizes stay until the arena is destroyed. After every
 //! change each player in the arena holding the pack is sent the new `LIST`.
 //!
-//! **The pack.** The module speaks bots 0.4.0. The Bots pack speaks 0.2.0 or
+//! **The pack.** The module speaks bots 0.5.0. The Bots pack speaks 0.2.0 or
 //! later from version 2.0.0 (`foundation.bots`, in oss-client's
-//! `packs/bots`), and 0.2.0 to 0.4.0 read each other: an older pack's
-//! requests have no skill or senses, and it ignores the new `LIST` bytes.
+//! `packs/bots`), and 0.2.0 to 0.5.0 read each other: an older pack's
+//! requests have no skill or senses, and it ignores the new `LIST` bytes
+//! (it shows fill bots as ordinary ones).
 //! Offer that version in `[Packs]`; the module warns at load when it is
 //! offered at another major version.
 //!
@@ -135,6 +164,9 @@
 //! Senses = human          ; human or machine
 //! AllowMachine = on
 //! Radar = map             ; map (whole map), or 1 to 16384 pixels
+//! FillTeams = off         ; add fill bots up to each team's match size
+//! FillShip = 1            ; 1 to 8
+//! FillBehaviour = roam    ; roam or chase
 //! ```
 
 use std::collections::VecDeque;
@@ -142,8 +174,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use oss_proto::ext::bots::{
-    self as spec, BotEntry, BotsMessage, Limits, MAX_BOTS, MAX_MATCHES, MatchSize, Seat,
-    State as BotState, Waypoint, code, kind,
+    self as spec, BotEntry, BotsMessage, FillAction, FillBot, FillCount, FillLimits, Limits,
+    MAX_BOTS, MAX_MATCHES, MatchSize, Seat, State as BotState, Waypoint, code, kind,
 };
 
 pub use oss_proto::ext::bots::Behaviour;
@@ -169,7 +201,7 @@ use super::zonelink::proto::{ErrorObj, Frame};
 pub const DEFAULT_PACKS: &str = "foundation.bots";
 /// The Bots pack.
 pub const PACK_ID: &str = "foundation.bots";
-/// The pack's major version, which speaks bots 0.2.0 to 0.4.0, all of which
+/// The pack's major version, which speaks bots 0.2.0 to 0.5.0, all of which
 /// this module reads.
 pub const PACK_MAJOR: u16 = 2;
 /// The capability that lets a player manage bots.
@@ -198,7 +230,9 @@ pub const LEAVE_SECONDS: (u32, u32) = (20, 60);
 /// Seconds before a waiting bot that should play comes back, at least and at
 /// most.
 pub const BACK_SECONDS: (u32, u32) = (3, 15);
-/// Names given to bots added without one, first free first.
+/// `Bots:FillShip`'s default: the ship of the zone's fill bots (Warbird).
+pub const DEFAULT_FILL_SHIP: i32 = 1;
+/// Names given to bots added without one, and to fill bots, first free first.
 pub const NAMES: &[&str] = &[
     "Kestrel", "Sparrow", "Heron", "Osprey", "Merlin", "Plover", "Swift", "Wren", "Tern", "Finch",
     "Lark", "Robin", "Raven", "Egret", "Curlew", "Dunlin",
@@ -692,8 +726,14 @@ struct Bot {
     skill: Option<Skill>,
     /// Its own senses; `None` has the arena's.
     senses: Option<Senses>,
-    /// The player whose `ADD_REQ` added it, for the per-player limit.
+    /// The player whose `ADD_REQ` added it, for the per-player limit; empty
+    /// for a fill bot.
     by: String,
+    /// One of the zone's own fill bots (bots 0.5.0), which only the zone
+    /// adds, changes and removes. It is never `waiting`: while its first
+    /// join is pending it is kept as `Stage::Waiting` with a `back` time, and
+    /// shown as `joining`.
+    fill: bool,
     stage: Stage,
     pass: Option<(String, Ticks)>,
     pid: Option<PlayerId>,
@@ -730,6 +770,8 @@ impl Bot {
             Stage::Joining => BotState::Joining,
             Stage::Playing => BotState::Playing,
             Stage::Leaving { .. } => BotState::Leaving,
+            // a fill bot's pending join
+            Stage::Waiting { .. } if self.fill => BotState::Joining,
             Stage::Waiting { .. } => BotState::Waiting,
         }
     }
@@ -849,6 +891,37 @@ pub fn arena_senses(zone: &Zone, arena: Option<ArenaId>) -> SensesPolicy {
     SensesPolicy::new(default, machine)
 }
 
+/// Whether an arena fills its teams with fill bots: `Bots:FillTeams`,
+/// arena or global, by default off. A value that is no switch is off.
+pub fn fill_teams(zone: &Zone, arena: ArenaId) -> bool {
+    arena_text(zone, Some(arena), "FillTeams")
+        .and_then(|v| switch(&v))
+        .unwrap_or(false)
+}
+
+/// The ship of an arena's fill bots: `Bots:FillShip`, 1–8, by default 1.
+fn fill_ship(zone: &Zone, arena: ArenaId) -> u8 {
+    arena_int(zone, arena, "FillShip", DEFAULT_FILL_SHIP, 1, 8) as u8
+}
+
+/// `Bots:FillBehaviour`'s value: `roam` or `chase`; anything else is no
+/// fill behaviour (one that needs a route or a region is not allowed).
+fn fill_behaviour_value(v: &str) -> Option<Behaviour> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "roam" => Some(Behaviour::Roam),
+        "chase" => Some(Behaviour::Chase),
+        _ => None,
+    }
+}
+
+/// The behaviour of an arena's fill bots: `Bots:FillBehaviour`, arena or
+/// global, by default `roam`.
+fn fill_behaviour(zone: &Zone, arena: ArenaId) -> Behaviour {
+    arena_text(zone, Some(arena), "FillBehaviour")
+        .and_then(|v| fill_behaviour_value(&v))
+        .unwrap_or(Behaviour::Roam)
+}
+
 /// `Bots:Radar`'s value: `map` is the whole map (the inner `None`), a
 /// number from 1 to 16384 that radius in pixels (the inner `Some`);
 /// anything else — 0, a negative, over 16384, or not a number — is no
@@ -894,6 +967,16 @@ fn check_settings(zone: &Zone) {
     {
         tracing::warn!(target: "bots", "Bots:AllowMachine {v:?} is not on or off: using on");
     }
+    if let Some(v) = g.get("Bots", "FillTeams")
+        && switch(v).is_none()
+    {
+        tracing::warn!(target: "bots", "Bots:FillTeams {v:?} is not yes or no: using no");
+    }
+    if let Some(v) = g.get("Bots", "FillBehaviour")
+        && fill_behaviour_value(v).is_none()
+    {
+        tracing::warn!(target: "bots", "Bots:FillBehaviour {v:?} is not roam or chase: using roam");
+    }
     if let Some(v) = g.get("Bots", "Radar")
         && radar_value(v).is_none()
     {
@@ -936,21 +1019,71 @@ fn bots(zone: &mut Zone) -> &mut Bots {
     zone.res.get_or_default::<Bots>()
 }
 
-/// The limits for one more bot in `arena` from `player`.
-fn limits(zone: &mut Zone, arena: ArenaId, player: &str) -> Limits {
+/// The limits for one more bot in `arena` from `player`, and how many of
+/// the bots counted in them are fill bots, which give way.
+fn limits(zone: &mut Zone, arena: ArenaId, player: &str) -> (Limits, FillCount) {
     let arena_limit = arena_max(zone, arena);
     let zone_limit = zone_max(zone);
     let player_limit = player_max(zone, arena);
     let b = bots(zone);
     let count = |f: &dyn Fn(&Bot) -> bool| b.list.iter().filter(|x| f(x)).count() as u16;
-    Limits {
+    let limits = Limits {
         arena_limit,
         zone_limit,
         player_limit,
         arena_bots: count(&|x| x.arena == arena),
         zone_bots: b.list.len() as u16,
-        player_bots: count(&|x| spec::same_name(&x.by, player)),
+        player_bots: count(&|x| !x.fill && spec::same_name(&x.by, player)),
+    };
+    let fill = FillCount {
+        arena: count(&|x| x.fill && x.arena == arena),
+        zone: count(&|x| x.fill),
+    };
+    (limits, fill)
+}
+
+/// What the limits say about one more bot in `arena` from `player`.
+fn room(zone: &mut Zone, arena: ArenaId, player: &str) -> spec::Room {
+    let (l, f) = limits(zone, arena, player);
+    spec::room_with_fill(l, f)
+}
+
+/// Makes room for one more bot a player adds to `arena`, which the limits
+/// allow once fill bots are left out: while the arena, or the zone, has as
+/// many bots as its limit with its fill bots counted, a fill bot is taken
+/// out at once, a `leaving` one if there is one, else any, each time the one
+/// added last (for the zone, in whichever arena). Returns the arenas that
+/// lost one.
+fn make_room(zone: &mut Zone, arena: ArenaId) -> Vec<ArenaId> {
+    let arena_limit = usize::from(arena_max(zone, arena));
+    let zone_limit = usize::from(zone_max(zone));
+    let mut out = Vec::new();
+    loop {
+        let b = bots(zone);
+        let here = b.list.iter().filter(|x| x.arena == arena).count();
+        let in_arena = here >= arena_limit;
+        if !in_arena && b.list.len() < zone_limit {
+            break;
+        }
+        let pick = |leaving: bool| {
+            (0..b.list.len()).rev().find(|&i| {
+                let x = &b.list[i];
+                x.fill
+                    && (!in_arena || x.arena == arena)
+                    && matches!(x.stage, Stage::Leaving { .. }) == leaving
+            })
+        };
+        let Some(i) = pick(true).or_else(|| pick(false)) else {
+            break;
+        };
+        let (name, a) = (b.list[i].name.clone(), b.list[i].arena);
+        tracing::info!(target: "bots", bot = %name, arena = a.0, "a fill bot gives way to a bot a player added");
+        remove_where(zone, true, |x| x.fill && x.name == name);
+        if !out.contains(&a) {
+            out.push(a);
+        }
     }
+    out
 }
 
 /// A random whole number of seconds in `range`, in ticks, from now.
@@ -1022,14 +1155,18 @@ fn result(
 
 fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
     let manage = may_manage(zone, player);
-    let max = spec::room(limits(zone, arena, "")).max;
+    let max = room(zone, arena, "").max;
     let sensing = arena_senses(zone, Some(arena));
+    let fill_teams = fill_teams(zone, arena);
     let b = bots(zone);
-    // each bot's own skill, 0 for the arena's, and the senses it has now
+    // each bot's own skill, 0 for the arena's, and the senses it has now;
+    // the bots players added in the order they were added, then the fill
+    // bots in the order the zone added them
     let entries = b
         .list
         .iter()
-        .filter(|b| b.arena == arena)
+        .filter(|b| b.arena == arena && !b.fill)
+        .chain(b.list.iter().filter(|b| b.arena == arena && b.fill))
         .take(MAX_BOTS)
         .map(|b| BotEntry {
             state: b.state(),
@@ -1045,6 +1182,7 @@ fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
                 Senses::Human => spec::Senses::Human,
                 Senses::Machine => spec::Senses::Machine,
             }),
+            fill: Some(b.fill),
         })
         .collect();
     BotsMessage::List {
@@ -1057,6 +1195,7 @@ fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
             },
             machine: sensing.machine,
         },
+        fill_teams,
         bots: entries,
         matches: b.matches(arena).to_vec(),
     }
@@ -1214,12 +1353,13 @@ fn pilots(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> Vec<(u16, u3
     out
 }
 
-/// Whether each of `arena`'s bots (indices into the list) should play now.
+/// Whether each of the bots players added to `arena` (indices into the
+/// list) should play now. Fill bots are placed by [`fill_arena`].
 fn placement(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> Vec<(usize, bool)> {
     let pilots = pilots(zone, arena, except);
     let b = bots(zone);
     let idx: Vec<usize> = (0..b.list.len())
-        .filter(|&i| b.list[i].arena == arena)
+        .filter(|&i| b.list[i].arena == arena && !b.list[i].fill)
         .collect();
     let seats: Vec<Seat> = idx
         .iter()
@@ -1277,6 +1417,143 @@ fn place(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> bool {
             _ => {}
         }
     }
+    fill_arena(zone, arena, except) || changed
+}
+
+/// Fills `arena`'s teams with fill bots ([`spec::fill`]), after its added
+/// bots are placed: surplus ones step aside or go, `leaving` ones wanted
+/// again go back, and new ones are added, each to join 3 to 15 seconds
+/// later. While the zone can't start bots it adds none. Whether a bot's
+/// state changed.
+fn fill_arena(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> bool {
+    let pilots = pilots(zone, arena, except);
+    let on = fill_teams(zone, arena);
+    // while no bot can start, none is added; the rest goes on as usual
+    let can_add = can_start(zone);
+    let limits = FillLimits {
+        arena_limit: arena_max(zone, arena),
+        zone_limit: zone_max(zone),
+        zone_other: bots(zone)
+            .list
+            .iter()
+            .filter(|b| b.arena != arena)
+            .count()
+            .min(usize::from(u16::MAX)) as u16,
+    };
+    let (ship, behaviour) = (fill_ship(zone, arena), fill_behaviour(zone, arena));
+    let b = bots(zone);
+    let seats: Vec<Seat> = b
+        .list
+        .iter()
+        .filter(|x| x.arena == arena && !x.fill)
+        .map(|x| Seat {
+            team: x.team,
+            priority: x.priority,
+        })
+        .collect();
+    let fills: Vec<(String, FillBot)> = b
+        .list
+        .iter()
+        .filter(|x| x.arena == arena && x.fill)
+        .map(|x| {
+            (
+                x.name.clone(),
+                FillBot {
+                    team: x.team,
+                    state: x.state(),
+                },
+            )
+        })
+        .collect();
+    if !on && fills.is_empty() {
+        return false;
+    }
+    let fill_bots: Vec<FillBot> = fills.iter().map(|f| f.1).collect();
+    let r = spec::fill(on, &seats, &fill_bots, b.matches(arena), &pilots, limits);
+    let mut changed = false;
+    let spec_freq = zone.arenas.get(arena).map_or(0, super::arenaman::spec_freq);
+    for ((name, _), action) in fills.iter().zip(&r.actions) {
+        let Some(i) = bots(zone)
+            .list
+            .iter()
+            .position(|x| x.fill && x.name == *name)
+        else {
+            continue;
+        };
+        match action {
+            FillAction::Keep => {}
+            FillAction::Leave => {
+                let exit = after(zone, LEAVE_SECONDS);
+                let pid = {
+                    let x = &mut bots(zone).list[i];
+                    x.stage = Stage::Leaving { exit };
+                    x.pid
+                };
+                if let Some(pid) = pid {
+                    game::set_ship_and_freq(zone, pid, Ship::SPEC, spec_freq);
+                }
+                changed = true;
+            }
+            FillAction::Back => {
+                let (pid, ship, team) = {
+                    let x = &mut bots(zone).list[i];
+                    x.stage = Stage::Playing;
+                    (x.pid, Ship(x.ship - 1), x.team)
+                };
+                if let Some(pid) = pid {
+                    game::set_ship_and_freq(zone, pid, ship, team);
+                }
+                changed = true;
+            }
+            FillAction::Remove => {
+                tracing::info!(target: "bots", bot = %name, arena = arena.0, "fill bot removed");
+                remove_where(zone, true, |x| x.fill && x.name == *name);
+                changed = true;
+            }
+        }
+    }
+    let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
+        return changed;
+    };
+    if !can_add {
+        return changed;
+    }
+    'teams: for &(team, n) in &r.add {
+        for _ in 0..n {
+            let Some(name) = NAMES
+                .iter()
+                .copied()
+                .find(|n| !name_taken(zone, n))
+                .map(str::to_owned)
+            else {
+                tracing::warn!(target: "bots", arena = %arena_name, "no free name for a fill bot");
+                break 'teams;
+            };
+            let back = after(zone, BACK_SECONDS);
+            tracing::info!(target: "bots", bot = %name, arena = %arena_name, ship, team, "fill bot added");
+            bots(zone).list.push(Bot {
+                name,
+                arena,
+                arena_name: arena_name.clone(),
+                ship,
+                behaviour,
+                team,
+                priority: 1,
+                route: None,
+                region: None,
+                skill: None,
+                senses: None,
+                by: String::new(),
+                fill: true,
+                stage: Stage::Waiting { back: Some(back) },
+                pass: None,
+                pid: None,
+                process: None,
+                launched: None,
+            });
+            changed = true;
+        }
+    }
     changed
 }
 
@@ -1328,18 +1605,24 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         .get(player)
         .map(|p| p.name.clone())
         .unwrap_or_default();
-    let room = spec::room(limits(zone, arena, &by));
+    let room = room(zone, arena, &by);
     if room.add != code::DONE {
         result(zone, player, pack_id, req, room.add, None);
         return;
     }
+    let mut gave_name: Option<ArenaId> = None;
     let name = if ask.name.is_empty() {
         let free = NAMES
             .iter()
             .copied()
             .find(|n| !name_taken(zone, n))
             .map(str::to_owned);
-        match free {
+        match free.or_else(|| {
+            take_fill_name(zone).map(|(n, a)| {
+                gave_name = Some(a);
+                n
+            })
+        }) {
             Some(n) => n,
             None => {
                 result(zone, player, pack_id, req, code::NAME_TAKEN, None);
@@ -1372,6 +1655,12 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
     };
     let skill = ask.skill.and_then(|k| own_skill(zone, arena, k));
     let senses = ask.senses.and_then(|s| own_senses(zone, arena, s));
+    let mut gave_way = make_room(zone, arena);
+    if let Some(a) = gave_name
+        && !gave_way.contains(&a)
+    {
+        gave_way.push(a);
+    }
     tracing::info!(target: "bots", bot = %name, arena = %arena_name, ship = ask.ship, team = ask.team, priority = ask.priority, by = %by, "bot added");
     bots(zone).list.push(Bot {
         name,
@@ -1386,6 +1675,7 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         skill,
         senses,
         by,
+        fill: false,
         stage: Stage::Waiting { back: None },
         pass: None,
         pid: None,
@@ -1402,11 +1692,37 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         tracing::warn!(target: "bots", "can't start a bot: {e}");
         bots(zone).list.pop();
         result(zone, player, pack_id, req, code::UNAVAILABLE, None);
+        for a in gave_way {
+            changed(zone, a);
+        }
         return;
     }
     result(zone, player, pack_id, req, code::DONE, None);
     place(zone, arena, None);
     announce(zone, arena);
+    for a in gave_way.into_iter().filter(|&a| a != arena) {
+        changed(zone, a);
+    }
+}
+
+/// For a bot added without a name when every one of [`NAMES`] is taken: a
+/// fill bot holding one gives it up, a `leaving` one if there is one, else
+/// the one added last, in any arena. Its name and the arena it left.
+fn take_fill_name(zone: &mut Zone) -> Option<(String, ArenaId)> {
+    let b = bots(zone);
+    let held = |leaving: bool| {
+        (0..b.list.len()).rev().find(|&i| {
+            let x = &b.list[i];
+            x.fill
+                && NAMES.contains(&x.name.as_str())
+                && matches!(x.stage, Stage::Leaving { .. }) == leaving
+        })
+    };
+    let i = held(true).or_else(|| held(false))?;
+    let (name, arena) = (b.list[i].name.clone(), b.list[i].arena);
+    tracing::info!(target: "bots", bot = %name, arena = arena.0, "a fill bot gives its name to a bot a player added");
+    remove_where(zone, true, |x| x.fill && x.name == name);
+    Some((name, arena))
 }
 
 /// After a change a request made: places the arena's bots again and sends
@@ -1416,11 +1732,13 @@ fn changed(zone: &mut Zone, arena: ArenaId) {
     announce(zone, arena);
 }
 
+/// A `SET_REQ`'s team and priority. Code 6 for a fill bot, which only the
+/// zone changes.
 fn on_set(zone: &mut Zone, arena: ArenaId, name: &str, team: u16, priority: u8) -> u8 {
     let Some(i) = bots(zone)
         .list
         .iter()
-        .position(|b| b.arena == arena && spec::same_name(&b.name, name))
+        .position(|b| b.arena == arena && !b.fill && spec::same_name(&b.name, name))
     else {
         return code::NO_SUCH_BOT;
     };
@@ -1449,7 +1767,7 @@ fn set_play(
     let Some(i) = bots(zone)
         .list
         .iter()
-        .position(|b| b.arena == arena && spec::same_name(&b.name, name))
+        .position(|b| b.arena == arena && !b.fill && spec::same_name(&b.name, name))
     else {
         return;
     };
@@ -1633,8 +1951,9 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
             return;
         }
         BotsMessage::RemoveReq { name } => {
+            // a fill bot is code 6 too: only the zone removes one
             let gone = remove_where(zone, true, |b| {
-                b.arena == arena && spec::same_name(&b.name, &name)
+                b.arena == arena && !b.fill && spec::same_name(&b.name, &name)
             });
             if gone.is_empty() {
                 code::NO_SUCH_BOT
@@ -1643,7 +1962,8 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
             }
         }
         BotsMessage::RemoveAllReq => {
-            let _ = remove_where(zone, true, |b| b.arena == arena);
+            // leaves the fill bots; the placement after fills the arena
+            let _ = remove_where(zone, true, |b| b.arena == arena && !b.fill);
             code::DONE
         }
         BotsMessage::SetReq {
@@ -1845,11 +2165,21 @@ fn finish_endings(zone: &mut Zone, now: Ticks) {
 /// Brings each running arena's bots up to its settings as they are now, for
 /// example after `?recyclearena` re-read them: a program started with
 /// another skill, senses or radar range than the arena gives its bot now
-/// starts again, as a changed skill does, and bots over a lowered
-/// `Bots:Max` go, the lowest priority and then the latest added first.
-/// Returns the arenas whose bots changed.
+/// starts again, as a changed skill does (a fill bot is removed instead, and
+/// the arena filled again), and the arena's teams are filled again by its
+/// fill settings and limits. A lowered `Bots:Max` never removes bots players
+/// added: they stay, and `ADD_REQ` is refused until there is room; fill bots
+/// over it go, as [`spec::fill`] says. Returns the arenas whose bots
+/// changed.
 fn apply_settings(zone: &mut Zone) -> Vec<ArenaId> {
-    let mut arenas: Vec<ArenaId> = bots(zone).list.iter().map(|b| b.arena).collect();
+    let mut arenas: Vec<ArenaId> = {
+        let b = bots(zone);
+        b.list
+            .iter()
+            .map(|b| b.arena)
+            .chain(b.matches.iter().map(|(a, _)| *a))
+            .collect()
+    };
     arenas.sort_by_key(|a| a.0);
     arenas.dedup();
     arenas.retain(|&a| {
@@ -1857,33 +2187,6 @@ fn apply_settings(zone: &mut Zone) -> Vec<ArenaId> {
     });
     let mut changed = Vec::new();
     for arena in arenas {
-        let max = usize::from(arena_max(zone, arena));
-        let mut here: Vec<usize> = (0..bots(zone).list.len())
-            .filter(|&i| bots(zone).list[i].arena == arena)
-            .collect();
-        // Trimmed once a person is back in the arena to read why; an arena
-        // nobody comes back to loses its bots as idle anyway.
-        let people = {
-            let bot_pids: Vec<PlayerId> = bots(zone).list.iter().filter_map(|b| b.pid).collect();
-            zone.players
-                .in_arena(arena)
-                .any(|p| !bot_pids.contains(&p.id))
-        };
-        if here.len() > max && people {
-            let list = &bots(zone).list;
-            here.sort_by(|&a, &b| list[b].priority.cmp(&list[a].priority).then(a.cmp(&b)));
-            let over: Vec<String> = here[max..].iter().map(|&i| list[i].name.clone()).collect();
-            remove_where(zone, true, |b| over.contains(&b.name));
-            for name in over {
-                tracing::info!(target: "bots", bot = %name, arena = arena.0, max, "over the arena's lowered Bots:Max; the bot is out");
-                tell(
-                    zone,
-                    arena,
-                    &format!("Bot {name} was removed: this arena now takes at most {max} bots."),
-                );
-            }
-            changed.push(arena);
-        }
         let (skills, sensing, radar) = (
             arena_skills(zone, Some(arena)),
             arena_senses(zone, Some(arena)),
@@ -1900,14 +2203,27 @@ fn apply_settings(zone: &mut Zone) -> Vec<ArenaId> {
             })
             .collect();
         if !stale.is_empty() {
+            let mut gone = Vec::new();
             for &i in &stale {
-                let name = bots(zone).list[i].name.clone();
+                let (name, fill) = {
+                    let b = &bots(zone).list[i];
+                    (b.name.clone(), b.fill)
+                };
+                if fill {
+                    // never waiting: out, and the arena filled again
+                    tracing::info!(target: "bots", bot = %name, arena = arena.0, "the arena's skill, senses or radar changed; the fill bot is replaced");
+                    gone.push(name);
+                    continue;
+                }
                 tracing::info!(target: "bots", bot = %name, arena = arena.0, "the arena's skill, senses or radar changed; the bot's program starts again");
                 // out now; the placement brings it back in 3 to 15 seconds
                 // with a new program, as a changed skill does
                 park(zone, i);
             }
-            place(zone, arena, None);
+            remove_where(zone, true, |b| b.fill && gone.contains(&b.name));
+            changed.push(arena);
+        }
+        if place(zone, arena, None) {
             changed.push(arena);
         }
     }
@@ -2035,14 +2351,61 @@ fn sweep(zone: &mut Zone) -> bool {
         }
     }
     changed.extend(apply_settings(zone));
+    // Fill bots whose time is up: a leaving one is removed, and a pending
+    // join is checked again (the arena is filled again first) and starts if
+    // it is still wanted.
+    let due: Vec<(String, ArenaId, bool)> = bots(zone)
+        .list
+        .iter()
+        .filter(|b| b.fill)
+        .filter_map(|b| match b.stage {
+            Stage::Leaving { exit } if now.0 >= exit.0 => Some((b.name.clone(), b.arena, true)),
+            Stage::Waiting { back: Some(back) } if now.0 >= back.0 => {
+                Some((b.name.clone(), b.arena, false))
+            }
+            _ => None,
+        })
+        .collect();
+    // an arena that isn't running (recycling, say) waits for its timers
+    let due: Vec<(String, ArenaId, bool)> = due
+        .into_iter()
+        .filter(|(_, a, _)| {
+            zone.arenas.get(*a).map(|a| a.status) == Some(crate::arena::ArenaStatus::Running)
+        })
+        .collect();
+    for (name, arena, leaving) in due {
+        changed.push(arena);
+        if leaving {
+            tracing::info!(target: "bots", bot = %name, arena = arena.0, "fill bot removed after stepping aside");
+            remove_where(zone, true, |b| b.fill && b.name == name);
+            place(zone, arena, None);
+            continue;
+        }
+        place(zone, arena, None);
+        let Some(i) = bots(zone)
+            .list
+            .iter()
+            .position(|b| b.fill && b.name == name && matches!(b.stage, Stage::Waiting { .. }))
+        else {
+            continue;
+        };
+        if let Err(e) = start(zone, i) {
+            tracing::warn!(target: "bots", bot = %name, "can't start a fill bot: {e}");
+            remove_where(zone, true, |b| b.fill && b.name == name);
+        }
+    }
     // Leaving bots whose time is up leave the arena; waiting ones whose time
     // is up come back if they still should play.
     let mut i = 0;
     while i < bots(zone).list.len() {
-        let (stage, arena) = {
+        let (stage, arena, fill) = {
             let b = &bots(zone).list[i];
-            (b.stage, b.arena)
+            (b.stage, b.arena, b.fill)
         };
+        if fill {
+            i += 1;
+            continue;
+        }
         match stage {
             Stage::Leaving { exit } if now.0 >= exit.0 => {
                 park(zone, i);
@@ -2145,7 +2508,7 @@ fn check_offered(zone: &Zone) {
         let major = extension::parse_version(&r.version).map(|v| v[0]);
         if served.contains(&r.pack_id) && major != Some(PACK_MAJOR) {
             tracing::warn!(target: "bots", pack = %r.pack_id, version = %r.version,
-                "the bots module speaks bots 0.2.0 to 0.4.0: offer version {PACK_MAJOR}.x of this pack");
+                "the bots module speaks bots 0.2.0 to 0.5.0: offer version {PACK_MAJOR}.x of this pack");
         }
     }
 }
@@ -2309,7 +2672,13 @@ impl BotWorld for LinkBots<'_> {
             .unwrap_or_default();
         let b = bots(zone);
         Some(botops::BotArena {
-            bots: b.list.iter().filter(|x| x.arena == id).map(entry).collect(),
+            // the site sees and changes only the bots players added
+            bots: b
+                .list
+                .iter()
+                .filter(|x| x.arena == id && !x.fill)
+                .map(entry)
+                .collect(),
             matches: b
                 .matches(id)
                 .iter()
@@ -2328,6 +2697,7 @@ impl BotWorld for LinkBots<'_> {
         bots(self.w.zone)
             .list
             .iter()
+            .filter(|b| !b.fill)
             .map(|b| {
                 (
                     b.arena_name.to_ascii_lowercase(),
@@ -2339,7 +2709,13 @@ impl BotWorld for LinkBots<'_> {
     }
 
     fn name_known(&mut self, name: &str) -> bool {
-        self.w.knows(name) || super::auth_file::has_user(self.w.zone, name)
+        // a fill bot's name is in use, though the site doesn't see the bot
+        self.w.knows(name)
+            || super::auth_file::has_user(self.w.zone, name)
+            || bots(self.w.zone)
+                .list
+                .iter()
+                .any(|b| b.fill && spec::same_name(&b.name, name))
     }
 
     fn apply(&mut self, applied: &botops::Applied) -> Result<(), ErrorObj> {
@@ -2356,7 +2732,7 @@ impl BotWorld for LinkBots<'_> {
         bots(zone)
             .list
             .iter()
-            .filter(|b| b.arena == id)
+            .filter(|b| b.arena == id && !b.fill)
             .map(entry)
             .collect()
     }
@@ -2388,6 +2764,10 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
         .get(id)
         .map(|a| a.name.clone())
         .unwrap_or_default();
+    // other arenas whose fill bots gave way, filled again only once every
+    // change is in: earlier, they would take the room and the names just
+    // freed for the site's bots
+    let mut gave_way: Vec<ArenaId> = Vec::new();
     for c in &applied.changes {
         match c {
             botops::BotChange::Add(e) => {
@@ -2402,6 +2782,12 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                     .iter()
                     .find(|b| spec::same_name(&b.name, &e.name));
                 let (skill, senses) = placed.map_or((None, None), |b| (b.skill, b.senses));
+                // fill bots give way, as for an `ADD_REQ`
+                for a in make_room(zone, id) {
+                    if a != id && !gave_way.contains(&a) {
+                        gave_way.push(a);
+                    }
+                }
                 bots(zone).list.push(Bot {
                     name: e.name.clone(),
                     arena: id,
@@ -2418,6 +2804,7 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                     skill,
                     senses,
                     by: applied.by.clone(),
+                    fill: false,
                     stage: Stage::Waiting { back: None },
                     pass: None,
                     pid: None,
@@ -2427,11 +2814,11 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
             }
             botops::BotChange::Remove(name) => {
                 remove_where(zone, true, |b| {
-                    b.arena == id && spec::same_name(&b.name, name)
+                    b.arena == id && !b.fill && spec::same_name(&b.name, name)
                 });
             }
             botops::BotChange::RemoveAll => {
-                remove_where(zone, true, |b| b.arena == id);
+                remove_where(zone, true, |b| b.arena == id && !b.fill);
             }
             botops::BotChange::Set {
                 bot,
@@ -2457,7 +2844,7 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
         let at = bots(zone)
             .list
             .iter()
-            .position(|b| b.arena == id && spec::same_name(&b.name, name));
+            .position(|b| b.arena == id && !b.fill && spec::same_name(&b.name, name));
         if let Some(i) = at
             && let Err(e) = start(zone, i)
         {
@@ -2466,6 +2853,9 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
         }
     }
     changed(zone, id);
+    for a in gave_way {
+        changed(zone, a);
+    }
     Ok(())
 }
 
