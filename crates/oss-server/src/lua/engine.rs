@@ -12,6 +12,49 @@ use oss_sandbox::{ErrorClass, Failure, Limits, Outcome, Script, Value};
 use super::api::{self, Out, ServerApi, Shared};
 use super::settings::{self, Manifest, SettingsError};
 
+/// The wall-clock backstop for a module's main chunk, when it is loaded or
+/// reloaded, in place of the 50 ms a call has
+/// (oss-server#553). A load does one-off setup a handler doesn't, and the
+/// zone loads a module whenever an arena starts it, busy or not: a light
+/// main chunk in a debug build on a starved CPU passed 50 ms and left the
+/// module disabled. The instruction budget still bounds a load's work.
+pub const LOAD_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The limits a zone runs a module under: the sandbox's defaults, with
+/// [`LOAD_TIME`] for its loads.
+pub fn zone_limits() -> Limits {
+    Limits {
+        load_time: Some(LOAD_TIME),
+        ..Limits::default()
+    }
+}
+
+thread_local! {
+    static HELD_CALLS: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Holds the call backstop of every module this thread loads from now on
+/// to `call_time`, whatever limits the load is given, until `None` is set
+/// again. Returns the value it replaces.
+///
+/// Public for the tests only (oss-server#600): with a call time no call
+/// stays under, a load in a test shows which backstop a zone path holds it
+/// to, [`LOAD_TIME`] or the call's, without depending on how fast the
+/// machine is. No zone sets it.
+#[doc(hidden)]
+pub fn hold_calls_to(call_time: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    HELD_CALLS.with(|h| h.replace(call_time))
+}
+
+/// `limits`, with the call backstop [`hold_calls_to`] holds, if any.
+fn held(mut limits: Limits) -> Limits {
+    if let Some(t) = HELD_CALLS.with(std::cell::Cell::get) {
+        limits.call_time = Some(t);
+    }
+    limits
+}
+
 /// What one step did: the values or failure, and the effects in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
@@ -47,6 +90,7 @@ impl Engine {
         limits: Limits,
         now_ms: u64,
     ) -> (Self, Step) {
+        let limits = held(limits);
         let (script, outcome) = Script::load(
             ServerApi::new(shared.clone()),
             source,
@@ -440,5 +484,46 @@ pub fn chat_kind(kind: &str) -> Option<&'static str> {
         "team" => Some("team"),
         "freq" => Some("freq"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A main chunk well past the 256 interrupts where the sandbox first
+    /// checks the wall clock.
+    const HEAVY_LOAD: &[u8] = b"local s = 0 for i = 1, 5000 do s = s + i end";
+
+    fn load(limits: Limits) -> Step {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        Engine::load(HEAVY_LOAD, BTreeMap::new(), shared, limits, 0).1
+    }
+
+    /// oss-server#553: a zone loads a module under [`LOAD_TIME`], not the
+    /// 50 ms a call has. A call backstop of zero, which no call stays under,
+    /// shows which one a load is held to without depending on how fast the
+    /// machine is.
+    #[test]
+    fn a_zone_load_has_its_own_backstop() {
+        let none_stays_under = Some(Duration::ZERO);
+        let step = load(Limits {
+            call_time: none_stays_under,
+            ..Limits::default()
+        });
+        assert_eq!(
+            step.result.err().map(|f| f.class),
+            Some(ErrorClass::Budget),
+            "the sandbox's default load is held to the call's backstop"
+        );
+        let step = load(Limits {
+            call_time: none_stays_under,
+            ..zone_limits()
+        });
+        assert!(step.result.is_ok(), "a zone load: {step:?}");
+        assert_eq!(zone_limits().load_time, Some(LOAD_TIME));
+        assert!(LOAD_TIME >= Duration::from_secs(1));
     }
 }

@@ -16,6 +16,7 @@ use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
 use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
+use oss_server::lua::host;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::{grants, items, pack_archive, packrewards, persist};
@@ -127,6 +128,9 @@ Max = 3
 "
     )
 }
+
+/// The Lua modules `ARENA` runs.
+const MODULES: [&str; 2] = ["shop", "probe"];
 
 const ARENA: &str = "\
 [Modules]
@@ -331,7 +335,30 @@ impl H {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(3);
+        self.running(p);
         self.chat(p)
+    }
+
+    /// Fails, saying why, if a module of `p`'s arena isn't running: a
+    /// stopped module answers nothing, which would read as a wrong answer.
+    fn running(&self, p: PlayerId) {
+        let arena = self
+            .zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena");
+        for module in MODULES {
+            let state = host::module_state(&self.zone, arena, module);
+            if state.as_ref().is_some_and(|s| s.running) {
+                continue;
+            }
+            let log: Vec<String> = host::module_log(&self.zone, arena, module)
+                .into_iter()
+                .map(|l| l.text)
+                .collect();
+            panic!("module {module} isn't running: {state:?}; its log: {log:?}");
+        }
     }
 
     fn chat(&mut self, p: PlayerId) -> Vec<String> {
