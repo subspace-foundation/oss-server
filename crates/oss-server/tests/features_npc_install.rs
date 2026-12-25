@@ -996,6 +996,42 @@ fn a_zone_wide_pack_clashing_with_a_running_public_arenas_pack_is_refused() {
     public_clash(true);
 }
 
+/// With no `(public)` folder and no public arena running, the public arenas
+/// build from `(default)`: a zone-wide pack clashing with `(default)`'s own
+/// is refused for them all the same (oss-server#584). The named arena has
+/// its own config, so only the public arenas read `(default)`'s packs.
+#[test]
+fn a_zone_wide_pack_clashing_with_the_defaults_pack_is_refused_with_no_public_folder() {
+    let dir = temp_zone();
+    arena_with_own_pack(&dir, "(default)");
+    assert!(!dir.0.join("arenas/(public)").exists());
+    let mut h = H::new(&dir);
+    let before = tree(&dir);
+    let mut req = install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0");
+    req.scope = Scope::Zone;
+    let e = h.install(req).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some("(public)"));
+    assert!(e.message.contains("server/places.toml"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+/// The same with no clash: the zone-wide pack installs, and public arena
+/// "0", which has no folder of its own, runs its NPCs.
+#[test]
+fn a_zone_wide_pack_with_no_public_folder_installs_and_runs_in_arena_zero() {
+    let dir = temp_zone();
+    assert!(!dir.0.join("arenas/(public)").exists());
+    let mut h = H::new(&dir);
+    let mut req = install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0");
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed");
+    let p = h.join("public-pilot", "0");
+    let a = h.arena_of(p);
+    h.tick(300);
+    assert_eq!(h.alive(a, "drone"), 1);
+}
+
 /// A config folder of its own for an arena that reads another's: a stray
 /// `arenas/<name>/arena.conf` no arena loads (oss-server#583).
 fn stray_conf(dir: &TempDir, name: &str) {
