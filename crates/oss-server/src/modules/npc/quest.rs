@@ -142,14 +142,15 @@
 //!   by NPC id is met by any NPC of the id. When a quest's attempt ends with
 //!   none of its players left (the last one left), the NPCs it spawned are
 //!   despawned; an event's stay, since it goes on with nobody in it.
-//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
-//!   the id. A `despawn` by `@ref` also drops the spawn it names still
-//!   waiting for room. One by NPC id despawns no quest NPC (npc.md, "A
-//!   quest's NPCs"), so it leaves the quest's own spawns of the id alone,
-//!   those made and those still waiting for room alike. `message` goes to the participants or the arena as an arena
-//!   message, `banner` to the HUD (and as a message to players without a
-//!   game HUD), and `sound` as the sound byte of an empty arena message, at
-//!   most [`TEXTS_PER_SECOND`] of the three each second to each audience:
+//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of the
+//!   id. A `despawn` by `@ref` also drops the spawn it names still waiting for
+//!   room. One by NPC id despawns no quest NPC (npc.md, "A quest's NPCs"), so
+//!   it leaves the quest's own spawns of the id alone, those made and those
+//!   still waiting for room alike. `message` goes to the participants or the
+//!   arena as an arena message, `banner` to the HUD (and as a message to
+//!   players without a game HUD), and `sound` as the sound byte of an empty
+//!   arena message, at most [`TEXTS_PER_SECOND`] of the three each second to
+//!   each audience:
 //!   an attempt's participants, or the arena. One busy rule uses up only
 //!   its own audience's, so another attempt's texts still go.
 //!   `bricks` are kept along a path until the attempt's `clear_bricks` or
