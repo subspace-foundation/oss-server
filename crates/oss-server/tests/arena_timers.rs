@@ -15,8 +15,9 @@ use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message as ExtMessage, PackEntry, Via};
 use oss_proto::s2c::{self, S2CChat};
 use oss_proto::wire::FixedStr;
-use oss_server::arena::ArenaId;
+use oss_server::arena::{ArenaId, ArenaStatus};
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::arenaman;
 use oss_server::modules::arenaown;
 use oss_server::modules::balls::Goal;
 use oss_server::modules::core as core_mod;
@@ -180,6 +181,12 @@ impl H {
     }
 
     fn go_type(&mut self, p: PlayerId, arena_type: i16, arena: &str) {
+        self.ask_to_go(p, arena_type, arena);
+        self.tick(20);
+    }
+
+    /// Sends `p`'s request to enter an arena, without letting time pass.
+    fn ask_to_go(&mut self, p: PlayerId, arena_type: i16, arena: &str) {
         let mut buf = Vec::new();
         GoArena {
             ship: 8,
@@ -191,7 +198,6 @@ impl H {
         }
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
-        self.tick(20);
     }
 
     /// Logs in, lists `packs` in its CAPS and enters public arena 0.
@@ -421,6 +427,30 @@ fn sends_over_ten_a_second_are_held_never_dropped_clears_first() {
     assert_eq!(all.len(), 17);
     assert!(all[..16].iter().all(|s| s.set.is_none()));
     assert_eq!(all[16].id, "new");
+}
+
+#[test]
+fn a_new_team_while_the_arena_had_no_timers_still_gets_new_timers_at_the_rate() {
+    let mut h = H::new("OwnerWrites = timers\nTimersMax = 16", "");
+    let alpha = h.join("alpha-tester", &[timer_pack()]);
+    h.set(json!([{"id": "a", "label": "A", "seconds": 600}]));
+    h.tick(10);
+    assert_eq!(ids(&h.take(alpha).0), vec![(true, "a")]);
+    h.set(json!([]));
+    h.tick(10);
+    assert_eq!(ids(&h.take(alpha).0), vec![(false, "a")]);
+    // the arena is idle now: the change of team happens unseen
+    oss_server::modules::game::set_freq(&mut h.zone, alpha, 3);
+    h.tick(100 - h.t % 100);
+    h.take(alpha);
+    let sixteen: Vec<Value> = (0..16)
+        .map(|i| json!({"id": format!("t{i:02}"), "label": "T", "seconds": 600}))
+        .collect();
+    h.set(Value::Array(sixteen));
+    h.tick(90);
+    assert_eq!(h.take(alpha).0.len(), 10, "at most 10 in a second");
+    h.tick(100);
+    assert_eq!(h.take(alpha).0.len(), 6, "the held ones follow");
 }
 
 #[test]
@@ -712,4 +742,57 @@ fn every_live_public_arena_runs_what_is_set_on_0() {
     h.tick(10);
     let sent = h.take(gamma).0;
     assert_eq!(ids(&sent), vec![(true, "round")], "public arena 2");
+}
+
+#[test]
+fn an_arena_still_loading_when_its_timers_are_set_starts_with_the_new_list() {
+    let mut h = H::new(ON, "");
+    let alpha = h.join("alpha-tester", &[timer_pack()]);
+    h.take(alpha);
+    // public arena 1 is created (its timers read, none yet) and held there,
+    // short of running
+    h.ask_to_go(alpha, 1, "");
+    let mut loading = None;
+    for _ in 0..20 {
+        h.tick(1);
+        loading = h
+            .zone
+            .arenas
+            .iter()
+            .find(|a| a.name == "1" && a.status == ArenaStatus::WaitHolds1)
+            .map(|a| a.id);
+        if loading.is_some() {
+            break;
+        }
+    }
+    let loading = loading.expect("arena 1 is created and not yet running");
+    arenaman::hold(&mut h.zone, loading);
+    h.set(json!([{"id": "round", "label": "Round", "seconds": 600}]));
+    arenaman::unhold(&mut h.zone, loading);
+    h.tick(20);
+    assert_eq!(h.arena(alpha), Some(loading));
+    assert_eq!(ids(&h.take(alpha).0), vec![(true, "round")]);
+}
+
+#[test]
+fn a_public_arena_runs_the_public_timers_even_with_a_folder_of_its_own() {
+    let mut h = H::new(ON, "");
+    std::fs::create_dir_all(h.dir.join("arenas/1")).expect("mkdir");
+    std::fs::write(h.dir.join("arenas/1/arena.conf"), b"").expect("write");
+    let alpha = h.join("alpha-tester", &[timer_pack()]);
+    // timers kept in that folder, as a write there would keep them
+    h.set(json!([{"id": "own", "label": "Own", "seconds": 600}]));
+    let kept = std::fs::read(h.dir.join("arenas/(public)/timers.json")).expect("read");
+    std::fs::write(h.dir.join("arenas/1/timers.json"), kept).expect("write");
+    h.set(json!([{"id": "round", "label": "Round", "seconds": 600}]));
+    h.take(alpha);
+    h.go_public(alpha, 1);
+    let sent = h.take(alpha).0;
+    assert!(sent.iter().all(|x| x.id != "own"), "{sent:?}");
+    assert!(ids(&sent).contains(&(true, "round")), "{sent:?}");
+    // and a write to 0 reaches it while it runs
+    h.set(json!([{"id": "next", "label": "Next", "seconds": 60}]));
+    h.tick(10);
+    let sent = h.take(alpha).0;
+    assert_eq!(ids(&sent), vec![(false, "round"), (true, "next")]);
 }
