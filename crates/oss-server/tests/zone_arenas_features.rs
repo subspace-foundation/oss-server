@@ -2,10 +2,14 @@
 //! link's own `serve`: staff with `zonelink_features` install an owner
 //! feature in public arena `0`, and a player who is not staff is
 //! `forbidden`; both land in the zone-arena audit log with how they ended.
+//! Since zone-link 0.44.0 an install in a numbered arena (`duel2`, `1`) is
+//! `name_refused` before any fetch, and a staff write to public arena `1`
+//! lands in the public arenas' folder even when `arenas/1/` has an
+//! `arena.conf` (oss-server#583).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oss_proto::Packet;
@@ -18,6 +22,7 @@ use oss_server::modules::zonelink::features::allowed;
 use oss_server::modules::zonelink::fetch::{Fetch, FetchError, Fetching};
 use oss_server::modules::zonelink::proto::Frame;
 use oss_server::modules::zonelink::serve::{self, FetchWith, Game, Job, Link, Req};
+use oss_server::modules::zonelink::writes::Begun;
 use oss_server::net::Loopback;
 use oss_server::player::ClientKind;
 use oss_server::runtime::ServerBuilder;
@@ -77,11 +82,13 @@ fn level(region: &str) -> Vec<u8> {
     .to_bytes()
 }
 
-/// The web: the case's bundles, by url.
-struct Net(BTreeMap<String, String>);
+/// The web: the case's bundles, by url, and how many fetches it was asked
+/// for.
+struct Net(BTreeMap<String, String>, Arc<AtomicUsize>);
 
 impl Fetch for Net {
     fn fetch(&self, url: String, sources: Vec<String>) -> Fetching {
+        self.1.fetch_add(1, Ordering::Relaxed);
         let got = match self.0.get(&url) {
             Some(f) if allowed(&url, &sources) => {
                 Ok(std::fs::read(format!("{FIXTURES}/{f}")).expect("fixture"))
@@ -114,6 +121,7 @@ struct T {
     queue: Queue,
     bindings: BTreeMap<String, String>,
     request: Value,
+    fetches: Arc<AtomicUsize>,
 }
 
 impl Drop for T {
@@ -125,7 +133,8 @@ impl Drop for T {
 impl T {
     /// A zone whose public arenas have a folder and a map of their own,
     /// with a player in arena `0`; staff `Zone Sysop` has
-    /// `zonelink_zone` and `zonelink_features`, `Plain Player` nothing.
+    /// `zonelink_zone`, `zonelink_arenas` and `zonelink_features`, `Plain
+    /// Player` nothing.
     fn new() -> T {
         T::with("")
     }
@@ -154,7 +163,7 @@ impl T {
         );
         w(
             "conf/groupdef.conf",
-            b"[default]\ncmd_go\n[sysop]\ncmd_go\nzonelink_zone\nzonelink_features\n",
+            b"[default]\ncmd_go\n[sysop]\ncmd_go\nzonelink_zone\nzonelink_arenas\nzonelink_features\n",
         );
         w("conf/staff.conf", b"[(global)]\nZone Sysop = sysop\n");
         w(
@@ -188,6 +197,7 @@ impl T {
                 )
             })
             .collect();
+        let fetches = Arc::new(AtomicUsize::new(0));
         let bindings = [("b_sys", "Zone Sysop"), ("b_plain", "Plain Player")]
             .into_iter()
             .map(|(b, n)| (b.to_owned(), n.to_owned()))
@@ -200,8 +210,9 @@ impl T {
             queue: Queue::default(),
             bindings,
             request: i["request"].clone(),
+            fetches: fetches.clone(),
         };
-        t.zone.res.insert(FetchWith(Arc::new(Net(net))));
+        t.zone.res.insert(FetchWith(Arc::new(Net(net, fetches))));
         t.join("Carol", "0");
         t
     }
@@ -308,9 +319,15 @@ impl T {
 
     /// The case's `install_arena_feature` on arena `0`, as `binding`.
     fn install(&mut self, binding: &str) -> Value {
-        let args: Map<String, Value> =
+        self.install_in(binding, "0")
+    }
+
+    /// The case's `install_arena_feature`, on arena `arena`.
+    fn install_in(&mut self, binding: &str, arena: &str) -> Value {
+        let mut args: Map<String, Value> =
             serde_json::from_value(self.request["args"].clone()).expect("args");
         assert_eq!(args["name"], "0");
+        args.insert("name".to_owned(), arena.into());
         let frames = self.serve(binding, "install_arena_feature", args);
         let res = frames.last().expect("a res").clone();
         assert_eq!(res["type"], "res", "the res comes last: {frames:?}");
@@ -474,4 +491,80 @@ fn a_dry_run_is_not_counted_toward_writes_per_minute() {
     let res = set_settings(&mut t, "b_sys", false);
     assert_eq!(res["error"]["code"], "limit_reached", "{res}");
     assert_eq!(res["error"]["limit"], "per_minute", "{res}");
+}
+
+/// zone-link 0.44.0, the vectors `za-feature-numbered` and
+/// `za-feature-public-other`: staff with `zonelink_features` installing in a
+/// zone arena whose name ends in a digit, `duel2`, or in public arena `1`,
+/// are `name_refused` before anything is fetched, and nothing is installed.
+/// `0` still takes the feature.
+#[test]
+fn an_install_in_a_numbered_arena_or_public_arena_1_is_name_refused_before_any_fetch() {
+    let mut t = T::new();
+    t.join("Dave", "duel2");
+    t.join("Erin", "1");
+    for arena in ["duel2", "1"] {
+        let res = t.install_in("b_sys", arena);
+        assert_eq!(res["error"]["code"], "name_refused", "{arena}: {res}");
+        assert!(res["error"]["stage"].is_null(), "{arena}: {res}");
+        assert_ne!(res["error"]["rolled_back"], true, "{arena}: {res}");
+    }
+    assert_eq!(t.fetches.load(Ordering::Relaxed), 0, "nothing fetched");
+    let installed = t.dir.join("data/features/installed.json");
+    assert!(
+        std::fs::read_to_string(&installed).map_or(true, |s| !s.contains("example.flag-duel")),
+        "nothing installed"
+    );
+    let res = t.install("b_sys");
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(t.fetches.load(Ordering::Relaxed), 1);
+}
+
+/// oss-server#583: the zone loads every public arena by the base name
+/// `(public)`, so a staff write to public arena `1` goes to
+/// `arenas/(public)/` even when `arenas/1/arena.conf` exists, which the zone
+/// reads for no arena; the public arenas, `0` among them, then read it.
+#[test]
+fn a_write_to_public_arena_1_lands_in_the_public_folder_even_with_a_folder_of_its_own() {
+    let mut t =
+        T::with("[Arenas]\nOwnerWrites = settings\nOwnerSettings = Misc:GreetMessage text 40\n");
+    std::fs::create_dir_all(t.dir.join("arenas/1")).expect("mkdir");
+    std::fs::write(
+        t.dir.join("arenas/1/arena.conf"),
+        b"[General]\nMap = 0.lvl\n[Lua]\nModules =\n",
+    )
+    .expect("write");
+    t.join("Erin", "1");
+    // an owner write as the link runs it (it fetches nothing)
+    let args: Map<String, Value> = serde_json::from_value(json!({
+        "name": "1",
+        "changes": [{"section": "misc", "key": "greetmessage", "value": "Hello publics"}],
+    }))
+    .expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (begun, _dir) = arenaown::begin_write(
+        &mut t.zone,
+        &t.bindings,
+        &scopes,
+        0,
+        "w1",
+        "set_arena_settings",
+        "b_sys",
+        &args,
+    );
+    let plan = match begun {
+        Begun::Done(res) => panic!("refused: {}", serde_json::to_value(res).expect("res")),
+        Begun::Go(plan) => plan,
+    };
+    let (res, events) = arenaown::finish_write(&mut t.zone, &t.bindings, &plan, Ok(None), None);
+    arenaown::publish(&mut t.zone, &events);
+    let res = serde_json::to_value(res).expect("res");
+    assert!(res["error"].is_null(), "{res}");
+    assert!(!t.dir.join("arenas/1/owner.json").exists());
+    assert!(!t.dir.join("arenas/1/owner.conf").exists());
+    let conf =
+        std::fs::read_to_string(t.dir.join("arenas/(public)/owner.conf")).expect("owner.conf");
+    assert!(conf.contains("Hello publics"), "{conf}");
+    let cfg = t.zone.cfg.open_arena("(public)").expect("cfg");
+    assert_eq!(cfg.get("Misc", "GreetMessage"), Some("Hello publics"));
 }
