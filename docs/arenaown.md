@@ -627,7 +627,10 @@ stock pictures are: a readable PNG or BMP that fits its slot.
 The zone builds each feature's pictures in an arena into one level file,
 the arena's **graphics file**, `zlgfx-` and 16 hex digits `.lvz`, in that
 arena's folder. Players get it as they get any level file, listed after
-the arena's other level files. A `sheet` slot's picture replaces that stock
+the arena's other level files, the features' files in the order the
+features were first installed there (a feature staff placed there comes
+after the owner's, by id), all within the 16 level files an arena may
+list. A `sheet` slot's picture replaces that stock
 sheet for everyone in the arena; an `object` slot's picture is a map object
 of the slot's number that the feature's module shows, hides and moves. The
 file is rebuilt with every change to the feature's pictures there and
@@ -652,6 +655,23 @@ removed with the feature.
   one anyway, the zone leaves that object or sheet out of both files until
   one feature goes. The arena's other level files aren't checked: a feature
   whose object number one of them also uses moves that object too.
+- **Files a client can't tell apart.** When two features' graphics files
+  in one arena would be listed under the same entry name, only the one
+  listed first is built; an owner's install, or a pick, that would bring
+  the other one in is refused (`name_taken`). When the first one goes, the
+  other is built.
+- **Removing a feature** is never refused for its graphics, even when the
+  files left behind would be over a limit: those are left unbuilt, and the
+  log says so.
+- **Where the pictures are kept.** Each picked picture is kept once, by its
+  SHA-256, under the features store's `graphics` folder
+  (`data/features/graphics` by default), and the graphics files are built
+  from those and the bundles' stock pictures with every feature change,
+  journaled and rolled back with it. A picture no arena picks any more is
+  deleted when the zone next starts. A zone whose features were installed
+  before it built graphics files builds them at its first start, and an
+  arena made later gets its files when the zone makes it; a player already
+  in a running arena gets a new file when they next enter it.
 
 ## Owner scripts
 

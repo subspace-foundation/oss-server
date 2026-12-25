@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::bundle::PackChoice;
+use super::bundle::{GraphicsSlot, PackChoice};
+use super::graphics::Pick;
 use crate::modules::look;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,11 @@ impl Paths {
     }
     pub fn blocked(&self) -> PathBuf {
         self.state().join("blocked")
+    }
+    /// The pictures arenas picked for their features' graphics slots
+    /// (zone-link 0.29.0), each kept once by its SHA-256 and type.
+    pub fn pictures(&self) -> PathBuf {
+        self.state().join("graphics")
     }
     pub fn audit(&self) -> PathBuf {
         self.root.join("data/features.log")
@@ -127,6 +133,17 @@ pub struct Record {
     /// reaches, where the NPC engine reads its `server/` files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub npcs: bool,
+    /// Its bundle's graphics slots (feature-bundle 0.12.0, zone-link
+    /// 0.29.0), empty for a bundle with none. `None` in a record written
+    /// before this zone built graphics files: the zone reads them from the
+    /// installed bundle when it first runs (`fill_graphics_slots`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_slots: Option<Vec<GraphicsSlot>>,
+    /// Arena → slot id → the picture picked for that slot there
+    /// (`set_arena_feature_graphics`). A slot with no pick wears its stock
+    /// picture. An arena's picks go with the feature from that arena.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graphics: BTreeMap<String, BTreeMap<String, Pick>>,
 }
 
 /// What a pack choice chooses from, as a record keeps it. A record written

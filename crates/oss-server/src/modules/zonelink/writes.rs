@@ -58,6 +58,7 @@ pub const COMOD_OPS: &[&str] = &["set_arena_settings", "arena_content"];
 pub const FEATURE_OPS: &[&str] = &[
     "install_arena_feature",
     "set_arena_feature_settings",
+    "set_arena_feature_graphics",
     "remove_arena_feature",
 ];
 

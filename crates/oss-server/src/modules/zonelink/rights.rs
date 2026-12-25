@@ -405,6 +405,7 @@ pub fn known_op(op: &str) -> bool {
                 | "set_arena_timers"
                 | "install_arena_feature"
                 | "set_arena_feature_settings"
+                | "set_arena_feature_graphics"
                 | "remove_arena_feature"
                 | "arena_controls"
                 | "restart_arena"
@@ -505,7 +506,10 @@ pub fn may_caps(
         | "set_arena_settings" | "get_arena_timers" | "set_arena_timers" => {
             Verdict::of(cap(r, "arena_settings", false) || staff)
         }
-        "set_arena_feature_settings" => Verdict::of(cap(r, "arena_settings", false) || features),
+        // zone-link 0.29.0: picks with the same rights as the settings
+        "set_arena_feature_settings" | "set_arena_feature_graphics" => {
+            Verdict::of(cap(r, "arena_settings", false) || features)
+        }
         "set_arena_map" | "add_arena_file" | "remove_arena_file" | "set_arena_pack"
         | "set_arena_npc_pack" => Verdict::of(cap(r, "arena_upload", false) || staff),
         "set_arena_script"
@@ -563,7 +567,9 @@ pub fn switches_allow(
         "set_arena_script_enabled" => {
             args.get("enabled").and_then(Value::as_bool) != Some(true) || sw.scripts_on()
         }
-        "install_arena_feature" | "set_arena_feature_settings" => listed(),
+        "install_arena_feature" | "set_arena_feature_settings" | "set_arena_feature_graphics" => {
+            listed()
+        }
         "restart_arena" | "cancel_restart" => control("restart"),
         "set_arena_messages" => control("messages"),
         "set_arena_privacy" => control("privacy"),

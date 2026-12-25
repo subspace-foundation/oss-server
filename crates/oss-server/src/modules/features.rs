@@ -180,6 +180,9 @@ impl Module for FeaturesModule {
             zone.res.insert(StatusSource(Arc::new(HostStatus)));
         }
         ops::recover(zone);
+        // zone-link 0.29.0: the graphics files, at the first start of this
+        // version among them
+        ops::start_graphics(zone);
         // the host keeps grants in memory only: tell it each one at start
         match store::read_records(&ops::paths(zone)) {
             Ok(records) => ops::sync_grants(zone, &records),

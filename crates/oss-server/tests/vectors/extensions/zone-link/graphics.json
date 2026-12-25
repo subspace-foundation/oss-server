@@ -1,8 +1,8 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.46.0",
-  "description": "Feature graphics (0.29.0): set_arena_feature_graphics, object-number clashes, and the zone's own graphics file.",
+  "spec_version": "0.47.1",
+  "description": "Feature graphics (0.29.0): set_arena_feature_graphics, object-number clashes, the zone's own graphics file, and (0.47.0) its entry name.",
   "cases": [
     {
       "id": "gfx-set-object",
@@ -15503,6 +15503,3887 @@
               "pack": null,
               "npc_pack": null,
               "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "gfx-entry-name-taken",
+      "description": "A picture for a feature whose graphics file would have the same entry name (its first 16 bytes, zlgfx-6d67c75ac2) as another feature's in the arena that declares graphics slots: step 6, name_taken, before any fetch.",
+      "section": "set_arena_feature_graphics",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/uploads/l.png": {
+            "data_hex": "89504e470d0a1a0a0000000d4948445200000008000000080800000000e164e15700000053494441547801014800b7ff0000070e151c232a3100030a11181f262d3400060d141b22293037000910171e252c333a000c131a21282f363d000f161d242b32394000121920272e353c4300151c232a31383f460eb708c1e7205f150000000049454e44ae426082"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-b-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "set_arena_feature_graphics",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.twin-796915",
+            "picks": {
+              "loop": {
+                "url": "https://subspacefoundation.com/uploads/l.png",
+                "sha256": "e4354c73d7afd9414765d3a5826ddc2e8dde6d3d5c0cb8400dbe1d4732bf6d1e",
+                "size": 140,
+                "type": "png"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "name_taken",
+                "message": "",
+                "stage": null,
+                "rolled_back": false
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "features": [
+              {
+                "id": "example.beacon-hunt",
+                "version": "1.0.0",
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "name": "Beacon hunt",
+                "module": "beacon_hunt",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-97424",
+                "version": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "name": "Twin knot",
+                "module": "twin_97424",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-796915",
+                "version": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "name": "Twin loop",
+                "module": "twin_796915",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.beacon-hunt",
+                  "version": "1.0.0",
+                  "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                  "name": "Beacon hunt",
+                  "module": "beacon_hunt",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "flag": null,
+                    "beacon": null
+                  },
+                  "graphics_name": "zlgfx-072afd8ae1dc0cbb.lvz"
+                },
+                {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": null
+                  },
+                  "graphics_name": null
+                },
+                {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": null
+                  },
+                  "graphics_name": null
+                }
+              ]
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "gfx-install-entry-name-taken",
+      "description": "Installing a feature whose graphics file would have the same entry name as another feature's in the arena that declares graphics slots is refused at checking, though neither has a picture yet.",
+      "section": "install_arena_feature",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/features/twin-796915-1.0.0.feature.zip": {
+            "archive_file": "zone-link/gfx-twin-b-1.0.0.feature.zip"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.twin-796915",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/twin-796915-1.0.0.feature.zip",
+            "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig a9eadb8d6d64c33b7da4c09d7ceb7255dff7083602e758cbd41a685740f81eb4f647cc3e96208188e29de106330e27b3ba08d9dfa95940798dc635c6cfa6450c\n"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "name_taken",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "features": [
+              {
+                "id": "example.beacon-hunt",
+                "version": "1.0.0",
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "name": "Beacon hunt",
+                "module": "beacon_hunt",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-97424",
+                "version": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "name": "Twin knot",
+                "module": "twin_97424",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "install_arena_feature",
+                "id": "example.twin-796915",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "result": "name_taken"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.beacon-hunt",
+                  "version": "1.0.0",
+                  "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                  "name": "Beacon hunt",
+                  "module": "beacon_hunt",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "flag": null,
+                    "beacon": null
+                  },
+                  "graphics_name": "zlgfx-072afd8ae1dc0cbb.lvz"
+                },
+                {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": null
+                  },
+                  "graphics_name": null
+                }
+              ]
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "gfx-entry-name-first-listed",
+      "description": "Since 0.47.1. A sysop's op left two features in duel whose graphics files have the same entry name, each with a picture: the zone builds only the file of the one listed first (twin knot), and the other's graphics_name is null. Removing a third feature changes neither.",
+      "section": "feature-graphics",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {},
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "knot": {
+                  "data_hex": "89504e470d0a1a0a0000000d49484452000000100000001008000000003a98a0bd0000011b494441547801011001effe0000070e151c232a31383f464d545b626900030a11181f262d343b424950575e656c00060d141b222930373e454c535a61686f000910171e252c333a41484f565d646b72000c131a21282f363d444b525960676e75000f161d242b323940474e555c636a717800121920272e353c434a51585f666d747b00151c232a31383f464d545b626970777e00181f262d343b424950575e656c737a81001b222930373e454c535a61686f767d84001e252c333a41484f565d646b727980870021282f363d444b525960676e757c838a00242b323940474e555c636a71787f868d00272e353c434a51585f666d747b828990002a31383f464d545b626970777e858c93002d343b424950575e656c737a81888f960a9d4b010b6515590000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-b-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "loop": {
+                  "data_hex": "89504e470d0a1a0a0000000d4948445200000018000000180800000000c51c622400000263494441547801015802a7fd0000070e151c232a31383f464d545b626970777e858c939aa100030a11181f262d343b424950575e656c737a81888f969da400060d141b222930373e454c535a61686f767d848b9299a0a7000910171e252c333a41484f565d646b727980878e959ca3aa000c131a21282f363d444b525960676e757c838a91989fa6ad000f161d242b323940474e555c636a71787f868d949ba2a9b000121920272e353c434a51585f666d747b828990979ea5acb300151c232a31383f464d545b626970777e858c939aa1a8afb600181f262d343b424950575e656c737a81888f969da4abb2b9001b222930373e454c535a61686f767d848b9299a0a7aeb5bc001e252c333a41484f565d646b727980878e959ca3aab1b8bf0021282f363d444b525960676e757c838a91989fa6adb4bbc200242b323940474e555c636a71787f868d949ba2a9b0b7bec500272e353c434a51585f666d747b828990979ea5acb3bac1c8002a31383f464d545b626970777e858c939aa1a8afb6bdc4cb002d343b424950575e656c737a81888f969da4abb2b9c0c7ce0030373e454c535a61686f767d848b9299a0a7aeb5bcc3cad100333a41484f565d646b727980878e959ca3aab1b8bfc6cdd400363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7003940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da003c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd003f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e000424950575e656c737a81888f969da4abb2b9c0c7ced5dce300454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6c26c02d0227f96980000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "remove_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.beacon-hunt"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "arena": "duel",
+                "removed": "example.beacon-hunt"
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_removed",
+                  "id": "example.beacon-hunt"
+                }
+              },
+              "record": {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_removed",
+                  "id": "example.beacon-hunt"
+                }
+              }
+            ],
+            "features": [
+              {
+                "id": "example.twin-97424",
+                "version": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "name": "Twin knot",
+                "module": "twin_97424",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-796915",
+                "version": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "name": "Twin loop",
+                "module": "twin_796915",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "remove_arena_feature",
+                "id": "example.beacon-hunt",
+                "from": "1.0.0",
+                "to": null,
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "result": "done"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": {
+                      "sha256": "841b1bbeb30671d3dce7339cef4bae0149fa593a86cee607d8c1770b394e8176",
+                      "size": 340,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": "zlgfx-6d67c75ac2205f82.lvz"
+                },
+                {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": {
+                      "sha256": "c8079aadda05c65d623e00591960152f4c2eabde4ce72ee6baced2ba0ac42f3d",
+                      "size": 668,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": null
+                }
+              ]
+            },
+            "level_files": {
+              "duel": [
+                "duel.lvz",
+                "zlgfx-6d67c75ac2205f82.lvz"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gfx-entry-name-gone-rebuilds",
+      "description": "Since 0.47.1. When the first-listed of two features with the same entry name goes, the transaction that removes it builds the other's graphics file.",
+      "section": "feature-graphics",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {},
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "knot": {
+                  "data_hex": "89504e470d0a1a0a0000000d49484452000000100000001008000000003a98a0bd0000011b494441547801011001effe0000070e151c232a31383f464d545b626900030a11181f262d343b424950575e656c00060d141b222930373e454c535a61686f000910171e252c333a41484f565d646b72000c131a21282f363d444b525960676e75000f161d242b323940474e555c636a717800121920272e353c434a51585f666d747b00151c232a31383f464d545b626970777e00181f262d343b424950575e656c737a81001b222930373e454c535a61686f767d84001e252c333a41484f565d646b727980870021282f363d444b525960676e757c838a00242b323940474e555c636a71787f868d00272e353c434a51585f666d747b828990002a31383f464d545b626970777e858c93002d343b424950575e656c737a81888f960a9d4b010b6515590000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-b-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "loop": {
+                  "data_hex": "89504e470d0a1a0a0000000d4948445200000018000000180800000000c51c622400000263494441547801015802a7fd0000070e151c232a31383f464d545b626970777e858c939aa100030a11181f262d343b424950575e656c737a81888f969da400060d141b222930373e454c535a61686f767d848b9299a0a7000910171e252c333a41484f565d646b727980878e959ca3aa000c131a21282f363d444b525960676e757c838a91989fa6ad000f161d242b323940474e555c636a71787f868d949ba2a9b000121920272e353c434a51585f666d747b828990979ea5acb300151c232a31383f464d545b626970777e858c939aa1a8afb600181f262d343b424950575e656c737a81888f969da4abb2b9001b222930373e454c535a61686f767d848b9299a0a7aeb5bc001e252c333a41484f565d646b727980878e959ca3aab1b8bf0021282f363d444b525960676e757c838a91989fa6adb4bbc200242b323940474e555c636a71787f868d949ba2a9b0b7bec500272e353c434a51585f666d747b828990979ea5acb3bac1c8002a31383f464d545b626970777e858c939aa1a8afb6bdc4cb002d343b424950575e656c737a81888f969da4abb2b9c0c7ce0030373e454c535a61686f767d848b9299a0a7aeb5bcc3cad100333a41484f565d646b727980878e959ca3aab1b8bfc6cdd400363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7003940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da003c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd003f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e000424950575e656c737a81888f969da4abb2b9c0c7ced5dce300454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6c26c02d0227f96980000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "remove_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.twin-97424"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "arena": "duel",
+                "removed": "example.twin-97424"
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_removed",
+                  "id": "example.twin-97424"
+                }
+              },
+              "record": {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_removed",
+                  "id": "example.twin-97424"
+                }
+              }
+            ],
+            "features": [
+              {
+                "id": "example.beacon-hunt",
+                "version": "1.0.0",
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "name": "Beacon hunt",
+                "module": "beacon_hunt",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-796915",
+                "version": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "name": "Twin loop",
+                "module": "twin_796915",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "remove_arena_feature",
+                "id": "example.twin-97424",
+                "from": "1.0.0",
+                "to": null,
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "result": "done"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.beacon-hunt",
+                  "version": "1.0.0",
+                  "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                  "name": "Beacon hunt",
+                  "module": "beacon_hunt",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "flag": null,
+                    "beacon": null
+                  },
+                  "graphics_name": "zlgfx-072afd8ae1dc0cbb.lvz"
+                },
+                {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": {
+                      "sha256": "c8079aadda05c65d623e00591960152f4c2eabde4ce72ee6baced2ba0ac42f3d",
+                      "size": 668,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": "zlgfx-6d67c75ac2fcf30c.lvz"
+                }
+              ]
+            },
+            "level_files": {
+              "duel": [
+                "duel.lvz",
+                "zlgfx-072afd8ae1dc0cbb.lvz",
+                "zlgfx-6d67c75ac2fcf30c.lvz"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gfx-entry-name-take-back",
+      "description": "Since 0.47.1. While two features with the same entry name are in duel, a request whose picks are all null adds no new picture: it passes step 6, and the twin left out has no picture and no file. The other features' files stay as they were.",
+      "section": "set_arena_feature_graphics",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {},
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "knot": {
+                  "data_hex": "89504e470d0a1a0a0000000d49484452000000100000001008000000003a98a0bd0000011b494441547801011001effe0000070e151c232a31383f464d545b626900030a11181f262d343b424950575e656c00060d141b222930373e454c535a61686f000910171e252c333a41484f565d646b72000c131a21282f363d444b525960676e75000f161d242b323940474e555c636a717800121920272e353c434a51585f666d747b00151c232a31383f464d545b626970777e00181f262d343b424950575e656c737a81001b222930373e454c535a61686f767d84001e252c333a41484f565d646b727980870021282f363d444b525960676e757c838a00242b323940474e555c636a71787f868d00272e353c434a51585f666d747b828990002a31383f464d545b626970777e858c93002d343b424950575e656c737a81888f960a9d4b010b6515590000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-b-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "loop": {
+                  "data_hex": "89504e470d0a1a0a0000000d4948445200000018000000180800000000c51c622400000263494441547801015802a7fd0000070e151c232a31383f464d545b626970777e858c939aa100030a11181f262d343b424950575e656c737a81888f969da400060d141b222930373e454c535a61686f767d848b9299a0a7000910171e252c333a41484f565d646b727980878e959ca3aa000c131a21282f363d444b525960676e757c838a91989fa6ad000f161d242b323940474e555c636a71787f868d949ba2a9b000121920272e353c434a51585f666d747b828990979ea5acb300151c232a31383f464d545b626970777e858c939aa1a8afb600181f262d343b424950575e656c737a81888f969da4abb2b9001b222930373e454c535a61686f767d848b9299a0a7aeb5bc001e252c333a41484f565d646b727980878e959ca3aab1b8bf0021282f363d444b525960676e757c838a91989fa6adb4bbc200242b323940474e555c636a71787f868d949ba2a9b0b7bec500272e353c434a51585f666d747b828990979ea5acb3bac1c8002a31383f464d545b626970777e858c939aa1a8afb6bdc4cb002d343b424950575e656c737a81888f969da4abb2b9c0c7ce0030373e454c535a61686f767d848b9299a0a7aeb5bcc3cad100333a41484f565d646b727980878e959ca3aab1b8bfc6cdd400363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7003940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da003c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd003f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e000424950575e656c737a81888f969da4abb2b9c0c7ced5dce300454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6c26c02d0227f96980000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "set_arena_feature_graphics",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.twin-796915",
+            "picks": {
+              "loop": null
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "arena": "duel",
+                "feature": {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": null
+                  },
+                  "graphics_name": null
+                }
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_graphics",
+                  "id": "example.twin-796915",
+                  "picks": {
+                    "loop": null
+                  }
+                }
+              },
+              "record": {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_graphics",
+                  "id": "example.twin-796915",
+                  "picks": {
+                    "loop": null
+                  }
+                }
+              }
+            ],
+            "features": [
+              {
+                "id": "example.beacon-hunt",
+                "version": "1.0.0",
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "name": "Beacon hunt",
+                "module": "beacon_hunt",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-97424",
+                "version": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "name": "Twin knot",
+                "module": "twin_97424",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-796915",
+                "version": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "name": "Twin loop",
+                "module": "twin_796915",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "set_arena_feature_graphics",
+                "id": "example.twin-796915",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "result": "done"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.beacon-hunt",
+                  "version": "1.0.0",
+                  "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                  "name": "Beacon hunt",
+                  "module": "beacon_hunt",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "flag": null,
+                    "beacon": null
+                  },
+                  "graphics_name": "zlgfx-072afd8ae1dc0cbb.lvz"
+                },
+                {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": {
+                      "sha256": "841b1bbeb30671d3dce7339cef4bae0149fa593a86cee607d8c1770b394e8176",
+                      "size": 340,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": "zlgfx-6d67c75ac2205f82.lvz"
+                },
+                {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": null
+                  },
+                  "graphics_name": null
+                }
+              ]
+            },
+            "level_files": {
+              "duel": [
+                "duel.lvz",
+                "zlgfx-072afd8ae1dc0cbb.lvz",
+                "zlgfx-6d67c75ac2205f82.lvz"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gfx-entry-name-take-back-first",
+      "description": "Since 0.47.1. The first-listed twin takes its picture back: it passes step 6 and has no file now, but the clash stands while both are in duel, so the other twin's file is still not built.",
+      "section": "set_arena_feature_graphics",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {},
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "knot": {
+                  "data_hex": "89504e470d0a1a0a0000000d49484452000000100000001008000000003a98a0bd0000011b494441547801011001effe0000070e151c232a31383f464d545b626900030a11181f262d343b424950575e656c00060d141b222930373e454c535a61686f000910171e252c333a41484f565d646b72000c131a21282f363d444b525960676e75000f161d242b323940474e555c636a717800121920272e353c434a51585f666d747b00151c232a31383f464d545b626970777e00181f262d343b424950575e656c737a81001b222930373e454c535a61686f767d84001e252c333a41484f565d646b727980870021282f363d444b525960676e757c838a00242b323940474e555c636a71787f868d00272e353c434a51585f666d747b828990002a31383f464d545b626970777e858c93002d343b424950575e656c737a81888f960a9d4b010b6515590000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-b-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "loop": {
+                  "data_hex": "89504e470d0a1a0a0000000d4948445200000018000000180800000000c51c622400000263494441547801015802a7fd0000070e151c232a31383f464d545b626970777e858c939aa100030a11181f262d343b424950575e656c737a81888f969da400060d141b222930373e454c535a61686f767d848b9299a0a7000910171e252c333a41484f565d646b727980878e959ca3aa000c131a21282f363d444b525960676e757c838a91989fa6ad000f161d242b323940474e555c636a71787f868d949ba2a9b000121920272e353c434a51585f666d747b828990979ea5acb300151c232a31383f464d545b626970777e858c939aa1a8afb600181f262d343b424950575e656c737a81888f969da4abb2b9001b222930373e454c535a61686f767d848b9299a0a7aeb5bc001e252c333a41484f565d646b727980878e959ca3aab1b8bf0021282f363d444b525960676e757c838a91989fa6adb4bbc200242b323940474e555c636a71787f868d949ba2a9b0b7bec500272e353c434a51585f666d747b828990979ea5acb3bac1c8002a31383f464d545b626970777e858c939aa1a8afb6bdc4cb002d343b424950575e656c737a81888f969da4abb2b9c0c7ce0030373e454c535a61686f767d848b9299a0a7aeb5bcc3cad100333a41484f565d646b727980878e959ca3aab1b8bfc6cdd400363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7003940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da003c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd003f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e000424950575e656c737a81888f969da4abb2b9c0c7ced5dce300454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6c26c02d0227f96980000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "set_arena_feature_graphics",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.twin-97424",
+            "picks": {
+              "knot": null
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "arena": "duel",
+                "feature": {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": null
+                  },
+                  "graphics_name": null
+                }
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_graphics",
+                  "id": "example.twin-97424",
+                  "picks": {
+                    "knot": null
+                  }
+                }
+              },
+              "record": {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_graphics",
+                  "id": "example.twin-97424",
+                  "picks": {
+                    "knot": null
+                  }
+                }
+              }
+            ],
+            "features": [
+              {
+                "id": "example.beacon-hunt",
+                "version": "1.0.0",
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "name": "Beacon hunt",
+                "module": "beacon_hunt",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-97424",
+                "version": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "name": "Twin knot",
+                "module": "twin_97424",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-796915",
+                "version": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "name": "Twin loop",
+                "module": "twin_796915",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "set_arena_feature_graphics",
+                "id": "example.twin-97424",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "result": "done"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.beacon-hunt",
+                  "version": "1.0.0",
+                  "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                  "name": "Beacon hunt",
+                  "module": "beacon_hunt",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "flag": null,
+                    "beacon": null
+                  },
+                  "graphics_name": "zlgfx-072afd8ae1dc0cbb.lvz"
+                },
+                {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": null
+                  },
+                  "graphics_name": null
+                },
+                {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": {
+                      "sha256": "c8079aadda05c65d623e00591960152f4c2eabde4ce72ee6baced2ba0ac42f3d",
+                      "size": 668,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": null
+                }
+              ]
+            },
+            "level_files": {
+              "duel": [
+                "duel.lvz",
+                "zlgfx-072afd8ae1dc0cbb.lvz"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gfx-entry-name-keep",
+      "description": "Since 0.47.1. A new picture for the first-listed twin, while the other is in duel, would keep the clash: step 6, name_taken, and nothing changes.",
+      "section": "set_arena_feature_graphics",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ]
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "77e9b1f28bdd43e00b7dec7fe5f058162e089a3b6bf3c4069670a878203be468",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601",
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/uploads/k.png": {
+            "data_hex": "89504e470d0a1a0a0000000d4948445200000008000000080800000000e164e15700000053494441547801014800b7ff0000070e151c232a3100030a11181f262d3400060d141b22293037000910171e252c333a000c131a21282f363d000f161d242b32394000121920272e353c4300151c232a31383f460eb708c1e7205f150000000049454e44ae426082"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.beacon-hunt",
+          "example.relay-race",
+          "example.twin-97424",
+          "example.twin-796915"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [
+          {
+            "bundle_file": "zone-link/gfx-hunt-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ]
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-a-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "knot": {
+                  "data_hex": "89504e470d0a1a0a0000000d49484452000000100000001008000000003a98a0bd0000011b494441547801011001effe0000070e151c232a31383f464d545b626900030a11181f262d343b424950575e656c00060d141b222930373e454c535a61686f000910171e252c333a41484f565d646b72000c131a21282f363d444b525960676e75000f161d242b323940474e555c636a717800121920272e353c434a51585f666d747b00151c232a31383f464d545b626970777e00181f262d343b424950575e656c737a81001b222930373e454c535a61686f767d84001e252c333a41484f565d646b727980870021282f363d444b525960676e757c838a00242b323940474e555c636a71787f868d00272e353c434a51585f666d747b828990002a31383f464d545b626970777e858c93002d343b424950575e656c737a81888f960a9d4b010b6515590000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          },
+          {
+            "bundle_file": "zone-link/gfx-twin-b-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "duel": {}
+            },
+            "pack_required": false,
+            "owner_arenas": [
+              "duel"
+            ],
+            "graphics": {
+              "duel": {
+                "loop": {
+                  "data_hex": "89504e470d0a1a0a0000000d4948445200000018000000180800000000c51c622400000263494441547801015802a7fd0000070e151c232a31383f464d545b626970777e858c939aa100030a11181f262d343b424950575e656c737a81888f969da400060d141b222930373e454c535a61686f767d848b9299a0a7000910171e252c333a41484f565d646b727980878e959ca3aa000c131a21282f363d444b525960676e757c838a91989fa6ad000f161d242b323940474e555c636a71787f868d949ba2a9b000121920272e353c434a51585f666d747b828990979ea5acb300151c232a31383f464d545b626970777e858c939aa1a8afb600181f262d343b424950575e656c737a81888f969da4abb2b9001b222930373e454c535a61686f767d848b9299a0a7aeb5bc001e252c333a41484f565d646b727980878e959ca3aab1b8bf0021282f363d444b525960676e757c838a91989fa6adb4bbc200242b323940474e555c636a71787f868d949ba2a9b0b7bec500272e353c434a51585f666d747b828990979ea5acb3bac1c8002a31383f464d545b626970777e858c939aa1a8afb6bdc4cb002d343b424950575e656c737a81888f969da4abb2b9c0c7ce0030373e454c535a61686f767d848b9299a0a7aeb5bcc3cad100333a41484f565d646b727980878e959ca3aab1b8bfc6cdd400363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7003940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da003c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd003f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e000424950575e656c737a81888f969da4abb2b9c0c7ced5dce300454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6c26c02d0227f96980000000049454e44ae426082",
+                  "type": "png"
+                }
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "set_arena_feature_graphics",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.twin-97424",
+            "picks": {
+              "knot": {
+                "url": "https://subspacefoundation.com/uploads/k.png",
+                "sha256": "e4354c73d7afd9414765d3a5826ddc2e8dde6d3d5c0cb8400dbe1d4732bf6d1e",
+                "size": 140,
+                "type": "png"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "name_taken",
+                "message": "",
+                "stage": null,
+                "rolled_back": false
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "features": [
+              {
+                "id": "example.beacon-hunt",
+                "version": "1.0.0",
+                "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                "name": "Beacon hunt",
+                "module": "beacon_hunt",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-97424",
+                "version": "1.0.0",
+                "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                "name": "Twin knot",
+                "module": "twin_97424",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.twin-796915",
+                "version": "1.0.0",
+                "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                "name": "Twin loop",
+                "module": "twin_796915",
+                "pack": null,
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "npc_pack": null,
+              "features": [
+                {
+                  "id": "example.beacon-hunt",
+                  "version": "1.0.0",
+                  "sha256": "c7d10e3caf13bbf24c651b586550a7059887165e66372ccba814b42845d689d6",
+                  "name": "Beacon hunt",
+                  "module": "beacon_hunt",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "flag": null,
+                    "beacon": null
+                  },
+                  "graphics_name": "zlgfx-072afd8ae1dc0cbb.lvz"
+                },
+                {
+                  "id": "example.twin-97424",
+                  "version": "1.0.0",
+                  "sha256": "e1c3f7dd8830a23fa7bbae9d740edd723eefab06063ee1deba307bc132e4d716",
+                  "name": "Twin knot",
+                  "module": "twin_97424",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "knot": {
+                      "sha256": "841b1bbeb30671d3dce7339cef4bae0149fa593a86cee607d8c1770b394e8176",
+                      "size": 340,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": "zlgfx-6d67c75ac2205f82.lvz"
+                },
+                {
+                  "id": "example.twin-796915",
+                  "version": "1.0.0",
+                  "sha256": "c59e07211c7b22d1bf476098fe1f0374836cf3329777dc42d3b098e0ffa7cf50",
+                  "name": "Twin loop",
+                  "module": "twin_796915",
+                  "pack": null,
+                  "settings": {},
+                  "state": "running",
+                  "error": null,
+                  "graphics": {
+                    "loop": {
+                      "sha256": "c8079aadda05c65d623e00591960152f4c2eabde4ce72ee6baced2ba0ac42f3d",
+                      "size": 668,
+                      "type": "png"
+                    }
+                  },
+                  "graphics_name": null
+                }
+              ]
             }
           }
         }

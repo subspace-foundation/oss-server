@@ -286,18 +286,27 @@ pub struct Feature {
 /// A graphics slot (feature-bundle 0.12.0): a picture an arena may pick for
 /// the mode in place of the one it comes with. Exactly one of `sheet` and
 /// `object` is set, and `max_width` and `max_height` with `object` only.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A feature's store record keeps its slots (zone-link 0.29.0), so the
+/// zone builds its graphics files without reading the bundle again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GraphicsSlot {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
     /// The stock sheet the pick replaces for everyone in the arena.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<String>,
     /// The level-file object, 0–32767, that shows the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_height: Option<u32>,
     /// The slot's own picture, directly in `graphics/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock: Option<String>,
 }
 

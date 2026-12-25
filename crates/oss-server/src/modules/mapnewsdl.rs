@@ -148,7 +148,10 @@ pub fn map_path(zone: &Zone, arena: ArenaId, name: Option<&str>) -> Option<PathB
 
 /// The arena's LVZ files, resolved on the LVZ search path, each with whether
 /// `General:LevelFiles` marked it optional with `+` (ASSS `mapdata.c`'s
-/// `EnumLVZFiles`). Names that can't be found are logged and dropped.
+/// `EnumLVZFiles`). Names that can't be found are logged and dropped. After
+/// them come the graphics files the zone builds for the features running
+/// there (zone-link 0.29.0), by the order the features were first installed
+/// there, each required; all of them within [`MAX_LVZ_FILES`].
 pub fn lvz_files(zone: &Zone, arena: ArenaId) -> Vec<(PathBuf, bool)> {
     let lvzs = zone
         .arenas
@@ -176,6 +179,18 @@ pub fn lvz_files(zone: &Zone, arena: ArenaId) -> Vec<(PathBuf, bool)> {
                 tracing::warn!(target: "mapnewsdl", arena = arena.0, file = name, "can't find LVZ file")
             }
         }
+    }
+    let name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    for path in crate::modules::features::ops::graphics_files(zone, &name) {
+        if out.len() >= MAX_LVZ_FILES {
+            tracing::warn!(target: "mapnewsdl", arena = arena.0, file = %path.display(), "more than {MAX_LVZ_FILES} LVZ files: graphics file left out");
+            continue;
+        }
+        out.push((path, false));
     }
     out
 }
@@ -207,6 +222,22 @@ fn load_arena(zone: &mut Zone, arena: ArenaId) {
     }
     if let Some(a) = zone.arenas.get_mut(arena) {
         a.ext.insert(ArenaDownloads(files));
+    }
+}
+
+/// Reads the running arena `name`'s map and level files again, for players
+/// who enter it from now on: the features module changed a graphics file
+/// there (zone-link 0.29.0).
+pub fn reload_arena(zone: &mut Zone, name: &str) {
+    let Some(id) = zone.arenas.iter().find(|a| a.name == name).map(|a| a.id) else {
+        return;
+    };
+    if zone
+        .arenas
+        .get(id)
+        .is_some_and(|a| a.ext.get::<ArenaDownloads>().is_some())
+    {
+        load_arena(zone, id);
     }
 }
 

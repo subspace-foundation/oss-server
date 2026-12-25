@@ -69,7 +69,9 @@ fn unhex(s: &str) -> Vec<u8> {
 /// out of `ops` too, and `owner_scripts` and `script_store_max_bytes` out
 /// of `arenas` (`zone_info_reports_the_script_policy` checks those).
 /// Likewise the owner timer ops and `timers_max` (zone-link 0.32.0;
-/// `zone_info_reports_the_timer_policy` checks those).
+/// `zone_info_reports_the_timer_policy` checks those), and
+/// `set_arena_feature_graphics` (0.29.0; the link test that counts the ops
+/// checks it).
 fn before_my_rights(v: &Value) -> Value {
     match v {
         Value::Object(o) => {
@@ -84,6 +86,7 @@ fn before_my_rights(v: &Value) -> Value {
                                     .flatten()
                                     .filter(|op| {
                                         op.as_str() != Some("my_rights")
+                                            && op.as_str() != Some("set_arena_feature_graphics")
                                             && !op.as_str().is_some_and(|o| {
                                                 writes::OPS.contains(&o)
                                                     && (o.contains("script")
@@ -114,22 +117,53 @@ fn before_my_rights(v: &Value) -> Value {
     }
 }
 
+/// An owner feature entry with no graphics as a vector file from before
+/// zone-link 0.29.0 writes it: the spec compares an entry that has neither
+/// `graphics` nor `graphics_name` as if it had `{}` and `null`, so each
+/// side's `{}` and `null` are left out, wherever they stand.
+fn bare_graphics(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            let none = o.get("graphics") == Some(&json!({}))
+                && o.get("graphics_name") == Some(&Value::Null);
+            Value::Object(
+                o.iter()
+                    .filter(|(k, _)| !(none && (*k == "graphics" || *k == "graphics_name")))
+                    .map(|(k, x)| (k.clone(), bare_graphics(x)))
+                    .collect(),
+            )
+        }
+        Value::Array(a) => Value::Array(a.iter().map(bare_graphics).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Whether `got` is what case `c` expects.
 fn matches(c: &Value, got: &Result<Value, &str>) -> bool {
     match (&c["expect"]["ok"], &c["expect"]["error"]) {
         (Value::Null, Value::String(e)) => got.as_ref().err() == Some(&e.as_str()),
-        (ok, _) => got.as_ref().ok().map(before_my_rights).as_ref() == Some(ok),
+        (ok, _) => {
+            got.as_ref()
+                .ok()
+                .map(|v| bare_graphics(&before_my_rights(v)))
+                .as_ref()
+                == Some(&bare_graphics(ok))
+        }
     }
 }
 
 fn check(c: &Value, got: Result<Value, &str>) {
-    let got = got.map(|v| before_my_rights(&v));
+    let got = got.map(|v| bare_graphics(&before_my_rights(&v)));
     let id = c["id"].as_str().unwrap_or("?");
     match (&c["expect"]["ok"], &c["expect"]["error"]) {
         (Value::Null, Value::String(e)) => {
             assert_eq!(got.err(), Some(e.as_str()), "zone-link case {id}");
         }
-        (ok, _) => assert_eq!(got.as_ref().ok(), Some(ok), "zone-link case {id}"),
+        (ok, _) => assert_eq!(
+            got.as_ref().ok(),
+            Some(&bare_graphics(ok)),
+            "zone-link case {id}"
+        ),
     }
 }
 
@@ -1608,8 +1642,7 @@ fn owner_settings_keys_vectors() {
 /// server what it doesn't offer yet, so the rest is compared whole:
 /// `arena_content`'s `npc_pack` and the `set_arena_npc_pack` op (NPC
 /// packs over the link), `zone_info`'s `owner_settings_all` (`OwnerSettings
-/// = all`, 0.27.0), `owner_look_text` and `set_arena_feature_graphics`
-/// (owner looks and feature graphics), and `arena_zone_packs` with
+/// = all`, 0.27.0), `owner_look_text` (owner looks), and `arena_zone_packs` with
 /// `set_arena_zone_pack` (a zone pack's look for an owned arena, 0.41.0).
 fn not_yet_offered(v: &mut Value) {
     match v {
@@ -1628,12 +1661,7 @@ fn not_yet_offered(v: &mut Value) {
                 ops.retain(|op| {
                     !matches!(
                         op.as_str(),
-                        Some(
-                            "set_arena_npc_pack"
-                                | "set_arena_feature_graphics"
-                                | "arena_zone_packs"
-                                | "set_arena_zone_pack"
-                        )
+                        Some("set_arena_npc_pack" | "arena_zone_packs" | "set_arena_zone_pack")
                     )
                 });
             }

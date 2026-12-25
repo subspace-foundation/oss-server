@@ -50,6 +50,7 @@ pub fn changes(op: &str, args: &Map<String, Value>) -> bool {
         | "remove_feature"
         | "install_arena_feature"
         | "set_arena_feature_settings"
+        | "set_arena_feature_graphics"
         | "remove_arena_feature" => true,
         "configure_feature" | "configure_zone_pack" => {
             args.get("preview") != Some(&Value::Bool(true))
@@ -603,6 +604,12 @@ pub fn owner_entry(r: &Record, arena: &str, status: &ArenaState) -> Value {
             "settings": r.settings.get(arena).cloned().unwrap_or_default(),
             "state": status.state,
             "error": status.error,
+            // zone-link 0.29.0: each slot's pick there, and the file built
+            "graphics": crate::modules::features::graphics::entry(
+                r.graphics_slots.as_deref().unwrap_or_default(),
+                r.graphics.get(arena).unwrap_or(&BTreeMap::new()),
+            ),
+            "graphics_name": status.graphics_name,
         }),
     )
 }
@@ -650,6 +657,19 @@ pub fn error(op: &str, args: &Map<String, Value>, e: &OpError) -> ErrorObj {
     }
     if let Some(l) = d.limit {
         o.extra.insert("limit".into(), l.into());
+    }
+    // feature graphics (zone-link 0.29.0)
+    if let Some(s) = &d.slot {
+        o.extra.insert("slot".into(), s.clone().into());
+    }
+    if let Some(n) = d.object {
+        o.extra.insert("object".into(), n.into());
+    }
+    if let Some(s) = &d.sheet {
+        o.extra.insert("sheet".into(), s.clone().into());
+    }
+    if let Some(w) = &d.with {
+        o.extra.insert("with".into(), w.clone().into());
     }
     o
 }

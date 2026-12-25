@@ -24,7 +24,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::features::ops::{self as fops, Bundle, Install, OpError, Scope, Who};
 use oss_server::modules::features::{
     LoadCheck, LoadCheckSource, ModuleState, ModuleStatus, NativeCapabilities, ServerApi,
-    StatusSource, WriteCheck, WriteCheckSource, bundle, store,
+    StatusSource, WriteCheck, WriteCheckSource, bundle, graphics, store,
 };
 use oss_server::modules::zonelink::features::allowed;
 use oss_server::modules::zonelink::fetch::{Fetch, FetchError, Fetching};
@@ -76,6 +76,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|k| u8::from_str_radix(&s[k..k + 2], 16).expect("hex"))
+        .collect()
+}
+
 /// A signature by the harness's key, as feature-bundle signs.
 fn harness_sign(sha256_hex: &str) -> String {
     let message = format!("feature-bundle/1 sign\n{sha256_hex}\n");
@@ -112,9 +119,31 @@ impl Drop for TempDir {
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// What the case expects.
+/// What the case expects, an owner feature entry without graphics as
+/// [`bare_graphics`] leaves it.
 fn wanted(c: &Value) -> Value {
-    c["expect"]["ok"].clone()
+    bare_graphics(&c["expect"]["ok"])
+}
+
+/// An owner feature entry with no graphics as a vector file from before
+/// zone-link 0.29.0 writes it: the spec compares an entry that has neither
+/// `graphics` nor `graphics_name` as if it had `{}` and `null`, so each
+/// side's `{}` and `null` are left out, wherever they stand.
+fn bare_graphics(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            let none = o.get("graphics") == Some(&json!({}))
+                && o.get("graphics_name") == Some(&Value::Null);
+            Value::Object(
+                o.iter()
+                    .filter(|(k, _)| !(none && (*k == "graphics" || *k == "graphics_name")))
+                    .map(|(k, x)| (k.clone(), bare_graphics(x)))
+                    .collect(),
+            )
+        }
+        Value::Array(a) => Value::Array(a.iter().map(bare_graphics).collect()),
+        other => other.clone(),
+    }
 }
 
 /// `zone_info`'s `ops` without `my_rights`. The vendored `zone_info` cases
@@ -140,6 +169,7 @@ fn before_my_rights(v: &Value) -> Value {
                                     .flatten()
                                     .filter(|op| {
                                         op.as_str() != Some("my_rights")
+                                            && op.as_str() != Some("set_arena_feature_graphics")
                                             && !op.as_str().is_some_and(|o| {
                                                 oss_server::modules::zonelink::writes::OPS
                                                     .contains(&o)
@@ -381,10 +411,39 @@ fn zone_dir(i: &Value) -> TempDir {
     for a in i["zone"]["arenas"].as_array().expect("arenas") {
         let name = a["name"].as_str().expect("arena name");
         let folder = folder(name);
+        // its level files (each written unless `missing`), then its owner's
+        // files (zone-link 0.29.0 compares the level files a zone lists)
+        let mut level_files = Vec::new();
+        for lf in a["level_files"].as_array().into_iter().flatten() {
+            let n = lf["name"].as_str().expect("name");
+            if let Some(h) = lf["data_hex"].as_str() {
+                w(&format!("arenas/{folder}/{n}"), &unhex(h));
+            }
+            level_files.push(n.to_owned());
+        }
+        let mut owner_files = Vec::new();
+        for of in a["owner_files"].as_array().into_iter().flatten() {
+            let n = of["name"].as_str().expect("name");
+            let data = unhex(of["data_hex"].as_str().expect("data_hex"));
+            w(&format!("arenas/{folder}/owner/{n}"), &data);
+            owner_files.push(json!({"name": n, "size": data.len(), "sha256": sha_hex(&data)}));
+            level_files.push(format!("owner/{n}"));
+        }
+        if !owner_files.is_empty() {
+            w(
+                &format!("arenas/{folder}/owner.json"),
+                json!({"files": owner_files}).to_string().as_bytes(),
+            );
+        }
+        let level_line = if level_files.is_empty() {
+            String::new()
+        } else {
+            format!("LevelFiles = {}\n", level_files.join(","))
+        };
         w(
             &format!("arenas/{folder}/arena.conf"),
             format!(
-                "[General]\nMap = {name}.lvl\n[Lua]\nModules =\n{}",
+                "[General]\nMap = {name}.lvl\n{level_line}[Lua]\nModules =\n{}",
                 look_lines(i, name)
             )
             .as_bytes(),
@@ -559,11 +618,14 @@ impl ModuleLogs for Logs {
     }
 }
 
-/// `fetch`: url → archive or status; a url not in it is not reachable.
-struct Net(BTreeMap<String, Value>);
+/// `fetch`: url → archive, bytes (`data_hex`, zone-link 0.29.0's
+/// pictures) or status; a url not in it is not reachable. Counts the
+/// fetches asked for.
+struct Net(BTreeMap<String, Value>, Arc<AtomicU64>);
 
 impl Fetch for Net {
     fn fetch(&self, url: String, sources: Vec<String>) -> Fetching {
+        self.1.fetch_add(1, Ordering::SeqCst);
         let got = if !allowed(&url, &sources) {
             Err(FetchError {
                 code: "source_denied",
@@ -573,6 +635,9 @@ impl Fetch for Net {
             match self.0.get(&url) {
                 Some(v) if v.get("archive_file").is_some() => {
                     Ok(fixture(v["archive_file"].as_str().expect("archive_file")))
+                }
+                Some(v) if v.get("data_hex").is_some() => {
+                    Ok(unhex(v["data_hex"].as_str().expect("data_hex")))
                 }
                 _ => Err(FetchError {
                     code: "fetch_failed",
@@ -789,11 +854,80 @@ fn install(h: &mut H, f: &Value, regions: &[String], names: &[String], order: u6
             )
         })
         .collect();
+    // its picks before the op (zone-link 0.29.0), each picture where the
+    // zone keeps it
+    for (arena, slots) in f["graphics"].as_object().into_iter().flatten() {
+        for (slot, pic) in slots.as_object().into_iter().flatten() {
+            let data = unhex(pic["data_hex"].as_str().expect("data_hex"));
+            let pick: graphics::Pick = serde_json::from_value(json!({
+                "sha256": sha_hex(&data),
+                "size": data.len(),
+                "type": pic["type"],
+            }))
+            .expect("pick");
+            let path = graphics::picture_path(&p.pictures(), &pick);
+            std::fs::create_dir_all(p.pictures()).expect("mkdir");
+            std::fs::write(path, &data).expect("picture");
+            rec.graphics
+                .entry(arena.clone())
+                .or_default()
+                .insert(slot.clone(), pick);
+        }
+    }
     store::write_durably(
         &p.records(),
         &store::records_bytes(&records).expect("records bytes"),
     )
     .expect("write records");
+}
+
+/// `installed_at_turn` (zone-link 0.29.1): the installed features as a
+/// sysop's update leaves them at the op's turn. Each feature whose bundle
+/// differs is updated through the store, with the harness's key trusted
+/// for it as it was for the installed features.
+fn update_at_turn(h: &mut H, dir: &TempDir, i: &Value) {
+    let global = dir.0.join("conf/global.conf");
+    let text = std::fs::read_to_string(&global).expect("global.conf");
+    let trusting = text.replace(
+        &keys_line(i),
+        &format!("{}, {}\n", keys_line(i).trim_end(), harness_public()),
+    );
+    std::fs::write(&global, &trusting).expect("global.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    let p = fops::paths(&h.zone);
+    for f in i["installed_at_turn"].as_array().into_iter().flatten() {
+        let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
+        let sha = sha_hex(&bytes);
+        let checked = bundle::check_feature(&bytes).expect("a good bundle");
+        let records = store::read_records(&p).expect("records");
+        if records
+            .get(&checked.feature.id)
+            .is_none_or(|r| r.sha256 == sha)
+        {
+            continue;
+        }
+        let req = fops::Update {
+            id: checked.feature.id.clone(),
+            version: checked.feature.version.clone(),
+            bundle: Bundle {
+                signature: harness_sign(&sha),
+                sha256: sha,
+                bytes,
+            },
+            settings: BTreeMap::new(),
+        };
+        let slot: Arc<Mutex<Option<Result<(), OpError>>>> = Default::default();
+        let s2 = slot.clone();
+        fops::update(
+            &mut h.zone,
+            Who::default(),
+            req,
+            Box::new(move |_, r| *s2.lock().expect("lock") = Some(r.map(|_| ()))),
+        );
+        h.wait(&slot).expect("the update at the op's turn");
+    }
+    std::fs::write(&global, text).expect("global.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
 }
 
 /// Blanks an error object's free text.
@@ -916,7 +1050,8 @@ fn run(c: &Value) -> Value {
         .flatten()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    z.res.insert(FetchWith(Arc::new(Net(net))));
+    let fetched = Arc::new(AtomicU64::new(0));
+    z.res.insert(FetchWith(Arc::new(Net(net, fetched.clone()))));
     if let Some(s) = i.get("server") {
         let v =
             bundle::version_parts(s["server_api"].as_str().expect("server_api")).expect("version");
@@ -1093,9 +1228,18 @@ fn run(c: &Value) -> Value {
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
     let _guard = rt.enter();
+    let mut at_turn = i.get("installed_at_turn").is_some();
     for _ in 0..3000 {
         if task.as_mut().poll(&mut cx).is_ready() {
             break;
+        }
+        // the op has fetched and checked, and waits for its turn: a sysop's
+        // update goes first
+        if at_turn && fetched.load(Ordering::SeqCst) > 0 {
+            at_turn = false;
+            let held: Vec<Job> = std::mem::take(&mut *h.queue.0.lock().expect("lock"));
+            update_at_turn(&mut h, &dir, i);
+            h.queue.0.lock().expect("lock").extend(held);
         }
         h.tick();
     }
@@ -1142,9 +1286,11 @@ fn finish(
         }
     }
     let listing = fops::list(&h.zone).expect("list");
+    let at_turn = i.get("installed_at_turn").is_some();
     let audit: Vec<Value> = store::read_audit(p)
         .into_iter()
         .skip(audit_before)
+        .filter(|l| !(at_turn && l.op == "update_feature" && l.binding.is_none()))
         .map(|l| {
             json!({
                 "binding": l.binding,
@@ -1189,7 +1335,48 @@ fn finish(
             .expect("after")
             .insert("zone_packs".into(), fops::list_zone_packs(&h.zone).into());
     }
-    if want.get("records").is_some() {
+    // each arena's level files as the zone lists them (zone-link 0.29.0):
+    // what a player who enters the running arena now is sent, after its map
+    if let Some(lf) = want.get("level_files").and_then(Value::as_object) {
+        let mut out = Map::new();
+        for name in lf.keys() {
+            let a = h
+                .zone
+                .arenas
+                .iter()
+                .find(|a| a.name == *name)
+                .expect("the case's level_files are a running arena's");
+            let sent = a
+                .ext
+                .get::<oss_server::modules::mapnewsdl::ArenaDownloads>()
+                .expect("the arena's downloads");
+            // each as the file it was read from: a download carries a
+            // shortened name
+            let files: Vec<String> = oss_server::modules::mapnewsdl::lvz_files(&h.zone, a.id)
+                .into_iter()
+                .filter_map(|(path, _)| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            let names: Vec<Value> = sent
+                .0
+                .iter()
+                .skip(1)
+                .map(|d| {
+                    files
+                        .iter()
+                        .find(|f| f.starts_with(&d.name))
+                        .cloned()
+                        .unwrap_or_else(|| format!("{} (sent, no such file now)", d.name))
+                        .into()
+                })
+                .collect();
+            out.insert(name.clone(), names.into());
+        }
+        after
+            .as_object_mut()
+            .expect("after")
+            .insert("level_files".into(), out.into());
+    }
+    if want.get("records").is_some() || want.get("content").is_some() {
         let book = arenaown::book(&h.zone).expect("arenaown");
         let a = after.as_object_mut().expect("after");
         a.insert(
@@ -1200,8 +1387,10 @@ fn finish(
             "events".into(),
             serde_json::to_value(&book.log[log_before.min(book.log.len())..]).expect("events"),
         );
-        let arena = i["request"]["args"]["name"]
+        // a feature op's `content_arena` (zone-link 0.29.0)
+        let arena = i["content_arena"]
             .as_str()
+            .or(i["request"]["args"]["name"].as_str())
             .unwrap_or_default()
             .to_owned();
         // null after an error from steps 1 to 5 of Authorizing a request
@@ -1305,9 +1494,9 @@ fn stores(zone: &mut oss_server::zone::Zone, i: &Value) -> Value {
 }
 
 fn check(c: &Value, got: &Value) {
-    let got = &before_my_rights(got);
+    let got = &bare_graphics(&before_my_rights(got));
     let id = c["id"].as_str().unwrap_or("?");
-    let want = &c["expect"]["ok"];
+    let want = &wanted(c);
     if got != want {
         panic!(
             "zone-link case {id}\n got: {}\nwant: {}",
@@ -1426,12 +1615,10 @@ fn dry_run_vectors() {
     run_all(cases, 9);
 }
 
-/// A case whose `after.content` is compared without the members of parts
+/// A case whose `after.content` is compared without the member of a part
 /// of the page this server does not build yet: `npc_pack` (owner NPC
-/// packs, `set_arena_npc_pack`) and each feature's `graphics` and
-/// `graphics_name` (Feature graphics, zone-link 0.29.0). Its `arena_content`
-/// gives neither, so the dry-run cases, written at 0.30.0, are compared
-/// as one without them.
+/// packs, `set_arena_npc_pack`). Its `arena_content` doesn't give it, so
+/// the dry-run cases, written at 0.30.0, are compared as one without it.
 fn without_unbuilt(c: &Value) -> Value {
     let mut c = c.clone();
     if let Some(content) = c
@@ -1439,16 +1626,71 @@ fn without_unbuilt(c: &Value) -> Value {
         .and_then(Value::as_object_mut)
     {
         content.remove("npc_pack");
-        for f in content
-            .get_mut("features")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object_mut)
+    }
+    c
+}
+
+/// zone-link 0.29.0 to 0.47.1, Feature graphics: `set_arena_feature_graphics`,
+/// the graphics files the zone builds and lists, and what the other owner
+/// and staff feature ops refuse for them. The two owner file writes in the
+/// file (a reserved name) run in `zonelink_vectors`.
+#[test]
+fn graphics_vectors() {
+    let cases: Vec<Value> = load("graphics")
+        .iter()
+        .filter(|c| {
+            !oss_server::modules::zonelink::writes::OPS
+                .contains(&c["input"]["request"]["op"].as_str().unwrap_or_default())
+        })
+        .map(without_unbuilt)
+        .map(|c| graphics_as_specified(&c))
+        .collect();
+    run_all(cases, 50);
+}
+
+/// Three slips in graphics.json at spec version 0.47.1 (subspace-extensions
+/// #472), put right as the spec has it:
+/// - its `install_feature` and `update_feature` cases allow the scopes
+///   `read` and `arenas` and expect the op to run, but feature ops are in
+///   scope `features`, which a zone without it refuses `scope_denied`: they
+///   are run with `features` too;
+/// - `list_features` lists the features sorted by id, and some cases list
+///   them in the order installed: their `after.features` is sorted by id;
+/// - `update_feature`'s result has `migrated`, which `gfx-update`'s leaves
+///   out: its only target, `duel`, has no settings, so nothing in it is
+///   renamed, dropped or in conflict.
+fn graphics_as_specified(c: &Value) -> Value {
+    let mut c = c.clone();
+    let op = c["input"]["request"]["op"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if op.ends_with("_feature") && !op.ends_with("_arena_feature") {
+        if let Some(s) = c["input"]["scopes"].as_array_mut()
+            && !s.contains(&json!("features"))
         {
-            f.remove("graphics");
-            f.remove("graphics_name");
+            s.push(json!("features"));
         }
+    }
+    if let Some(f) = c
+        .pointer_mut("/expect/ok/after/features")
+        .and_then(Value::as_array_mut)
+    {
+        f.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    }
+    if op == "update_feature"
+        && let Some(res) = c
+            .pointer_mut("/expect/ok/frames")
+            .and_then(Value::as_array_mut)
+            .and_then(|f| f.iter_mut().find(|f| f["type"] == "res"))
+            .and_then(|f| f.get_mut("ok"))
+            .and_then(Value::as_object_mut)
+        && !res.contains_key("migrated")
+    {
+        res.insert(
+            "migrated".into(),
+            json!({"duel": {"renamed": [], "dropped": [], "conflicts": []}}),
+        );
     }
     c
 }
@@ -1469,7 +1711,7 @@ fn run_all(cases: Vec<Value>, count: usize) {
             continue;
         }
         let want = wanted(c);
-        let got = std::panic::catch_unwind(|| run(c)).map(|g| before_my_rights(&g));
+        let got = std::panic::catch_unwind(|| run(c)).map(|g| bare_graphics(&before_my_rights(&g)));
         match got {
             Ok(g) if g == want => {}
             Ok(g) => {
