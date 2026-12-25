@@ -1012,7 +1012,8 @@ fn owner_script_vectors() {
 #[test]
 fn answer_vectors() {
     let cases = load("answer");
-    assert_eq!(cases.len(), 29);
+    // 29, and since 0.43.0 six for `zonelink_arenas` reads
+    assert_eq!(cases.len(), 29 + 6);
     // the cases that model a features store run in zonelink_features_vectors
     for c in cases.iter().filter(|c| c["input"].get("server").is_none()) {
         let i = &c["input"];

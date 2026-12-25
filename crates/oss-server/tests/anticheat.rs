@@ -54,7 +54,7 @@ impl H {
             ),
             (
                 "conf/groupdef.conf",
-                "[default]\ncmd_trust = 1\nprivcmd_trust = 1\n".to_owned(),
+                "[default]\ncmd_trust = 1\nprivcmd_trust = 1\ncmd_go = 1\n".to_owned(),
             ),
             ("conf/staff.conf", String::new()),
             ("arenas/(default)/arena.conf", arena),
@@ -86,6 +86,11 @@ impl H {
     }
 
     fn player(&mut self, name: &str) -> PlayerId {
+        self.player_in(name, None)
+    }
+
+    /// A player in the arena named `arena`, or in any public arena.
+    fn player_in(&mut self, name: &str, arena: Option<&str>) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -116,7 +121,8 @@ impl H {
             ship: 8,
             x_res: 1024,
             y_res: 768,
-            arena_type: -1,
+            arena_type: if arena.is_some() { -3 } else { -1 },
+            arena: FixedStr::new(arena.unwrap_or("").as_bytes()),
             ..Default::default()
         }
         .encode(&mut buf);
@@ -980,4 +986,316 @@ fn a_lag_spike_at_default_slacks_is_not_auto_specced() {
     assert!(h.seen().is_empty(), "{:?}", h.seen());
     assert_eq!(trust(&h.zone, p), 100);
     assert_eq!(h.ship(p), 0, "still in a ship");
+}
+
+/// Ticks after a drop by which every client has the brick: longer than
+/// the grace the server allows a ship with no ping measured.
+const SEEN: u64 = 200;
+
+/// A brick across tile column 300 (pixels 4800..4816), rows 200..=400: too
+/// long to fly round in the time [`cross`] takes.
+const BRICK: (i32, i32, i32, i32) = (300, 200, 300, 400);
+
+/// An arena with bricks drawn into its map (`Brick:CountBricksAsWalls`) and
+/// no walls of its own.
+fn bricks_arena() -> H {
+    bricks_arena_lasting(100_000)
+}
+
+/// [`bricks_arena`] with bricks lasting `ticks` (`Brick:BrickTime`).
+fn bricks_arena_lasting(ticks: u32) -> H {
+    H::with_map(
+        "Enabled = 1\nCooldown = 0\n",
+        &format!(
+            "[General]\nMap = test.lvl\n[Brick]\nCountBricksAsWalls = 1\nBrickTime = {ticks}\n"
+        ),
+        Some(Vec::new()),
+    )
+}
+
+/// `p` flies up to where [`cross`] starts, so the checks have a sample to go
+/// on (a ship's first packets after it enters or changes team are not
+/// judged).
+fn settle(h: &mut H, p: PlayerId) {
+    let t = h.t as u32;
+    h.send_pos(p, t, 4758, 4800, 1600, 1000, 0, 0);
+    h.tick(20);
+    h.send_pos(p, t + 20, 4790, 4800, 1600, 1000, 0, 0);
+    h.tick(10);
+}
+
+/// `p` flies right across column 300 at an ordinary speed: from x 4790 to
+/// 4822 in 20 ticks (160 pixels a second). The server first puts the ship
+/// back on the left (a jump it knows of and excuses), so a later crossing
+/// isn't preceded by an unexcused jump back through the brick.
+fn cross(h: &mut H, p: PlayerId) {
+    oss_server::modules::anticheat::excuse(
+        &mut h.zone,
+        p,
+        oss_server::modules::anticheat::Excuse::Jump,
+    );
+    h.tick(10);
+    let t = h.t as u32;
+    h.send_pos(p, t, 4790, 4800, 1600, 1000, 0, 0);
+    h.tick(20);
+    h.send_pos(p, t + 20, 4822, 4800, 1600, 1000, 0, 0);
+    h.tick(10);
+}
+
+fn arena_of(h: &H, p: PlayerId) -> oss_server::arena::ArenaId {
+    h.zone
+        .players
+        .get(p)
+        .and_then(|x| x.arena)
+        .expect("in an arena")
+}
+
+/// The motion checks see the arena's bricks as they are: a brick dropped
+/// after the first check is a wall to other teams, and once it is lifted the
+/// same flight is allowed again.
+#[test]
+fn an_enemy_brick_is_a_wall_until_it_is_lifted() {
+    let mut h = bricks_arena();
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    let a = arena_of(&h, p);
+    // the first check builds the arena's map, with no brick yet
+    cross(&mut h, p);
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(SEEN);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+    let live: Vec<_> = oss_server::modules::bricks::live_bricks(&h.zone, a).to_vec();
+    oss_server::modules::bricks::lift_bricks(&mut h.zone, a, &live);
+    h.tick(1);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall], "allowed once lifted");
+}
+
+/// A ship flies through its own team's brick, as clients let it, while the
+/// other team is stopped by it.
+#[test]
+fn a_teams_own_brick_lets_its_ships_through() {
+    let mut h = bricks_arena();
+    let (own, enemy) = (h.player("alice"), h.player("bob"));
+    set_freq(&mut h, own, 0);
+    set_freq(&mut h, enemy, 1);
+    settle(&mut h, own);
+    settle(&mut h, enemy);
+    let a = arena_of(&h, own);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(SEEN);
+    cross(&mut h, own);
+    assert!(h.seen().is_empty(), "own team: {:?}", h.seen());
+    cross(&mut h, enemy);
+    assert_eq!(h.seen(), vec![Check::Wall], "the other team");
+    // and the order of checks doesn't matter
+    cross(&mut h, own);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+}
+
+/// Where another team's live brick covers the same tiles, a team's own
+/// brick being there doesn't let its ships through.
+#[test]
+fn an_own_brick_over_an_enemy_brick_still_stops_the_ship() {
+    let mut h = bricks_arena();
+    let p = h.player("alice");
+    set_freq(&mut h, p, 0);
+    settle(&mut h, p);
+    let a = arena_of(&h, p);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 1, BRICK);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(SEEN);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+}
+
+/// Another arena on the same map doesn't see the first arena's bricks.
+#[test]
+fn a_brick_is_only_in_its_own_arena() {
+    let mut h = bricks_arena();
+    let (p, q) = (
+        h.player_in("alice", Some("one")),
+        h.player_in("bob", Some("two")),
+    );
+    set_freq(&mut h, p, 1);
+    set_freq(&mut h, q, 1);
+    let (a, b) = (arena_of(&h, p), arena_of(&h, q));
+    assert_ne!(a, b);
+    // both build their maps first, then a brick goes into the first
+    cross(&mut h, p);
+    cross(&mut h, q);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(SEEN);
+    cross(&mut h, q);
+    assert!(h.seen().is_empty(), "the other arena: {:?}", h.seen());
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+}
+
+/// Times the motion checks: run with
+/// `cargo test --release -p oss-server --test anticheat -- --ignored --nocapture motion_check_timing`.
+/// A position packet on an unchanged grid uses the arena's copy as it is; one
+/// after a brick change makes the team's copy again (a 1 MB copy).
+#[test]
+#[ignore = "a timing, not a check"]
+fn motion_check_timing() {
+    use std::time::{Duration, Instant};
+    let mut h = bricks_arena();
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    settle(&mut h, p);
+    let a = arena_of(&h, p);
+    // a brick that stays, so the arena has a live brick throughout
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, (600, 200, 600, 400));
+    h.tick(SEEN);
+    let (rounds, mut steady) = (20_000u32, Duration::ZERO);
+    for i in 0..rounds {
+        let t = h.t as u32;
+        let x = 4700 + (i % 2) as i16;
+        let start = Instant::now();
+        h.send_pos(p, t, x, 4800, 0, 1000, 0, 0);
+        steady += start.elapsed();
+        h.tick(10);
+    }
+    let (changes, mut rebuilt) = (500u32, Duration::ZERO);
+    for i in 0..changes {
+        // a brick of the player's own team, dropped and lifted in turn
+        if i % 2 == 0 {
+            oss_server::modules::bricks::drop_brick(&mut h.zone, a, 1, (700, 200, 700, 210));
+        } else {
+            let own: Vec<_> = oss_server::modules::bricks::live_bricks(&h.zone, a)
+                .iter()
+                .filter(|b| b.freq == 1)
+                .copied()
+                .collect();
+            oss_server::modules::bricks::lift_bricks(&mut h.zone, a, &own);
+        }
+        h.tick(1);
+        let t = h.t as u32;
+        let start = Instant::now();
+        h.send_pos(p, t, 4700, 4800, 0, 1000, 0, 0);
+        rebuilt += start.elapsed();
+        h.tick(10);
+    }
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    println!(
+        "position packet, grid unchanged: {:?} each over {rounds}",
+        steady / rounds
+    );
+    println!(
+        "position packet after a brick change (the copy made again): {:?} each over {changes}",
+        rebuilt / changes
+    );
+}
+
+/// A brick counts against another team's ship only once that ship's client
+/// can have it: crossing the moment it drops is not a finding, crossing
+/// once every client has it is.
+#[test]
+fn a_brick_just_dropped_is_not_a_wall_yet() {
+    let mut h = bricks_arena();
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    settle(&mut h, p);
+    let a = arena_of(&h, p);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    cross(&mut h, p);
+    assert!(h.seen().is_empty(), "just dropped: {:?}", h.seen());
+    h.tick(SEEN);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+}
+
+/// Once `Brick:BrickTime` has run out clients drop the brick, so the motion
+/// checks stop counting it then, with nothing else happening in the arena
+/// and while the server still has it (it keeps bricks a little longer, and
+/// expires them only when something happens to bricks).
+#[test]
+fn a_brick_past_its_time_is_not_a_wall() {
+    const LIFE: u32 = 400;
+    let mut h = bricks_arena_lasting(LIFE);
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    settle(&mut h, p);
+    let a = arena_of(&h, p);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    let start = oss_server::modules::bricks::live_bricks(&h.zone, a)[0].start_time;
+    h.tick(SEEN);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall], "while it lasts");
+    // the next crossing is judged 30 ticks after it starts: start it so it
+    // is judged in the first tick clients no longer have the brick
+    let judged_at = u64::from(start + LIFE);
+    h.tick(judged_at - 30 - h.t);
+    cross(&mut h, p);
+    assert_eq!(
+        oss_server::modules::bricks::live_bricks(&h.zone, a).len(),
+        1,
+        "the server still has it"
+    );
+    assert_eq!(h.seen(), vec![Check::Wall], "past its time");
+}
+
+/// Sets `[Brick] CountBricksAsWalls` in `p`'s arena and tells the arena.
+fn set_bricks_as_walls(h: &mut H, p: PlayerId, on: bool) {
+    let arena = arena_of(h, p);
+    let a = h.zone.arenas.get_mut(arena).expect("arena");
+    let mut cfg = (*a.cfg).clone();
+    cfg.set("Brick", "CountBricksAsWalls", if on { "1" } else { "0" });
+    a.cfg = Arc::new(cfg);
+    h.zone.fire(&oss_server::modules::arenaman::ArenaAction {
+        arena,
+        action: oss_server::modules::arenaman::ArenaActionKind::ConfChanged,
+    });
+    h.tick(2);
+}
+
+/// Turning `Brick:CountBricksAsWalls` off takes the live bricks out of the
+/// map the motion checks use, and turning it back on puts them back.
+#[test]
+fn count_bricks_as_walls_follows_a_config_change() {
+    let mut h = bricks_arena();
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    settle(&mut h, p);
+    let a = arena_of(&h, p);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(SEEN);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+    set_bricks_as_walls(&mut h, p, false);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall], "off");
+    set_bricks_as_walls(&mut h, p, true);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall, Check::Wall], "on again");
+}
+
+/// How long a new brick waits before it counts grows with the ship's round
+/// trip: 80 ticks after a drop, a ship with a 100 ms round trip has had
+/// time to see it, and one with 1200 ms hasn't.
+#[test]
+fn a_new_brick_waits_for_the_ships_round_trip() {
+    let mut h = bricks_arena();
+    let (near, far) = (h.player("alice"), h.player("bob"));
+    for p in [near, far] {
+        set_freq(&mut h, p, 1);
+        settle(&mut h, p);
+    }
+    oss_server::modules::lagdata::transport(&mut h.zone, near, 100, 0, 0, None);
+    oss_server::modules::lagdata::transport(&mut h.zone, far, 1200, 0, 0, None);
+    let a = arena_of(&h, near);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    // judged 80 ticks after the drop
+    h.tick(50);
+    cross(&mut h, near);
+    assert_eq!(h.seen(), vec![Check::Wall], "100 ms");
+    // judged 120 ticks after the drop
+    cross(&mut h, far);
+    assert_eq!(h.seen(), vec![Check::Wall], "1200 ms");
+    h.tick(SEEN);
+    cross(&mut h, far);
+    assert_eq!(h.seen(), vec![Check::Wall, Check::Wall], "1200 ms, later");
 }

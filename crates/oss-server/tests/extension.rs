@@ -2272,3 +2272,159 @@ fn an_arena_copy_of_a_pack_id_the_zone_offers_is_not_offered() {
         "{ids:?}"
     );
 }
+
+// ---- personal_packs ----------------------------------------------------------
+
+use oss_proto::ext::personal_scope::{ALL, HUD_STYLE};
+
+/// A zone whose `global.conf` sets `Extensions:PersonalPacks` to `setting`,
+/// or leaves it out.
+fn personal_zone(setting: Option<&str>) -> TempDir {
+    let mut global = String::from("[Packs]\nOptional = example.voice-menu 1.0.0\n");
+    if let Some(v) = setting {
+        global.push_str(&format!("[Extensions]\nPersonalPacks = {v}\n"));
+    }
+    let mut files: Files = base_files()
+        .into_iter()
+        .map(|(p, d)| (p.to_owned(), d.to_vec()))
+        .collect();
+    files[0].1 = global.into_bytes();
+    temp_zone_owned(&files)
+}
+
+/// The `personal_packs` scope granted to a client offering `offer`.
+fn personal_grant(setting: Option<&str>, offer: &[u8]) -> Vec<u8> {
+    let dir = personal_zone(setting);
+    let mut h = H::new(&dir);
+    let p = h.login("own-packs");
+    let (ack, _) = handshake(
+        &mut h,
+        p,
+        Capabilities {
+            personal_packs: offer.to_vec(),
+            compress: vec![ext::compression::ZSTD],
+            ..Capabilities::default()
+        },
+    );
+    assert_eq!(
+        ack.caps.compress,
+        [ext::compression::ZSTD],
+        "others unaffected"
+    );
+    ack.caps.personal_packs
+}
+
+#[test]
+fn personal_packs_are_off_by_default_and_when_set_to_0() {
+    for setting in [None, Some("0")] {
+        assert!(personal_grant(setting, &[ALL]).is_empty(), "{setting:?}");
+        assert!(
+            personal_grant(setting, &[HUD_STYLE]).is_empty(),
+            "{setting:?}"
+        );
+    }
+}
+
+#[test]
+fn a_zone_allowing_personal_packs_grants_the_first_scope_offered() {
+    for setting in ["all", "1", "ALL"] {
+        assert_eq!(personal_grant(Some(setting), &[ALL]), [ALL], "{setting}");
+        // the client's preference order decides
+        assert_eq!(
+            personal_grant(Some(setting), &[HUD_STYLE, ALL]),
+            [HUD_STYLE],
+            "{setting}"
+        );
+        assert_eq!(personal_grant(Some(setting), &[HUD_STYLE]), [HUD_STYLE]);
+    }
+    // not offered: nothing granted
+    assert!(personal_grant(Some("all"), &[]).is_empty());
+}
+
+#[test]
+fn a_hud_style_zone_never_grants_all() {
+    assert!(personal_grant(Some("hud_style"), &[ALL]).is_empty());
+    assert_eq!(
+        personal_grant(Some("hud_style"), &[ALL, HUD_STYLE]),
+        [HUD_STYLE]
+    );
+}
+
+#[test]
+fn any_other_setting_keeps_personal_packs_off() {
+    for setting in ["yes", "on", "everything", "2"] {
+        assert!(
+            personal_grant(Some(setting), &[ALL]).is_empty(),
+            "{setting}"
+        );
+    }
+}
+
+/// A `CAPS` offering `personal_packs` `[ALL, HUD_STYLE]`, with the two scope
+/// bytes replaced by `scopes`.
+fn caps_with_scopes(scopes: [u8; 2]) -> Vec<u8> {
+    let mut d = caps_with(Capabilities {
+        personal_packs: vec![ALL, HUD_STYLE],
+        ..Capabilities::default()
+    })
+    .encode(Via::DATAGRAM)
+    .expect("encode");
+    let at = d
+        .windows(4)
+        .position(|w| w == [ext::cap::PERSONAL_PACKS, 2, ALL, HUD_STYLE])
+        .expect("the personal_packs entry");
+    d[at + 2..at + 4].copy_from_slice(&scopes);
+    d
+}
+
+/// The one `CAPS_ACK` among the player's new packets.
+fn only_ack(h: &mut H, p: PlayerId) -> ext::CapsAck {
+    let got = ext_frames(&h.packets(p));
+    match &got[..] {
+        [
+            Frame {
+                message: Message::CapsAck(ack),
+                ..
+            },
+        ] => ack.clone(),
+        _ => panic!("expected CAPS_ACK, got {got:?}"),
+    }
+}
+
+#[test]
+fn an_offer_of_unknown_scopes_only_counts_as_not_offered() {
+    let dir = personal_zone(Some("all"));
+    let mut h = H::new(&dir);
+    let p = h.login("unknown-scopes");
+    h.packets(p);
+    h.send(p, &caps_with_scopes([0x07, 0x09]));
+    assert!(
+        only_ack(&mut h, p).caps.personal_packs.is_empty(),
+        "nothing granted"
+    );
+    // an unknown scope beside a known one is dropped, and the known one granted
+    let p = h.login("mixed-scopes");
+    h.packets(p);
+    h.send(p, &caps_with_scopes([0x07, ALL]));
+    assert_eq!(only_ack(&mut h, p).caps.personal_packs, [ALL]);
+}
+
+#[test]
+fn a_malformed_personal_packs_list_is_dropped_with_its_caps() {
+    let dir = personal_zone(Some("all"));
+    let mut h = H::new(&dir);
+    let p = h.login("bad-scopes");
+    h.packets(p);
+    // id 0, and a duplicate
+    for scopes in [[0, ALL], [ALL, ALL]] {
+        h.send(p, &caps_with_scopes(scopes));
+        assert!(
+            ext_frames(&h.packets(p)).is_empty(),
+            "{scopes:?}: no CAPS_ACK"
+        );
+    }
+    assert!(h.lo.take_disconnects().is_empty());
+    // a well-formed CAPS afterwards still gets its grant
+    h.send(p, &caps_with_scopes([ALL, HUD_STYLE]));
+    assert_eq!(only_ack(&mut h, p).caps.personal_packs, [ALL]);
+}
