@@ -2804,6 +2804,9 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         let step = ZONES.with(|z| {
             let mut z = z.borrow_mut();
             let r = z.get_mut(&k)?.arenas.get_mut(&arena)?.get_mut(name)?;
+            // the old version's `module.unload` answers from its own NPC
+            // view: brought up to date first, as before any call (#594)
+            refresh(name, r, &v);
             {
                 let sh = r.engine.shared();
                 let mut sh = sh.borrow_mut();

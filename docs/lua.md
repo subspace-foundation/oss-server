@@ -539,7 +539,9 @@ player took) is not made.
 A reload starts the module with no handles: the NPCs its old version
 spawned stay in the world, owned by no module, until they die or the world
 is dropped. The old version's `module.unload` handlers see its own handles,
-not the new version's, and spawn and change no NPCs, nor does a version that fails to load (a failed reload keeps the old
+not the new version's, brought up to date first as before any call, so
+they read the NPCs and progress as they are now. They spawn and change no
+NPCs, nor does a version that fails to load (a failed reload keeps the old
 version and its handles). A spawn or action asked for just before a reload
 or a stop is not made.
 

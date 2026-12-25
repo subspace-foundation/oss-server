@@ -668,6 +668,53 @@ fn a_reloads_unload_changes_no_npc() {
     assert_eq!(h.probe(p, "?f"), "1");
 }
 
+/// A reload's old version answers its `module.unload` from its own NPC
+/// view brought up to date first (#594): a hit its NPC took since the
+/// version's last call, which no call saw, is what its handle reads.
+#[test]
+fn a_reloads_unload_reads_its_handles_as_they_are_now() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let pid = p.0;
+    // A version whose unload says what its first handle reads, and leaves
+    // it be (the base unload despawns it).
+    let base = RIFT.replace("if first then first:despawn() end", "");
+    h.rewrite(&format!(
+        "{base}\non('module.unload', function()\n  \
+         server.message({pid}, 'probe: unload ' .. tostring(first and first:hp()))\n\
+         end)\n"
+    ));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert!(h.probe(p, "?h1").starts_with("true "), "spawned");
+    // A hit on the drone in the world: no call of the module sees it.
+    let a = h.arena_of(p);
+    npc::with(&h.zone, |n| {
+        let st = n.arenas.get_mut(&a).expect("a world");
+        let drone = st
+            .world
+            .summary()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|e| e["id"] == "drone")
+            .and_then(|e| e["npc"].as_u64())
+            .expect("the drone") as usize;
+        st.world.hit(drone, i64::from(pid), None, "bullet", 50);
+    });
+    h.tick(2);
+    assert_eq!(h.alive(p)[0].3, 250, "the world has the hit");
+    h.chat(p);
+    let lines = h.say(p, "?luareload riftmode");
+    let said: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("probe: unload"))
+        .collect();
+    assert_eq!(said, ["probe: unload 250"], "{lines:?}");
+}
+
 /// A reload that fails keeps the old version and its handles, and the
 /// failed chunk's spawn (its own handle 1) is not made onto the old one.
 #[test]
@@ -735,4 +782,34 @@ fn an_installed_bundles_pack_is_named_by_its_feature_id() {
     assert_eq!(h.probe(p, "?s harbor/skiff 8400,8300"), "harbor/skiff nil");
     h.tick(5);
     assert_eq!(h.ids(p), ["skiff"]);
+}
+
+/// A pack folder whose name is no pack id is read for no module (#594): the
+/// NPC module names it `npc`, its fallback, so a module that may use a pack
+/// `npc` would otherwise take every such folder's NPCs as its own.
+#[test]
+fn a_folder_named_no_pack_id_gives_a_module_no_npcs() {
+    let dir = zone_dir();
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    let arena = ARENA.replace(
+        "Packs = packs/riftmode packs/dock",
+        "Packs = packs/riftmode packs/dock packs/Odd_Pack",
+    );
+    std::fs::write(&conf, arena).expect("write");
+    let npc = dir.0.join("packs/Odd_Pack/server/npcs/skiff.npc.toml");
+    std::fs::create_dir_all(npc.parent().expect("parent")).expect("mkdir");
+    std::fs::write(npc, DRONE.replace("id = \"drone\"", "id = \"skiff\"")).expect("write");
+    // riftmode may use a pack `npc` too
+    std::fs::write(
+        dir.0.join("lua/riftmode/module.toml"),
+        RIFT_MANIFEST.replace("npcs = [\"harbor\"]", "npcs = [\"harbor\", \"npc\"]"),
+    )
+    .expect("write");
+    let mut h = H::open(dir);
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s npc/skiff 8400,8300"), "nil unknown");
+    // its own pack is read as before
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["drone"]);
 }
