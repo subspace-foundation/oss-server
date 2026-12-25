@@ -5,6 +5,22 @@ notes on GitHub cover what is listed under its version here.
 
 ## Unreleased
 
+### Changed
+
+- **Built against oss-core b58b6bb** (oss-server#645). The new oss-core brings:
+  - NPC host calls at run time (npc 0.29.0–0.32.0), which no module can make yet;
+  - spawn points bound to the map;
+  - point and path values that are malformed or off the map give no place instead of a panic;
+  - the quest engine's `record` event naming its quest.
+  
+  No server change was needed.
+- **NPC pack settings: a key spelled twice keeps the first spelling's value**
+  (oss-server#645). An arena section with `HpScale = 2` and `hpscale = 3`
+  now uses 2 and reports `hpscale` as unknown; before, both were dropped
+  and the default applied. The log no longer says a default applies to a
+  value that wasn't used, since a map-bound setting may have none, and an
+  `invalid` warning always names the setting as the pack declares it.
+
 ### Added
 
 - **NPC packs: an arena's map-bound settings reach the NPCs** (oss-server#385,
