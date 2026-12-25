@@ -1,12 +1,12 @@
 # Bots
 
-The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.4.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
+The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.5.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
 
 It is not loaded by default. Add `bots` to `conf/modules.conf`, after `extension`. It may sit before or after the auth module: the zone asks `bots` about a bot's name before any auth module, whichever is loaded.
 
 ## The pack
 
-The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.4.0. The pack speaks 0.2.0 or later from version 2.0.0, and the versions read each other (an older pack's requests have no skill or senses), so offer a 2.x version of it:
+The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.5.0. The pack speaks 0.2.0 or later from version 2.0.0, and the versions read each other (an older pack's requests have no skill or senses), so offer a 2.x version of it:
 
 ```ini
 [Packs]

@@ -3366,6 +3366,85 @@ fn fill_settings_read_globally_and_out_of_range_values_are_held() {
     assert!(fill_bots(&mut h, staff).is_empty());
 }
 
+/// A bot added without a name when fill bots hold all sixteen names: one of
+/// them gives its name up, and the added bot takes it.
+#[test]
+fn an_unnamed_bot_takes_a_fill_bots_name_when_none_is_free() {
+    let (_dir, mut h, staff) = fill_zone("Max = 16", 8);
+    h.request(staff, &BotsMessage::MatchReq { team: 2, size: 9 });
+    assert_eq!(fill_bots(&mut h, staff).len(), 16, "7 and 9");
+    h.take(staff);
+    h.add(staff, 1, Behaviour::Idle, 3, "");
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+    let (list, _) = h.list(staff);
+    let added: Vec<&BotEntry> = list.iter().filter(|b| b.fill == Some(false)).collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(
+        added[0].name, "Dunlin",
+        "the latest fill bot's, the last of the sixteen"
+    );
+    let mut names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), list.len(), "each name once");
+    assert_eq!(list.len(), 16, "within Max");
+}
+
+/// A pending join the arena no longer wants by the time it comes due never
+/// starts: a second pilot takes one of the two seats first.
+#[test]
+fn a_pending_join_no_longer_wanted_never_starts() {
+    let (_dir, mut h, staff) = fill_zone("", 3);
+    assert_eq!(fill_bots(&mut h, staff).len(), 2);
+    let second = h.join("second-pilot", true);
+    h.fly(second, 0, 1);
+    h.tick(1600);
+    assert_eq!(h.started.len(), 1, "one program, for the one still wanted");
+    assert_eq!(h.started.get(0).0.name, "Kestrel");
+    assert_eq!(fill_bots(&mut h, staff).len(), 1);
+}
+
+/// A fill bot whose program ends is removed like any bot, and the arena is
+/// filled again: a new one joins 3 to 15 seconds later with a new program.
+/// One whose program can't start at all is removed too.
+#[test]
+fn a_fill_bot_whose_program_ends_or_fails_is_replaced() {
+    let (_dir, mut h, staff) = fill_zone("", 2);
+    h.tick(1600);
+    assert_eq!(h.started.len(), 1);
+    h.bot_arrives(0);
+    h.arena_lines(staff);
+    h.started.get(0).1.store(false, Ordering::SeqCst);
+    h.tick(150);
+    let lines = h.arena_lines(staff);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("Kestrel") && l.contains("removed")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        fill_bots(&mut h, staff),
+        [("Kestrel".into(), State::Joining)]
+    );
+    h.tick(1600);
+    assert_eq!(h.started.len(), 2, "a new program for the replacement");
+    assert!(h.started.get(1).1.load(Ordering::SeqCst));
+
+    // a program that can't start: removed when its join comes due, and
+    // a new one added; none ever plays
+    bots::set_launcher(&mut h.zone, Box::new(Failing));
+    h.started.get(1).1.store(false, Ordering::SeqCst);
+    h.tick(1600);
+    assert!(
+        fill_bots(&mut h, staff)
+            .iter()
+            .all(|(_, s)| *s == State::Joining),
+        "never playing"
+    );
+    assert!(fill_bots(&mut h, staff).len() <= 1);
+}
+
 /// Each `fill` case that starts with no fill bot and no bots elsewhere, in a
 /// zone: its pilots fly, a staff spectator sets the match sizes and adds the
 /// bots, and the arena then has the fill bots the case says, per team.
@@ -4001,6 +4080,73 @@ fn the_zone_link_leaves_fill_bots_alone() {
         fill_bots(&mut h, owner),
         [("Kestrel".into(), State::Joining)]
     );
+}
+
+/// A `set_bots` add where another arena's fill bots fill the zone: one of
+/// them gives way, and that arena is filled again only once the site's bot
+/// is in, so the zone stays within `MaxTotal` and no name is used twice,
+/// even when the site's bot has the name the refill would take.
+#[test]
+fn a_site_bot_taking_a_fill_bots_place_keeps_the_zone_within_its_limit() {
+    let (dir, mut h, owner) = link_zone();
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        format!(
+            "[Packs]\nOptional = {PACK_ID} 2.0.0\n[Bots]\nServer = 127.0.0.1:5000\nIdleLeave = 600\nMaxTotal = 2\nFillTeams = yes\n[Arenas]\nOwnerWrites = settings, bots\n"
+        ),
+    )
+    .expect("write");
+    arenaman::reload_config(&mut h.zone);
+    // duel fills team 1 to 3 around its owner: two fill bots, the zone full
+    h.fly(owner, 0, 1);
+    let (res, _) = ask(
+        &mut h,
+        "set_bots",
+        "b_owner",
+        serde_json::json!({"name": "duel", "changes": [{"do": "match", "team": 1, "size": 3}]}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(
+        fill_bots(&mut h, owner),
+        [
+            ("Kestrel".into(), State::Joining),
+            ("Sparrow".into(), State::Joining)
+        ]
+    );
+
+    // another owner's arena, with a player in it so it runs
+    let (res, _) = ask(
+        &mut h,
+        "request_arena",
+        "b_other",
+        serde_json::json!({"name": "rally", "pitch": "laps"}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    let other = h.join("other-pilot", true);
+    h.go(other, 8, "rally");
+    // the site adds "Heron", the name a refill of duel would take next
+    // after the freed one; and "Sparrow" is freed by the giving way
+    let (res, _) = ask(
+        &mut h,
+        "set_bots",
+        "b_other",
+        serde_json::json!({"name": "rally", "changes": [
+            {"do": "add", "bot": "Heron", "ship": 2, "behaviour": "idle", "team": 0, "priority": 4},
+        ]}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    h.tick(20);
+    let mut names: Vec<String> = h
+        .list(owner)
+        .0
+        .into_iter()
+        .chain(h.list(other).0)
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(names.len(), 2, "within MaxTotal: {names:?}");
+    names.sort();
+    names.dedup();
+    assert_eq!(names, ["Heron", "Kestrel"], "each name once");
 }
 
 /// A bot whose program fails to start is answered as it is, `waiting`, not

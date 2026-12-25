@@ -201,7 +201,7 @@ use super::zonelink::proto::{ErrorObj, Frame};
 pub const DEFAULT_PACKS: &str = "foundation.bots";
 /// The Bots pack.
 pub const PACK_ID: &str = "foundation.bots";
-/// The pack's major version, which speaks bots 0.2.0 to 0.4.0, all of which
+/// The pack's major version, which speaks bots 0.2.0 to 0.5.0, all of which
 /// this module reads.
 pub const PACK_MAJOR: u16 = 2;
 /// The capability that lets a player manage bots.
@@ -1610,13 +1610,19 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         result(zone, player, pack_id, req, room.add, None);
         return;
     }
+    let mut gave_name: Option<ArenaId> = None;
     let name = if ask.name.is_empty() {
         let free = NAMES
             .iter()
             .copied()
             .find(|n| !name_taken(zone, n))
             .map(str::to_owned);
-        match free {
+        match free.or_else(|| {
+            take_fill_name(zone).map(|(n, a)| {
+                gave_name = Some(a);
+                n
+            })
+        }) {
             Some(n) => n,
             None => {
                 result(zone, player, pack_id, req, code::NAME_TAKEN, None);
@@ -1649,7 +1655,12 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
     };
     let skill = ask.skill.and_then(|k| own_skill(zone, arena, k));
     let senses = ask.senses.and_then(|s| own_senses(zone, arena, s));
-    let gave_way = make_room(zone, arena);
+    let mut gave_way = make_room(zone, arena);
+    if let Some(a) = gave_name
+        && !gave_way.contains(&a)
+    {
+        gave_way.push(a);
+    }
     tracing::info!(target: "bots", bot = %name, arena = %arena_name, ship = ask.ship, team = ask.team, priority = ask.priority, by = %by, "bot added");
     bots(zone).list.push(Bot {
         name,
@@ -1692,6 +1703,26 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
     for a in gave_way.into_iter().filter(|&a| a != arena) {
         changed(zone, a);
     }
+}
+
+/// For a bot added without a name when every one of [`NAMES`] is taken: a
+/// fill bot holding one gives it up, a `leaving` one if there is one, else
+/// the one added last, in any arena. Its name and the arena it left.
+fn take_fill_name(zone: &mut Zone) -> Option<(String, ArenaId)> {
+    let b = bots(zone);
+    let held = |leaving: bool| {
+        (0..b.list.len()).rev().find(|&i| {
+            let x = &b.list[i];
+            x.fill
+                && NAMES.contains(&x.name.as_str())
+                && matches!(x.stage, Stage::Leaving { .. }) == leaving
+        })
+    };
+    let i = held(true).or_else(|| held(false))?;
+    let (name, arena) = (b.list[i].name.clone(), b.list[i].arena);
+    tracing::info!(target: "bots", bot = %name, arena = arena.0, "a fill bot gives its name to a bot a player added");
+    remove_where(zone, true, |x| x.fill && x.name == name);
+    Some((name, arena))
 }
 
 /// After a change a request made: places the arena's bots again and sends
@@ -2335,6 +2366,13 @@ fn sweep(zone: &mut Zone) -> bool {
             _ => None,
         })
         .collect();
+    // an arena that isn't running (recycling, say) waits for its timers
+    let due: Vec<(String, ArenaId, bool)> = due
+        .into_iter()
+        .filter(|(_, a, _)| {
+            zone.arenas.get(*a).map(|a| a.status) == Some(crate::arena::ArenaStatus::Running)
+        })
+        .collect();
     for (name, arena, leaving) in due {
         changed.push(arena);
         if leaving {
@@ -2470,7 +2508,7 @@ fn check_offered(zone: &Zone) {
         let major = extension::parse_version(&r.version).map(|v| v[0]);
         if served.contains(&r.pack_id) && major != Some(PACK_MAJOR) {
             tracing::warn!(target: "bots", pack = %r.pack_id, version = %r.version,
-                "the bots module speaks bots 0.2.0 to 0.4.0: offer version {PACK_MAJOR}.x of this pack");
+                "the bots module speaks bots 0.2.0 to 0.5.0: offer version {PACK_MAJOR}.x of this pack");
         }
     }
 }
@@ -2726,6 +2764,10 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
         .get(id)
         .map(|a| a.name.clone())
         .unwrap_or_default();
+    // other arenas whose fill bots gave way, filled again only once every
+    // change is in: earlier, they would take the room and the names just
+    // freed for the site's bots
+    let mut gave_way: Vec<ArenaId> = Vec::new();
     for c in &applied.changes {
         match c {
             botops::BotChange::Add(e) => {
@@ -2742,8 +2784,8 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                 let (skill, senses) = placed.map_or((None, None), |b| (b.skill, b.senses));
                 // fill bots give way, as for an `ADD_REQ`
                 for a in make_room(zone, id) {
-                    if a != id {
-                        changed(zone, a);
+                    if a != id && !gave_way.contains(&a) {
+                        gave_way.push(a);
                     }
                 }
                 bots(zone).list.push(Bot {
@@ -2811,6 +2853,9 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
         }
     }
     changed(zone, id);
+    for a in gave_way {
+        changed(zone, a);
+    }
     Ok(())
 }
 
