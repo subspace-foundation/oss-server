@@ -189,6 +189,16 @@ fn add(
     segs: Vec<(i32, i32, i32, i32)>,
     until: Option<i64>,
 ) {
+    // The split is made once, here, against the map as it is now; the set
+    // is dropped again with the same segments. A map tile that changes
+    // while the set is up is not followed: a brick over a tile that becomes
+    // a wall would clear that wall when lifted, and a tile that becomes
+    // empty stays a gap. That is acceptable because the server's map tiles
+    // do not change while an arena runs: only bricks are drawn into it (and
+    // `split_open` passes those), and a door opens and closes on clients
+    // only, while the server's map keeps the door tile, which the split
+    // leaves out. The one exception, a config change reloading the map,
+    // drops every brick's wall at once and is #617.
     let mut segs = match mapdata::arena_map(zone, st.bricks.arena) {
         Some(m) => segs.into_iter().flat_map(|s| split_open(m, s)).collect(),
         None => segs,
