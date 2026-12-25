@@ -40,8 +40,10 @@ retryable='toomanyrequests|too many requests|\b(429|5[0-9]{2})\b|bad gateway|ser
 mirror_root="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ci-mirror"
 
 # skopeo's own login, kept apart from docker's (which may use a helper).
-auth="$(mktemp)"
-trap 'rm -f "$auth"' EXIT
+auth_dir="$(mktemp -d)"
+trap 'rm -rf "$auth_dir"' EXIT
+# A path skopeo creates: an empty file is not a valid auth file to it.
+auth="$auth_dir/auth.json"
 
 # Logged in to ghcr.io: the mirror can be read, and written if the token may.
 mirror=0
@@ -109,8 +111,8 @@ for pair in "$@"; do
       used="$kept@$digest"
     elif ! command -v skopeo >/dev/null 2>&1; then
       echo "::warning::skopeo is not installed, so $name@$digest can't be kept in $kept; pulling it from its upstreams"
-    elif ! printf '%s' "$GITHUB_TOKEN" | skopeo login --authfile "$auth" -u "$GITHUB_ACTOR" --password-stdin ghcr.io >/dev/null 2>&1; then
-      echo "::warning::skopeo could not log in to ghcr.io, so $name@$digest can't be kept in $kept; pulling it from its upstreams"
+    elif ! printf '%s' "$GITHUB_TOKEN" | skopeo login --authfile "$auth" -u "$GITHUB_ACTOR" --password-stdin ghcr.io; then
+      echo "::warning::skopeo could not log in to ghcr.io (above), so $name@$digest can't be kept in $kept; pulling it from its upstreams"
     else
       for from in "${upstreams[@]}"; do
         echo "copying $from@$digest to $kept:$tag"
