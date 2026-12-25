@@ -34,14 +34,14 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{
     self, Cleanup, FlagGain, FlagLost, FlagOnMap, FlagState, GainHow,
 };
-use oss_server::modules::game::{Attach, GreenPickup, KillAnnounced};
+use oss_server::modules::game::{self, Attach, GreenPickup, KillAnnounced};
 use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::quest;
 use oss_server::modules::stats::{Stats, stat};
 use oss_server::modules::watchdamage;
 use oss_server::modules::{grants, items, npc, pack_archive, packrewards, persist};
 use oss_server::net::Loopback;
-use oss_server::player::{ClientKind, PlayerId};
+use oss_server::player::{ClientKind, PlayerId, Ship};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
@@ -377,6 +377,19 @@ start = { on = "ship_change", ship = 4 }
 id = "rally"
 on_enter = [ { do = "spawn_group", npc = "skiff", at = "moor", size = 3 } ]
 goals = [ { id = "n", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// Done on a ship change into spectator mode: the spectator ship is 9
+/// (npc 0.27.0).
+const SPECTATE: &str = r#"format = 1
+id = "spectate"
+name = "Spectate"
+repeat = "always"
+start = { on = "signal", name = "spectate" }
+[[stage]]
+id = "go"
+text = "Spectate."
+goals = [ { id = "spec", on = "ship_change", if = "ship >= 9", text = "Spectating" } ]
 "#;
 
 /// The host's actions, a `talk` and a `choice`, under a time limit.
@@ -1405,6 +1418,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/patrol.quest.toml"), PATROL.into()),
         (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
         (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
+        (format!("{h}/quests/spectate.quest.toml"), SPECTATE.into()),
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
         (format!("{h}/quests/raid.quest.toml"), RAID.into()),
         (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
@@ -2317,6 +2331,74 @@ fn a_ship_change_while_idle_meets_a_ship_condition() {
 }
 
 #[test]
+fn going_into_spectator_mode_is_a_ship_change_to_nine() {
+    // npc 0.27.0: the spectator ship is 9; ships stay 1-8
+    let mut h = H::new();
+    let p = h.join("deck-watcher", false, "harbour");
+    let a = h.arena_of(p);
+    h.ship(p, 2);
+    h.start(a, p, "spectate");
+    assert_eq!(h.status(p).running, 1);
+    h.got(p);
+    // a ship is 1-8, so a change to the Shark is no 9
+    h.ship(p, 7);
+    assert!(!has(&h.chats(p), "Spectate: complete."), "the Shark is 8");
+    // spectating keeping their frequency, which feeds no freq_change
+    let freq = h.zone.players.get(p).map_or(0, |x| x.freq);
+    game::set_ship_and_freq(&mut h.zone, p, Ship(8), freq);
+    h.tick(5);
+    assert_eq!(h.zone.players.get(p).map(|x| x.freq), Some(freq));
+    let said = h.chats(p);
+    assert!(has(&said, "Spectate: Spectating: done."), "{said:?}");
+    assert!(has(&said, "Spectate: complete."), "{said:?}");
+}
+
+#[test]
+fn spectating_on_the_same_frequency_ends_a_carry() {
+    // npc 0.27.0: the ship_change to 9 ends the carry; the zone's flag
+    // module is told of no carry here, so nothing else ends it
+    for spectate in [false, true] {
+        let mut h = H::new();
+        let p = h.join("flag-watcher", false, "pier");
+        let a = h.arena_of(p);
+        h.at(p, FAR_OFF);
+        h.start(a, p, "flagto");
+        h.got(p);
+        h.zone.fire(&FlagGain {
+            arena: a,
+            player: p,
+            fid: 3,
+            how: GainHow::Pickup,
+        });
+        h.tick(2);
+        if spectate {
+            let freq = h.zone.players.get(p).map_or(0, |x| x.freq);
+            game::set_ship_and_freq(&mut h.zone, p, Ship(8), freq);
+            h.tick(5);
+            assert_eq!(h.zone.players.get(p).map(|x| x.freq), Some(freq));
+        }
+        h.at(p, IN_DROP_ZONE);
+        h.tick(5);
+        assert_eq!(
+            has(&h.chats(p), "Flag To: complete."),
+            !spectate,
+            "spectating {spectate}: the zone is reached carrying it only without"
+        );
+    }
+}
+
+#[test]
+fn coming_out_of_spectator_mode_is_the_ship_taken() {
+    let mut h = H::new();
+    let p = h.join("deck-hand", false, "harbour");
+    h.ship(p, 8);
+    h.got(p);
+    // RALLY starts on a change to ship 4, the game's 3
+    h.ship(p, 3);
+    assert_eq!(h.status(p).running, 1, "rally started from spectating");
+}
+
+#[test]
 fn completing_in_the_tick_of_leaving_is_stored_as_done() {
     let mut h = H::new();
     let p = h.join("knot-tier", false, "harbour");
@@ -2800,21 +2882,38 @@ fn a_waiting_spawn_goes_on_a_despawn_of_its_ref() {
     assert!(h.spawned(p).is_empty(), "the scout never comes");
 }
 
+// A despawn by NPC id despawns no quest NPC (npc.md, "A quest's NPCs"):
+// the quest's own spawns of the id stay, whether the room let them in or
+// they are still waiting for it.
 #[test]
-fn a_waiting_spawn_goes_on_a_despawn_of_its_npc_id() {
+fn a_despawn_by_npc_id_leaves_the_quests_own_spawns_made_or_waiting() {
     let mut h = H::new();
     let p = h.join("purge-pilot", false, "berth");
     let a = h.arena_of(p);
     h.start(a, p, "purge");
     assert!(h.spawned(p).is_empty(), "refused: no room");
-    // reported: every skiff is sent away by id, the berth's own too, which
-    // frees a place; the scout waiting for one is sent away with them
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1, "the berth's own skiff");
+    // reported: the berth's own skiff goes, which frees a place, and the
+    // scout waiting for one stays queued, so it comes
     h.talk(p, "Warden", "hi");
     h.talk(p, "Warden", "5");
     h.talk(p, "Warden", "bye");
     h.tick(300);
     assert_eq!(h.status(p).running, 1, "still running");
-    assert!(h.spawned(p).is_empty(), "the scout never comes");
+    let scout = h.spawned(p);
+    assert_eq!(scout.len(), 1, "the waiting scout came");
+    assert!(
+        !h.npcs(p, "skiff").contains(&own[0]),
+        "the berth's own went"
+    );
+    // reported again: the scout, made now, stays as well
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    h.talk(p, "Warden", "bye");
+    h.tick(5);
+    assert_eq!(h.spawned(p), scout, "the made scout stays");
+    assert!(h.npcs(p, "skiff").contains(&scout[0]), "alive");
 }
 
 #[test]
@@ -5343,8 +5442,9 @@ fn a_reward_earned_in_the_tick_its_member_moves_on_goes_to_the_earning_pack() {
     h.tick(20);
     let harbour = h.arena_of(p);
     assert_eq!(h.name_of(harbour), "harbour");
+    // the experience is the zone's, one total wherever they are
+    assert_eq!(h.xp(p), 40, "the zone's experience");
     // nothing went to the harbour pack's record
-    assert_eq!(h.xp(p), 0, "the harbour pack's experience");
     let prog = h.prog();
     assert!(
         prog.flags(&h.zone, p, "harbour.npcs").is_empty(),
@@ -5358,7 +5458,7 @@ fn a_reward_earned_in_the_tick_its_member_moves_on_goes_to_the_earning_pack() {
     );
     h.go(p, "mint");
     h.tick(2);
-    assert_eq!(h.xp(p), 40, "the mint pack's experience");
+    assert_eq!(h.xp(p), 40, "the same total in the mint");
 }
 
 #[test]
@@ -5387,17 +5487,18 @@ fn without_the_rpg_layer_quest_experience_is_not_sent_back_over_the_engines() {
 }
 
 impl H {
-    /// `p`'s best times on the `mint` pack's boards, as stored.
+    /// `p`'s best times on each board, as the zone stores them (one a
+    /// board, whatever pack's quest kept it).
     fn records(&self, p: PlayerId) -> serde_json::Value {
         let name = self.zone.players.get(p).expect("there").name.clone();
         let key = npc::store::player_key(&name);
-        let state = persist::with_db(&self.zone, |db| {
-            npc::store::load_quest_state(db, &key, MINT)
+        let times = persist::with_db(&self.zone, |db| {
+            npc::store::quest_init(db)?;
+            npc::store::load_records(db, &key)
         })
         .expect("persist")
-        .expect("read")
-        .unwrap_or_default();
-        state["records"].clone()
+        .expect("read");
+        serde_json::json!(times)
     }
 }
 

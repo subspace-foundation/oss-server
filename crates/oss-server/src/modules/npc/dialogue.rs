@@ -64,9 +64,14 @@
 //! level 1, `give_xp` gives nothing, and flags are kept in memory while the
 //! player is in the zone.
 //!
-//! **Pack id.** A world's pack id ([`pack_id`]) keys its standings in the
-//! engine and its flags in [`Progression`]: the name of the arena's first
-//! `[Npc] Packs` directory when it is a pack id, else [`FALLBACK_PACK_ID`].
+//! **Pack ids.** Each of the arena's `[Npc] Packs` directories has a pack
+//! id ([`dir_pack`]): its name when it is a pack id, else
+//! [`FALLBACK_PACK_ID`]. Each pack keeps its players' standings, flags and
+//! quest state under its own id, as npc.md's "Lasting results" says: the
+//! world knows which pack each file came from, and a dialogue's action is
+//! kept under the pack of the NPC that spoke it. The world's own pack id
+//! ([`pack_id`], the first directory's) is the one whose flags the engine
+//! reads bare; another pack's it reads as `<pack_id>/<flag>`.
 //!
 //! **Ends.** A conversation ends, and its window closes, when the player
 //! closes it, when the NPC dies or is removed, and when the arena's world is
@@ -139,8 +144,8 @@ pub trait Progression: Send + Sync {
     /// player in an arena with NPCs on every tick, so it should be a lookup,
     /// not a calculation.
     fn level(&self, zone: &Zone, player: PlayerId) -> i64;
-    /// `player`'s experience in their arena's pack, if this keeps it; the
-    /// default keeps none.
+    /// `player`'s experience, one total in the zone whatever pack gave it,
+    /// if this keeps it; the default keeps none.
     fn xp(&self, _zone: &Zone, _player: PlayerId) -> Option<u64> {
         None
     }
@@ -236,19 +241,40 @@ pub fn unit_of(n: usize) -> Option<u16> {
     u16::try_from(n).ok().filter(|&u| u != u16::MAX)
 }
 
-/// The pack id of a world built from the pack directories `packs`, which
-/// keys its players' progress (XP, flags, standings, quest state, the HUD
-/// track): that of the first directory, when it is a pack id, else
-/// [`FALLBACK_PACK_ID`]. A feature bundle's folder,
+/// The pack id of a world built from the pack directories `packs`: that
+/// of the first directory, when it is a pack id, else
+/// [`FALLBACK_PACK_ID`]. The engine reads its flags bare, and it names the
+/// arena's HUD track; each pack keeps its own players' flags, standings and
+/// quest state under its own id ([`dir_pack`]), and experience is one total
+/// in the zone, kept by no pack. A feature bundle's folder,
 /// `features/<id>/<version>`, gives its feature id, so the id stays the same
 /// across the feature's updates; any other directory gives its last part.
 pub fn pack_id(packs: &[String]) -> String {
     packs
         .first()
-        .and_then(|p| dir_pack_id(p))
+        .map_or_else(|| FALLBACK_PACK_ID.to_owned(), |p| dir_pack(p))
+}
+
+/// The pack id of one pack directory, by [`pack_id`]'s rule: its feature id
+/// or last part when that is a pack id, else [`FALLBACK_PACK_ID`].
+pub fn dir_pack(dir: &str) -> String {
+    dir_pack_id(dir)
         .filter(|id| super::super::extension::valid_pack_id(id))
         .unwrap_or(FALLBACK_PACK_ID)
         .to_owned()
+}
+
+/// The pack ids of the directories `packs`, each once, in their order: the
+/// first is the world's own ([`pack_id`]).
+pub fn pack_ids(packs: &[String]) -> Vec<String> {
+    let mut out = vec![pack_id(packs)];
+    for p in packs.iter().skip(1) {
+        let id = dir_pack(p);
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
 }
 
 /// The pack id one pack directory names, before it is checked.
@@ -290,8 +316,14 @@ mod pack_id_tests {
     }
 }
 
-fn pack_key(st: &ArenaNpcs) -> String {
-    pack_id(&st.packs)
+/// The pack id of NPC `n`'s file, which keeps what its dialogue gives:
+/// the world's own for an NPC no longer known.
+fn npc_pack(st: &ArenaNpcs, n: usize) -> String {
+    st.at
+        .get(&n)
+        .and_then(|(id, _)| st.file_packs.get(&format!("server/npcs/{id}.npc.toml")))
+        .cloned()
+        .unwrap_or_else(|| pack_id(&st.packs))
 }
 
 /// The zone's [`Progression`], if a module provides one: read once for
@@ -703,7 +735,10 @@ fn name_of(zone: &Zone, p: PlayerId) -> String {
 
 fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
     let arg = ev.get("arg").as_str().unwrap_or("").to_owned();
-    let pack = pack_key(st);
+    // the engine keeps an action's `arg` bare and names the NPC: what it
+    // gives is kept under the pack of that NPC's file
+    let pack = npc_pack(st, n);
+    let packs = pack_ids(&st.packs);
     match ev.get("do").as_str().unwrap_or("") {
         "set_flag" => set_flag(zone, p, &pack, &arg, true),
         "clear_flag" => set_flag(zone, p, &pack, &arg, false),
@@ -743,7 +778,7 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
             // where the player stands now, the session's value over the
             // layer's, and where this puts them
             let id = format!("{pack}/{arg}");
-            let now = player_data(zone, p, &pack)
+            let now = player_data(zone, p, &packs)
                 .standing
                 .get(&id)
                 .copied()
@@ -918,18 +953,21 @@ pub(super) fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64, re
     moved
 }
 
-/// The player's state for the world's dialogue conditions.
-fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
+/// The player's state for the world's dialogue conditions, in a world
+/// of the packs `packs` (their ids, the world's own first).
+fn player_data(zone: &Zone, p: PlayerId, packs: &[String]) -> PlayerData {
     let name = name_of(zone, p);
-    let mut quests = zone
-        .res
-        .get::<Talks>()
-        .and_then(|t| t.given.get(&(name, pack.to_owned())))
-        .map(|g| g.quests.clone())
-        .unwrap_or_default();
+    let mut quests = BTreeMap::new();
+    if let Some(t) = zone.res.get::<Talks>() {
+        for pack in packs {
+            if let Some(g) = t.given.get(&(name.clone(), pack.clone())) {
+                quests.extend(g.quests.clone());
+            }
+        }
+    }
     // the quest host's states, over the session's
     quests.extend(super::quest::states(zone, p));
-    let (flags, standing) = ledger(zone, p, pack);
+    let (flags, standing) = ledger(zone, p, packs);
     PlayerData {
         flags,
         items: item_counts(zone, p),
@@ -939,12 +977,14 @@ fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
     }
 }
 
-/// The player's flags in `pack`, and their standings in every pack, keyed
+/// The player's flags in the packs `packs` (their ids, the world's own
+/// first: its flags bare, another's as `<pack id>/<flag>`, as the engine
+/// reads them), and their standings in every pack, keyed
 /// `<pack id>/<faction>`.
 pub(super) fn ledger(
     zone: &Zone,
     p: PlayerId,
-    pack: &str,
+    packs: &[String],
 ) -> (BTreeSet<String>, BTreeMap<String, i64>) {
     let name = name_of(zone, p);
     let talks = zone.res.get::<Talks>();
@@ -964,16 +1004,29 @@ pub(super) fn ledger(
                 .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v))),
         );
     }
-    (flags(zone, p, pack), standing)
+    let mut all = packs
+        .first()
+        .map(|own| flags(zone, p, own))
+        .unwrap_or_default();
+    for pack in packs.iter().skip(1) {
+        all.extend(
+            flags(zone, p, pack)
+                .into_iter()
+                .map(|f| format!("{pack}/{f}")),
+        );
+    }
+    (all, standing)
 }
 
 /// Runs `f` on `arena`'s world after giving it `p`'s state. False if the
 /// arena has no world.
 fn with_world(zone: &mut Zone, arena: ArenaId, p: PlayerId, f: impl FnOnce(&mut World)) -> bool {
-    let Some(pack) = super::with(zone, |w| w.arenas.get(&arena).map(pack_key)).flatten() else {
+    let Some(packs) =
+        super::with(zone, |w| w.arenas.get(&arena).map(|st| pack_ids(&st.packs))).flatten()
+    else {
         return false;
     };
-    let data = player_data(zone, p, &pack);
+    let data = player_data(zone, p, &packs);
     super::with(zone, |w| {
         w.arenas.get_mut(&arena).map(|st| {
             st.world.set_player_data(i64::from(p.0), data);

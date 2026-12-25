@@ -90,7 +90,10 @@ ones.
 `zonelink_zone`, `zonelink_link`, `zonelink_features` and `zonelink_arenas`
 count **only in the zone-wide group**: a staff list line for one arena never
 gives them. Zone-wide `zonelink_arenas` still allows every owner op in every
-arena, and `zonelink_features` the owner feature ops. The operator's
+arena, and since zone-link 0.43.0 the read ops (`get_settings`, `get_map`,
+`list_files`) in every arena too, and `list_arenas` reports `may_edit`
+for it on every arena: staff who may write an arena may read it.
+`zonelink_features` allows the owner feature ops. The operator's
 switches (`OwnerWrites`, `OwnerControls`, `[Features] OwnerMay` and
 `OwnerList`) still apply as before, to staff too; `set_bots` skips
 `OwnerWrites` for a player whose zone-wide group has `arena_bots` or
@@ -146,6 +149,25 @@ that are:
   `https://subspacefoundation.com`; the zone dials a listed host at whatever
   address its name resolves to, so list only public hosts you trust), and
 - signed by a key in `[Features] Keys`.
+
+An install's arena scope names config folders: a feature goes in
+`arenas/<name>/arena.conf` for each arena it names, and an arena reads its
+config from its base name's folder, its name without trailing digits. So
+`install_feature` names `duel` to reach `duel`, `duel1`, `duel2` and every
+other `duelN` arena; a name whose base name differs from it, such as `duel1`
+or the public arena `0`, is refused (`bad_request`, before the fetch, naming
+the folder that arena reads). Public arenas read `arenas/(public)/` and take
+these features only zone-wide. An `update_feature` of a feature installed
+for such a name before this check is refused too: remove it and install it
+again under the base name. `install_arena_feature` (zone-link 0.44.0,
+Numbered arenas) is `name_refused`, before the fetch, in an arena whose
+name ends in a digit, other than the public arena `0`: such an arena
+(`duel2`, `1`) loads its base name's configuration, so the feature would
+run in every arena of that base name. In `0` it runs in every public arena.
+An owner feature installed in such an arena before that can still be
+configured, updated and removed. Every write to a public arena, `1` as
+much as `0`, lands in `arenas/(public)/`, even when an `arenas/1/arena.conf`
+exists, since the zone reads that folder for no arena.
 
 `Sources` may also list a plain `http://` origin on the zone's own machine,
 for testing against a Hub or site service running there: the host must be
@@ -429,8 +451,9 @@ rights:
 | The player's group has | They may open |
 |---|---|
 | `zonelink_zone` (globally) | every arena |
+| `zonelink_arenas` (globally, zone-link 0.43.0) | every arena |
 | `zonelink_arena` (in that arena) | that arena |
-| neither | the arena list only |
+| none of these | the arena list only |
 
 Taking someone out of a group takes effect on their next request.
 

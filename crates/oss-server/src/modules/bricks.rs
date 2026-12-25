@@ -53,6 +53,9 @@ impl BrickMode {
     }
 }
 
+/// Ticks the server keeps a brick past `Brick:BrickTime`, as ASSS does.
+const KEEP_MARGIN: u32 = 10;
+
 #[derive(Default)]
 struct ArenaBricks {
     next_id: u16,
@@ -225,6 +228,28 @@ fn cage(map: &ArenaMap, dx: i32, dy: i32, length: i32) -> Vec<(i32, i32, i32, i3
         (x, y1, x, y - 1)
     };
     vec![horiz(sy), horiz(ey), vert(sx), vert(ex)]
+}
+
+/// Arena `a`'s live bricks, each with its team (`freq`), oldest first: a
+/// read-only view, empty for an arena with none or without the module.
+/// Bricks are solid only to other teams, so whoever judges a ship against
+/// the arena's walls needs to know whose each one is.
+pub fn live_bricks(zone: &Zone, a: ArenaId) -> &[Brick] {
+    zone.arenas
+        .get(a)
+        .and_then(|x| x.ext.get::<ArenaBricks>())
+        .map_or(&[], |d| d.live.as_slice())
+}
+
+/// How long a client keeps a brick from its start time, in ticks:
+/// `Brick:BrickTime`. The server keeps each one a little longer
+/// ([`brick_time`]), so a brick is still live for a moment after clients
+/// have dropped it. `None` for an arena without the module.
+pub fn brick_lifetime(zone: &Zone, a: ArenaId) -> Option<u32> {
+    zone.arenas
+        .get(a)
+        .and_then(|x| x.ext.get::<ArenaBricks>())
+        .map(|d| d.time.saturating_sub(KEEP_MARGIN))
 }
 
 fn data(zone: &mut Zone, a: ArenaId) -> Option<&mut ArenaBricks> {
@@ -417,6 +442,11 @@ impl Module for BricksModule {
         zone.on_packet(me, c2s::kind::DROP_BRICK, on_brick);
         zone.on::<ArenaAction>(me, Scope::Global, |z, ev| match ev.action {
             ArenaActionKind::Create | ArenaActionKind::ConfChanged => {
+                let changed = ev.action == ArenaActionKind::ConfChanged;
+                if changed {
+                    // bricks whose time ran out go under the old settings
+                    expire(z, ev.arena);
+                }
                 let now = z.now().wire();
                 let Some(a) = z.arenas.get_mut(ev.arena) else {
                     return;
@@ -426,11 +456,23 @@ impl Module for BricksModule {
                 if ev.action == ArenaActionKind::Create {
                     d.last_time = now;
                 }
+                let was_walls = d.as_walls;
                 d.as_walls = cfg.get_int("Brick", "CountBricksAsWalls", 1) != 0;
                 d.span = cfg.get_int("Brick", "BrickSpan", 10);
                 d.mode = BrickMode::from_cfg(cfg.get("Brick", "BrickMode"));
-                d.time =
-                    u32::try_from(cfg.get_int("Brick", "BrickTime", 6000)).unwrap_or(6000) + 10;
+                d.time = u32::try_from(cfg.get_int("Brick", "BrickTime", 6000)).unwrap_or(6000)
+                    + KEEP_MARGIN;
+                if changed && d.as_walls != was_walls {
+                    // the bricks still live become walls, or stop being
+                    // walls, now: expiry and lifts only touch the map while
+                    // bricks count as walls
+                    let (live, walls) = (d.live.clone(), d.as_walls);
+                    if let Some(m) = arena_map_mut(z, ev.arena) {
+                        for b in &live {
+                            m.do_brick(walls, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+                        }
+                    }
+                }
             }
             ArenaActionKind::Destroy => {
                 if let Some(a) = z.arenas.get_mut(ev.arena) {

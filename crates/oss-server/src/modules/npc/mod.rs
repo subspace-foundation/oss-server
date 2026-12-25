@@ -496,6 +496,14 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
         if st.players.remove(&pid) {
             st.world.remove_player(pid);
         }
+        // nothing of theirs is kept, so a pid used again inherits no
+        // waiting estimate, report time, position history or count, nor
+        // damage dealt (a kill's credit or a share of its loot) (#594)
+        st.estimates.forget(pid);
+        st.estimated.remove(&pid);
+        for by in st.damage.values_mut() {
+            by.remove(&pid);
+        }
     }
 }
 
@@ -533,15 +541,20 @@ fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
     if let Some(p) = zone.players.get_mut(ev.player) {
         p.ext.remove::<DeadUntil>();
     }
-    if !ev.ship.is_spec() {
-        let pid = i64::from(ev.player.0);
-        let ship = i64::from(ev.ship.0.min(7)) + 1;
-        quest::fire(
-            zone,
-            ev.arena,
-            oss_npc::quest::Trigger::ShipChange { pid, ship },
-        );
-    }
+    // ships 1-8 are one more than the game's 0-7; going into spectator
+    // mode is 9, the spectator ship (npc 0.27.0), which ends the player's
+    // carries though they keep their frequency
+    let pid = i64::from(ev.player.0);
+    let ship = if ev.ship.is_spec() {
+        9
+    } else {
+        i64::from(ev.ship.0.min(7)) + 1
+    };
+    quest::fire(
+        zone,
+        ev.arena,
+        oss_npc::quest::Trigger::ShipChange { pid, ship },
+    );
 }
 
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {

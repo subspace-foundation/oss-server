@@ -995,3 +995,181 @@ fn a_zone_wide_pack_clashing_with_the_public_arenas_pack_is_refused() {
 fn a_zone_wide_pack_clashing_with_a_running_public_arenas_pack_is_refused() {
     public_clash(true);
 }
+
+/// With no `(public)` folder and no public arena running, the public arenas
+/// build from `(default)`: a zone-wide pack clashing with `(default)`'s own
+/// is refused for them all the same (oss-server#584). The named arena has
+/// its own config, so only the public arenas read `(default)`'s packs.
+#[test]
+fn a_zone_wide_pack_clashing_with_the_defaults_pack_is_refused_with_no_public_folder() {
+    let dir = temp_zone();
+    arena_with_own_pack(&dir, "(default)");
+    assert!(!dir.0.join("arenas/(public)").exists());
+    let mut h = H::new(&dir);
+    let before = tree(&dir);
+    let mut req = install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0");
+    req.scope = Scope::Zone;
+    let e = h.install(req).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some("(public)"));
+    assert!(e.message.contains("server/places.toml"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+/// The same with no clash: the zone-wide pack installs, and public arena
+/// "0", which has no folder of its own, runs its NPCs.
+#[test]
+fn a_zone_wide_pack_with_no_public_folder_installs_and_runs_in_arena_zero() {
+    let dir = temp_zone();
+    assert!(!dir.0.join("arenas/(public)").exists());
+    let mut h = H::new(&dir);
+    let mut req = install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0");
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed");
+    let p = h.join("public-pilot", "0");
+    let a = h.arena_of(p);
+    h.tick(300);
+    assert_eq!(h.alive(a, "drone"), 1);
+}
+
+/// A config folder of its own for an arena that reads another's: a stray
+/// `arenas/<name>/arena.conf` no arena loads (oss-server#583).
+fn stray_conf(dir: &TempDir, name: &str) {
+    let a = dir.0.join(format!("arenas/{name}"));
+    std::fs::create_dir_all(&a).expect("mkdir");
+    std::fs::write(a.join("arena.conf"), ARENA_CONF).expect("write");
+}
+
+/// Every `arenas` or `owner_arenas` list in the installed features that is
+/// `[from]`, made `[to]`.
+fn rename_installed_arena(dir: &TempDir, from: &str, to: &str) {
+    fn walk(v: &mut serde_json::Value, from: &str, to: &str) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, v) in m.iter_mut() {
+                    if (k == "arenas" || k == "owner_arenas") && *v == serde_json::json!([from]) {
+                        *v = serde_json::json!([to]);
+                    } else {
+                        walk(v, from, to);
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| walk(v, from, to)),
+            _ => {}
+        }
+    }
+    let path = dir.0.join("data/features/installed.json");
+    let text = std::fs::read_to_string(&path).expect("read");
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("json");
+    walk(&mut v, from, to);
+    let renamed = serde_json::to_string(&v).expect("json");
+    assert!(renamed.contains(&format!("\"{to}\"")), "renamed: {renamed}");
+    std::fs::write(&path, renamed).expect("write");
+}
+
+#[test]
+fn an_arena_scope_naming_a_numbered_arena_is_refused_naming_its_folder() {
+    let dir = temp_zone();
+    // even with folders of their own, which no arena reads
+    stray_conf(&dir, "rift2");
+    stray_conf(&dir, "0");
+    let mut h = H::new(&dir);
+    let before = tree(&dir);
+    for (name, folder) in [("rift2", "arenas/rift/"), ("0", "arenas/(public)/")] {
+        let req = install_in(ID, npc_bundle("1.0.0", 1, DRONE), "1.0.0", name);
+        let e = h.install(req).expect_err("refused");
+        assert_eq!((e.code, e.stage), ("bad_request", None), "{e}");
+        assert!(e.message.contains(folder), "{name}: {}", e.message);
+        assert!(tree(&dir) == before, "{name}: nothing changed");
+    }
+    let e = h
+        .install(install_in(
+            ID,
+            npc_bundle("1.0.0", 1, DRONE),
+            "1.0.0",
+            "rift2",
+        ))
+        .expect_err("refused");
+    assert!(e.message.contains("install to rift "), "{}", e.message);
+    // a name over 19 characters with no digits is named by its folder's
+    // length, not as a numbered arena
+    let long = "abcdefghijklmnopqrstu";
+    let e = h
+        .install(install_in(ID, npc_bundle("1.0.0", 1, DRONE), "1.0.0", long))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("bad_request", None), "{e}");
+    assert!(
+        e.message.contains("arenas/abcdefghijklmnopqrs/")
+            && e.message.contains("19 characters")
+            && !e.message.contains("with a number"),
+        "{}",
+        e.message
+    );
+    assert!(tree(&dir) == before, "{long}: nothing changed");
+    // a name that is its own folder is unaffected
+    h.install(install_in(
+        ID,
+        npc_bundle("1.0.0", 1, DRONE),
+        "1.0.0",
+        ARENA,
+    ))
+    .expect("installed");
+    assert!(read(&dir, &format!("arenas/{ARENA}/arena.conf")).contains(&unpacked("1.0.0")));
+}
+
+#[test]
+fn an_update_of_an_install_naming_a_numbered_arena_is_refused() {
+    let dir = temp_zone();
+    stray_conf(&dir, "rift2");
+    let mut h = H::new(&dir);
+    h.install(install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0"))
+        .expect("installed");
+    // as an install from before arena scopes named config folders left it
+    rename_installed_arena(&dir, ARENA, "rift2");
+    let before = tree(&dir);
+    let up = Update {
+        id: ID.into(),
+        version: "1.1.0".into(),
+        bundle: npc_bundle("1.1.0", 2, DRONE),
+        settings: BTreeMap::new(),
+    };
+    let e = h.update(up).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("bad_request", None), "{e}");
+    assert!(e.message.contains("arenas/rift/"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+#[test]
+fn an_owner_feature_in_a_numbered_arena_is_name_refused_and_an_older_one_still_updates() {
+    // zone-link 0.44.0, "Numbered arenas": install_arena_feature in an arena
+    // whose name ends in a digit, other than `0`, is name_refused before
+    // anything changes
+    let dir = temp_zone();
+    stray_conf(&dir, "rift2");
+    let mut h = H::new(&dir);
+    let server = rift_server();
+    let before = tree(&dir);
+    let e = h
+        .owner_install("rift2", owner_npc_bundle("1.0.0", &server_refs(&server)))
+        .expect_err("refused");
+    // the link asks before any fetch, with no stage (zone_arenas_features);
+    // here the store refuses it again at its own install
+    assert_eq!(e.code, "name_refused", "{e}");
+    assert!(e.message.contains("rift"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+
+    // one installed there before 0.44.0 is not refused: a staff update of
+    // it goes through, as its owner arenas are named as they are
+    h.owner_install("rift", owner_npc_bundle("1.0.0", &server_refs(&server)))
+        .expect("the rift owner installs it");
+    drop(h);
+    rename_installed_arena(&dir, "rift", "rift2");
+    let mut h = H::new(&dir);
+    let up = Update {
+        id: ID.into(),
+        version: "1.1.0".into(),
+        bundle: owner_npc_bundle("1.1.0", &server_refs(&server)),
+        settings: BTreeMap::new(),
+    };
+    h.update(up).expect("updated");
+}

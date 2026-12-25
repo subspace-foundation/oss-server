@@ -230,7 +230,11 @@ impl Engine {
         let request = api::is_request(event).unwrap_or(false);
         let mut allowed = true;
         let mut effects = Vec::new();
-        let count = if self.is_running() {
+        // zone-link: only public chat reaches an owner script
+        let withheld = event == "chat.message"
+            && self.shared.borrow().owner_script
+            && !matches!(args.get(1), Some(Value::String(k)) if k.as_slice() == b"public");
+        let count = if self.is_running() && !withheld {
             self.script.api().handler_count(event)
         } else {
             0
