@@ -1004,14 +1004,14 @@ fn stray_conf(dir: &TempDir, name: &str) {
     std::fs::write(a.join("arena.conf"), ARENA_CONF).expect("write");
 }
 
-/// Every `arenas` list in the installed features that is `[from]`, made
-/// `[to]`.
+/// Every `arenas` or `owner_arenas` list in the installed features that is
+/// `[from]`, made `[to]`.
 fn rename_installed_arena(dir: &TempDir, from: &str, to: &str) {
     fn walk(v: &mut serde_json::Value, from: &str, to: &str) {
         match v {
             serde_json::Value::Object(m) => {
                 for (k, v) in m.iter_mut() {
-                    if k == "arenas" && *v == serde_json::json!([from]) {
+                    if (k == "arenas" || k == "owner_arenas") && *v == serde_json::json!([from]) {
                         *v = serde_json::json!([to]);
                     } else {
                         walk(v, from, to);
@@ -1089,16 +1089,31 @@ fn an_update_of_an_install_naming_a_numbered_arena_is_refused() {
 }
 
 #[test]
-fn an_owner_feature_in_a_numbered_arena_installs_and_updates_as_the_spec_names_it() {
-    // install_arena_feature names owner arenas as they are (`0`, `field1`
-    // in zone-link's owner-features vectors): not refused, and a staff
-    // update of such a feature is not refused for them either
+fn an_owner_feature_in_a_numbered_arena_is_name_refused_and_an_older_one_still_updates() {
+    // zone-link 0.44.0, "Numbered arenas": install_arena_feature in an arena
+    // whose name ends in a digit, other than `0`, is name_refused before
+    // anything changes
     let dir = temp_zone();
     stray_conf(&dir, "rift2");
     let mut h = H::new(&dir);
     let server = rift_server();
-    h.owner_install("rift2", owner_npc_bundle("1.0.0", &server_refs(&server)))
-        .expect("the rift2 owner installs it");
+    let before = tree(&dir);
+    let e = h
+        .owner_install("rift2", owner_npc_bundle("1.0.0", &server_refs(&server)))
+        .expect_err("refused");
+    // the link asks before any fetch, with no stage (zone_arenas_features);
+    // here the store refuses it again at its own install
+    assert_eq!(e.code, "name_refused", "{e}");
+    assert!(e.message.contains("rift"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+
+    // one installed there before 0.44.0 is not refused: a staff update of
+    // it goes through, as its owner arenas are named as they are
+    h.owner_install("rift", owner_npc_bundle("1.0.0", &server_refs(&server)))
+        .expect("the rift owner installs it");
+    drop(h);
+    rename_installed_arena(&dir, "rift", "rift2");
+    let mut h = H::new(&dir);
     let up = Update {
         id: ID.into(),
         version: "1.1.0".into(),

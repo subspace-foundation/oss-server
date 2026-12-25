@@ -266,9 +266,9 @@ fn valid_arena(name: &str) -> bool {
 /// than the folder it reads its config from (`arena::basename`): `duel1`
 /// reads `arenas/duel/`, `0` reads `arenas/(public)/`. A feature written
 /// for such a name would land in a folder no arena reads; writing the base
-/// name's folder instead would widen it to every arena sharing it. Not for
-/// `install_arena_feature`, whose owner arenas (`0` included) the zone-link
-/// spec names as they are (oss-server#583).
+/// name's folder instead would widen it to every arena sharing it.
+/// `install_arena_feature` has its own rule, [`numbered_arena`], which lets
+/// `0` through (oss-server#583).
 fn own_config_folder(arena: &str) -> Result<(), OpError> {
     let base = crate::arena::basename(arena);
     if base == arena {
@@ -1914,6 +1914,26 @@ fn limit(which: &'static str, message: &str) -> OpError {
     e
 }
 
+/// `name_refused` for an owner feature in an arena whose name ends in a
+/// digit, other than the public arena `0` (zone-link 0.44.0, "Numbered
+/// arenas"). Such an arena loads its configuration by its base name, `duel2`
+/// from `duel`'s and `1` from the public arenas', so the feature would run
+/// in every arena of that base name; `0` is where every write to a public
+/// arena goes.
+fn numbered_arena(arena: &str) -> Result<(), OpError> {
+    if arena == "0" || !arena.ends_with(|c: char| c.is_ascii_digit()) {
+        return Ok(());
+    }
+    Err(OpError::new(
+        "name_refused",
+        None,
+        format!(
+            "{arena} loads its configuration by its base name, {}: owner features go only in an arena whose name does not end in a digit, or in 0.",
+            crate::arena::basename(arena)
+        ),
+    ))
+}
+
 /// `install_arena_feature`'s own checks before any fetch, step 4: gives the
 /// installed record, for a shared install.
 fn owner_install_state(
@@ -1921,6 +1941,7 @@ fn owner_install_state(
     req: &OwnerInstall,
     features_max: u32,
 ) -> Result<Option<Record>, OpError> {
+    numbered_arena(&req.arena)?;
     let installed = records.get(&req.id);
     if let Some(r) = installed
         && (r.scope == "zone" || r.arenas.contains(&req.arena))

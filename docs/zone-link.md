@@ -156,9 +156,15 @@ or the public arena `0`, is refused (`bad_request`, before the fetch, naming
 the folder that arena reads). Public arenas read `arenas/(public)/` and take
 these features only zone-wide. An `update_feature` of a feature installed
 for such a name before this check is refused too: remove it and install it
-again under the base name. An arena owner's `install_arena_feature` names
-its arena as the owned arena is named (`0` included), as the zone-link spec
-has it; it is not refused here.
+again under the base name. `install_arena_feature` (zone-link 0.44.0,
+Numbered arenas) is `name_refused`, before the fetch, in an arena whose
+name ends in a digit, other than the public arena `0`: such an arena
+(`duel2`, `1`) loads its base name's configuration, so the feature would
+run in every arena of that base name. In `0` it runs in every public arena.
+An owner feature installed in such an arena before that can still be
+configured, updated and removed. Every write to a public arena, `1` as
+much as `0`, lands in `arenas/(public)/`, even when an `arenas/1/arena.conf`
+exists, since the zone reads that folder for no arena.
 
 `Sources` may also list a plain `http://` origin on the zone's own machine,
 for testing against a Hub or site service running there: the host must be

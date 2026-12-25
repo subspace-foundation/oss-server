@@ -353,3 +353,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `owner_writes` and where the timer ops stand. The older files'
   `zone_info` cases are compared without the timer ops and `timers_max`.
   `tests/arena_timers.rs` runs timers on a live zone.
+- `zone-link/owner-features.json` (copied again, at commit
+  `5861ac954ce8b08d509ff632ce48442c10866937`, zone-link 0.44.0, the file
+  itself still at 0.5.0): `install-arenas-limit` names its owner arenas
+  `fieldaa` to `fieldck` rather than `field1` to `field63`, which 0.44.0's
+  "Numbered arenas" refuses; it answers as before.
+  `tests/zonelink_features_vectors.rs` runs it as before. The two 0.44.0
+  cases of `zone-arenas.json` (`za-feature-numbered`,
+  `za-feature-public-other`) are not copied, since that file is vendored at
+  0.25.0; `tests/zone_arenas_features.rs` checks both on a live zone.
