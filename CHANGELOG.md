@@ -7,6 +7,27 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **oss-biller: drop a connected zone by its key** (oss-server#596).
+  `Biller::drop_zone` and `BillerHandle::drop_zone` end a zone's link the
+  way a disconnect does: its sessions end with play time saved, and the zone
+  reconnects by itself and is checked again. To withdraw a zone's trust,
+  first make `zone_for` give its password an untrusted key (or refuse it),
+  then drop it by the old key. The handle answers `Some(n)`, or `None` if
+  the biller has stopped or didn't answer within 1 s, in which case the zone
+  may still be connected.
+- **A flag game's reset ends quest carries** (oss-server#533, npc 0.26.0
+  `flag_lost`). A flag game's reset or victory ends the quest carry of
+  each flag still carried that no module holds, and so does any other
+  take-back with no drop: a standalone reset, or a quest flag taken back
+  as its attempt ends. A `ball_carry` with `to`, a `sustain` or a
+  `carried` stops counting the flag, and the loss meets no `flag_drop`
+  goal. It reaches the quests even while no quest runs, so a later quest
+  never counts a flag its player no longer has. The zone builds against
+  oss-core with npc 0.27.0 (oss-core#194).
+- Token logins through a biller: `[Billing] TrustedLogins` (off by default)
+  sends chat-token logins as zone-link 0.38.0 trusted logins, which may only
+  read; oss-biller honours them only from a zone holding a non-empty
+  password or key alone, and never changes the account from one.
 - **Owner timers** (oss-server#521, zone-link 0.32.0 "Owner timers",
   game-hud 0.4.0 `HUD_TIMER`). An arena may keep up to 16 named countdowns
   (`TimersMax`, default 8), set from the site with `set_arena_timers` and
@@ -83,9 +104,9 @@ notes on GitHub cover what is listed under its version here.
   goal. The host now reports them as the engine's arena flags, so a
   `flag_pickup` or `flag_drop` goal with no `flag` meets them again, and
   `ball_carry` with `to` counts their carriers. A flag the carrier's
-  client drops, by hand or by its drop timer, is a `flag_drop`. A flag
-  game reset ends no quest carry yet: that waits for npc 0.26.0's
-  `flag_lost` (oss-server#533).
+  client drops, by hand or by its drop timer, is a `flag_drop`; one a
+  flag game's reset takes back is a `flag_lost` (npc 0.26.0,
+  oss-server#533), which ends the carry.
 - **Owner script ops** (oss-server#312, zone-link 0.27.0 "Owner scripts").
   With `[Arenas] OwnerScripts = on` and `scripts` on `OwnerWrites`, an
   arena's owner and staff keep up to 8 Lua scripts in it from the site
@@ -117,6 +138,42 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **Feature bundles: a module's settings check uses the zone's own load
+  limits** (oss-server#600). The throwaway load that checks a bundle's
+  settings now gives the main chunk the same 1 s backstop as the zone's real
+  load, so a busy server no longer refuses a bundle's settings for a module
+  it would run.
+- **Owner timers: idle arenas skipped, loading arenas served, public arenas
+  share (public)** (oss-server#602). An arena with no timers and nothing
+  shown is skipped; a player present when timers are set is synced first, so
+  the 10-a-second rate holds; an arena still loading gets its timers on
+  release; every all-digit (public) arena keeps its timers in
+  arenas/(public)/, as arenaman reads its config.
+- **Quests: a ball the zone hands straight to another carrier is theirs**
+  (oss-server#595). The handover counts as their carry (`ball_carry`, after
+  the previous carrier's `ball_lost`), so a `ball_carry` goal with `to`
+  counts it, and their throw is a `ball_drop`: no lost mark from the
+  previous carrier is left on the ball.
+- **Lua: a module's load gets a 1 s wall-clock backstop** (oss-server#553).
+  A module's main chunk, when it is loaded or reloaded, may take 1 s of wall
+  time in place of a call's 50 ms, so a module loaded while the zone is
+  briefly starved of CPU no longer fails and stays disabled. oss-sandbox is
+  pinned to oss-client b0f1096 (`Limits::load_time`).
+- Soccer scoring reads `Soccer:Mode` as the client settings do: a number
+  from 0 to 6 (`Mode=1` is left/right goals for both), read again when the
+  arena's config changes, and still the `GOAL_*` names, which are now
+  warned. Its help says to write a number (#572).
+- **Quests: a zone ball's carry ends however the zone takes it**
+  (oss-server#517, npc 0.27.0). A ball thrown with no quest running, a
+  game's end, a lower ball count and a ball placed anew are each fed as a
+  `ball_lost`. Each ends the carry and meets no goal, so a later quest's
+  `ball_carry` with `to`, a `sustain` or `carried` no longer counts the
+  ball. A loss during the engine's own step is still no `ball_drop`.
+- Quest host: a flag dropped while no quest runs still ends the carry the
+  engine saw begin, so a later quest's `ball_carry` with `to`, `sustain` or
+  `carried` no longer counts a flag the player has put down (#575).
+- Quest host: a `despawn` by NPC id also drops that attempt's spawns of the
+  id still waiting for room (spawns already made stay: #556).
 - **A bot program replaced on disk still starts** (oss-server#567). The
   `bots` module tries again for a moment when the system says the program
   is busy being written ("text file busy"), as it can be just after an
@@ -157,6 +214,21 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Soccer: a mid-game switch between two and four teams starts the scores
+  again** (oss-server#598). A `Soccer:Mode` change read on a config change
+  no longer carries four-team scores into a two-team game, where capture
+  points could take a team below 0 and the game could never end. This holds
+  when the switch goes through `GOAL_ALL`, which keeps the scores as they
+  are until the next mode, and the balls stay in play. A switch that keeps
+  the number of teams keeps the scores. Reading the mode again on a config
+  change is documented as a departure from ASSS.
+- **The bundled zone loads fg_turf** (oss-server#534). New zones load the
+  turf flag game module, as the bundled arena.conf already suggested; it
+  does nothing until an arena attaches it. An existing zone adds `fg_turf`
+  to its own conf/modules.conf.
+- **Capture the flag 0.2.3 and Hold the base 0.2.2** (oss-server#551): the
+  example modules change only their version, for the bundles whose READMEs
+  say "bundle" (website#368).
 - **Bundled zone:** `conf/modules.conf` loads `fg_wz`, so the ctf arena of
   a new `--init-zone` zone has its flag game. An existing zone adds `fg_wz`
   to its own `conf/modules.conf` (#478).

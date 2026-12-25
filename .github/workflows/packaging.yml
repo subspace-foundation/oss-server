@@ -52,6 +52,13 @@ env:
   RUST_IMAGE: public.ecr.aws/docker/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
   RUNTIME_IMAGE: public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
+# Every job's token reads this repository and nothing more, unless its own
+# permissions block says otherwise (base-images, image and publish do). The
+# bot and installer jobs build and run code from other repositories, so
+# they get no more than this, and their checkouts keep no credentials.
+permissions:
+  contents: read
+
 jobs:
   # The witness. Built once and handed to both test jobs, because both ask the
   # same question -- can a client actually play here -- and building it twice
@@ -64,10 +71,12 @@ jobs:
         with:
           repository: osubspace/oss-client
           path: oss-client
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: osubspace/oss-core
           path: oss-core
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -315,6 +324,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+          persist-credentials: false
       # The sibling oss-core at the commit in oss-core.rev, as in ci.yml.
       - name: oss-core pin
         id: core
@@ -331,6 +341,7 @@ jobs:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
+          persist-credentials: false
 
       - uses: actions/download-artifact@v4
         with:
