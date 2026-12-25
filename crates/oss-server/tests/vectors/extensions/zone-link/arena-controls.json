@@ -31116,7 +31116,7 @@
                 "name": "0",
                 "live": true,
                 "players": 3,
-                "may_edit": false,
+                "may_edit": true,
                 "map": null,
                 "record": false
               },
@@ -31124,7 +31124,7 @@
                 "name": "base",
                 "live": true,
                 "players": 1,
-                "may_edit": false,
+                "may_edit": true,
                 "map": null,
                 "record": false
               },
@@ -31132,7 +31132,7 @@
                 "name": "duel7",
                 "live": false,
                 "players": 0,
-                "may_edit": false,
+                "may_edit": true,
                 "map": null,
                 "record": false
               },
@@ -31140,7 +31140,7 @@
                 "name": "frostbite",
                 "live": false,
                 "players": 0,
-                "may_edit": false,
+                "may_edit": true,
                 "map": null,
                 "record": true
               },
@@ -31148,7 +31148,7 @@
                 "name": "meadow",
                 "live": false,
                 "players": 0,
-                "may_edit": false,
+                "may_edit": true,
                 "map": {
                   "name": "meadow.lvl",
                   "size": 12,
@@ -31160,7 +31160,7 @@
                 "name": "oldyard",
                 "live": false,
                 "players": 0,
-                "may_edit": false,
+                "may_edit": true,
                 "map": null,
                 "record": true
               },
@@ -31168,7 +31168,7 @@
                 "name": "skyhall",
                 "live": true,
                 "players": 2,
-                "may_edit": false,
+                "may_edit": true,
                 "map": {
                   "name": "sky.lvl",
                   "size": 12,

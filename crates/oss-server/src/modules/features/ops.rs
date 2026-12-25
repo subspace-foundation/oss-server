@@ -1058,10 +1058,12 @@ fn npc_pack_clash(
     let f = &checked.feature;
     let dir = format!("features/{}/{}", f.id, f.version);
     // an arena builds from its base name's folder ("0" from (public),
-    // "duel2" from duel); a zone-wide pack reaches the public arenas'
-    // folder whether or not one runs
+    // "duel2" from duel); a zone-wide pack reaches the public arenas
+    // whether or not one runs, and whether or not (public) has a folder:
+    // without one, loading it falls back to (default) as a public arena's
+    // config does (oss-server#584)
     let mut folders: BTreeSet<String> = arenas.iter().map(|a| crate::arena::basename(a)).collect();
-    if record.scope == "zone" && arena_conf(p, crate::arena::PUBLIC_BASENAME).is_file() {
+    if record.scope == "zone" {
         folders.insert(crate::arena::PUBLIC_BASENAME.to_owned());
     }
     let mut after = records.clone();

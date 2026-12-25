@@ -50,6 +50,18 @@ text = "Carry a ball to the box."
 goals = [ { id = "in", on = "ball_carry", to = "box" } ]
 "#;
 
+/// Done when any ball is scored; never met by a ball the zone takes.
+const SCORE: &str = r#"format = 1
+id = "score"
+name = "Score"
+repeat = "always"
+start = { on = "signal", name = "score" }
+[[stage]]
+id = "go"
+text = "Score a ball."
+goals = [ { id = "goal", on = "ball_goal" } ]
+"#;
+
 const PLACES: &str = "[rect]\nbox = { x = 9000, y = 9000, w = 400, h = 400 }\n";
 
 const START: (i16, i16) = (8100, 8100);
@@ -108,6 +120,7 @@ fn zone() -> TempDir {
         (format!("{p}/places.toml"), PLACES.into()),
         (format!("{p}/quests/watch.quest.toml"), WATCH.into()),
         (format!("{p}/quests/run.quest.toml"), RUN.into()),
+        (format!("{p}/quests/score.quest.toml"), SCORE.into()),
     ];
     for (path, data) in files {
         let path = owned.0.join(path);
@@ -433,11 +446,14 @@ fn a_ball_the_zone_takes_from_its_carrier_ends_the_carry() {
     // failure names them all
     let mut still_carried = Vec::new();
     let mut fed_as_drop = Vec::new();
+    let mut scored = Vec::new();
     for how in TAKINGS {
         let mut h = H::new();
         let p = h.join("forward");
         let a = h.arena_of(p);
         h.start(a, p, "run");
+        h.start(a, p, "score");
+        assert_eq!(h.status(a).running, 2, "{how}: both quests run");
         h.carry(p);
         let before = h.status(a).fed;
         match how {
@@ -465,9 +481,13 @@ fn a_ball_the_zone_takes_from_its_carrier_ends_the_carry() {
         if h.status(a).fed != before {
             fed_as_drop.push(how);
         }
+        // no ball_goal: the score quest still runs
+        if h.status(a).running != 2 {
+            scored.push(how);
+        }
         h.at(p, BOX);
         h.tick(5);
-        if h.status(a).running == 0 {
+        if h.status(a).running < 2 {
             still_carried.push(how);
         }
     }
@@ -475,6 +495,7 @@ fn a_ball_the_zone_takes_from_its_carrier_ends_the_carry() {
         still_carried.is_empty(),
         "still carried for the quest: {still_carried:?}"
     );
+    assert!(scored.is_empty(), "met a ball_goal: {scored:?}");
     assert!(
         fed_as_drop.is_empty(),
         "fed as a ball_drop: {fed_as_drop:?}"
