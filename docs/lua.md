@@ -73,9 +73,12 @@ Each handler and timer call has an instruction and memory budget: about
 8 MiB of Lua data. The budgets count work, not time, so a module gets the same
 room on a busy or slow machine as on a quiet one. Wall-clock time is only a
 backstop for a module that holds the zone's thread far longer than any healthy
-one does: a call may take 50 ms, and a second's calls 200 ms. A module that
-overruns its budget three times within a minute is stopped until it is
-reloaded. Other modules, and the zone itself, keep running. When a call
+one does: a call may take 50 ms, and a second's calls 200 ms. A module's
+main chunk, run when it is loaded or reloaded, may take 1 s, since it does
+one-off setup and the zone may be busy when an arena starts it; it doesn't
+count toward the second's 200 ms. A main chunk that runs past that fails the
+load. A module that overruns its budget three times within a minute is
+stopped until it is reloaded. Other modules, and the zone itself, keep running. When a call
 overruns, anything it asked the zone to do is dropped; its prints are kept.
 
 Modules see public, team and frequency chat, but not private messages or
