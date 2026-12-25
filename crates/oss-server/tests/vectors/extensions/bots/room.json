@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "bots",
-  "spec_version": "0.2.0",
+  "spec_version": "0.5.1",
   "description": "LIST's max and an ADD_REQ's answer from the limits (room).",
   "cases": [
     {
@@ -240,6 +240,138 @@
       "expect": {
         "ok": {
           "max": 3,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-fill-gives-way",
+      "description": "An arena at its limit of 4, with 2 fill bots: the ADD_REQ is allowed, since fill bots give way to bots players add, and max stays 4.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 4,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 4,
+        "zone_bots": 10,
+        "player_bots": 0,
+        "arena_fill": 2,
+        "zone_fill": 2
+      },
+      "expect": {
+        "ok": {
+          "max": 4,
+          "add": 0
+        }
+      }
+    },
+    {
+      "id": "room-fill-added-full",
+      "description": "An arena whose 4 places are taken by bots players added and none by fill bots: code 3, as before.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 4,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 4,
+        "zone_bots": 10,
+        "player_bots": 0,
+        "arena_fill": 0,
+        "zone_fill": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 4,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-fill-zone",
+      "description": "The zone is at its limit of 10, 7 of them fill bots in other arenas: allowed, and max leaves the fill bots out, so it is the arena's 1 bot plus the 7 places left in the zone, 8.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 10,
+        "player_limit": null,
+        "arena_bots": 1,
+        "zone_bots": 10,
+        "player_bots": 1,
+        "arena_fill": 0,
+        "zone_fill": 7
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 0
+        }
+      }
+    },
+    {
+      "id": "room-fill-own-arena",
+      "description": "The zone takes 3 bots and holds 4, all in this arena, 2 of them fill bots: max leaves this arena's own fill bots out too, so it is the 2 bots players added plus the 1 place left in the zone, 3. Counting them would give 5.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 3,
+        "player_limit": null,
+        "arena_bots": 4,
+        "zone_bots": 4,
+        "player_bots": 0,
+        "arena_fill": 2,
+        "zone_fill": 2
+      },
+      "expect": {
+        "ok": {
+          "max": 3,
+          "add": 0
+        }
+      }
+    },
+    {
+      "id": "room-fill-not-per-player",
+      "description": "Fill bots never count against the per-player limit: the player's own 2 of 2 still refuse, code 11.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": 2,
+        "arena_bots": 5,
+        "zone_bots": 5,
+        "player_bots": 2,
+        "arena_fill": 3,
+        "zone_fill": 3
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 11
+        }
+      }
+    },
+    {
+      "id": "room-fill-limit-lowered",
+      "description": "The arena's limit was lowered to 4 below the 6 bots players added there, with fill bots in other arenas: max is 4, less than the arena's count, and adding is refused, code 3, though fill bots elsewhere would give way.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 4,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 6,
+        "zone_bots": 9,
+        "player_bots": 1,
+        "arena_fill": 0,
+        "zone_fill": 3
+      },
+      "expect": {
+        "ok": {
+          "max": 4,
           "add": 3
         }
       }

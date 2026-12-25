@@ -1,12 +1,12 @@
 # Bots
 
-The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.4.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
+The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.5.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
 
 It is not loaded by default. Add `bots` to `conf/modules.conf`, after `extension`. It may sit before or after the auth module: the zone asks `bots` about a bot's name before any auth module, whichever is loaded.
 
 ## The pack
 
-The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.4.0. The pack speaks 0.2.0 or later from version 2.0.0, and the versions read each other (an older pack's requests have no skill or senses), so offer a 2.x version of it:
+The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.5.0. The pack speaks 0.2.0 or later from version 2.0.0, and the versions read each other (an older pack's requests have no skill or senses), so offer a 2.x version of it:
 
 ```ini
 [Packs]
@@ -48,6 +48,20 @@ A team can have a **match size**: the number of players it fields. Pilots (playe
 
 The bots are placed again whenever a pilot takes a ship, changes team or leaves, and after every change to the bots or the match sizes. A bot that loses its seat steps aside: it spectates at once, and 20 to 60 seconds later it leaves the arena and waits. When a seat opens again, a waiting bot comes back 3 to 15 seconds later if the seat is still open then. A bot that is still spectating goes straight back into its ship.
 
+## Filling teams
+
+By default a match size only caps a team: the zone never adds bots on its own. Turn on `Bots:FillTeams` and it does: a team with a match size that is short of players gets **fill bots**, bots of the zone's own, up to its size. A team wants its size less its pilots and the bots players added to it that play; an arena with no pilot wants none. Teams are filled in increasing team order, within the room the arena's and the zone's limits leave.
+
+| Setting | Where | Default | What |
+|---|---|---|---|
+| `Bots:FillTeams` | arena or global | off | on, off, yes, no, true, false, 1 or 0 |
+| `Bots:FillShip` | arena or global | 1 | the ship fill bots fly, 1 to 8 |
+| `Bots:FillBehaviour` | arena or global | roam | roam or chase |
+
+A fill bot takes the first free name of the zone's list of sixteen (none is added when they are all taken), plays at the arena's skill and senses, ranks below every bot a player added, and never changes team. A new one joins 3 to 15 seconds later, and only if the arena still wants it then; the window lists it as joining meanwhile. A fill bot no longer wanted goes, the latest added first: one that plays steps aside and is removed 20 to 60 seconds later (fill bots never wait), one still joining is removed at once, and one stepping aside that is wanted again goes straight back in.
+
+Fill bots count against `Max` and `MaxTotal`, never against a player's `PerPlayer`, and they give way: adding a bot is refused as full only when the bots players added fill the limit by themselves. Otherwise a fill bot makes room at once (one stepping aside if there is one, else the latest added). The window's limit leaves fill bots out. Players can't change or remove a fill bot, and removing every bot leaves them; the window marks them and lists them last. The creator site sees and changes only the bots players added.
+
 A waiting bot is still listed, and still counts against the limits below.
 
 ## Limits
@@ -62,7 +76,7 @@ A waiting bot is still listed, and still counts against the limits below.
 
 An arena with no pilot for `IdleLeave` seconds loses every bot, waiting ones too. The time counts from when the last pilot left, or from the first bot added. Spectators don't keep bots, so a manager who adds bots and watches from the spectators loses them; the arena is told so ("The bots left: nobody has flown here for 60 seconds, and spectators don't keep bots.").
 
-A recycled arena (`?recyclearena`, or an owner's restart from a site) keeps its bots: their programs run on, and they enter the arena again with everyone else, playing or stepping aside as before. Once the arena runs again with its settings re-read (after `?reloadconf`, the reload timer or an owner's change), each bot follows them: a bot whose program was started with another skill, senses or radar range than the arena now gives it starts again with the new values, as a changed skill does, so `LIST` and the program agree. If `Max` was lowered, the arena keeps its highest priority bots, the earliest added first, and is told of each other one ("Bot Osprey was removed: this arena now takes at most 2 bots."), once a person is back in it to read that.
+A recycled arena (`?recyclearena`, or an owner's restart from a site) keeps its bots: their programs run on, and they enter the arena again with everyone else, playing or stepping aside as before. Once the arena runs again with its settings re-read (after `?reloadconf`, the reload timer or an owner's change), each bot follows them: a bot whose program was started with another skill, senses or radar range than the arena now gives it starts again with the new values, as a changed skill does, so `LIST` and the program agree. A lowered `Max` never removes bots players added: they stay, and adding another is refused as full until the arena is under the new limit. Fill bots over it go at once.
 
 ## Skill and senses
 
