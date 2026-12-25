@@ -1,0 +1,550 @@
+//! An arena's NPC packs keep their lasting results under their own pack ids
+//! (npc.md, "Lasting results"): two packs in one arena with a faction of
+//! the same name keep two standings, each pack's dialogue and quests set
+//! its own flags, each pack's quest state is stored under its own id, and
+//! removing the arena's first pack leaves the second pack's standing, flags
+//! and quest state where they were. Quest state the arena's first pack
+//! kept for a quest of another pack moves to that pack.
+//! Every name, pack and map here is invented for the test.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::common::chat_type;
+use oss_proto::position::C2SPosition;
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+use oss_proto::{
+    Packet,
+    c2s::{self, GoArena, Login},
+};
+
+use oss_server::arena::ArenaId;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::npc::dialogue::Progression;
+use oss_server::modules::npc::store;
+use oss_server::modules::{arenaman, npc, persist};
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+const ALPHA: &str = "alpha.npcs";
+const BETA: &str = "beta.npcs";
+
+/// The first pack's NPC: a `dock` faction, a lamp flag.
+const WARDEN: &str = r#"format = 1
+id = "warden"
+name = "Warden"
+attitude = "friendly"
+faction = "dock"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The warden's dock."
+options = [
+  { text = "For the warden.", do = "standing", arg = "dock", amount = 20, go = "s" },
+  { text = "Light the warden's lamp.", do = "set_flag", arg = "lamp", go = "s" },
+]
+"#;
+
+/// The second pack's NPC: a `dock` faction of its own, a lamp flag of its
+/// own.
+const ENVOY: &str = r#"format = 1
+id = "envoy"
+name = "Envoy"
+attitude = "friendly"
+faction = "dock"
+[stats]
+hp = 500
+ship = 5
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The envoy's dock."
+options = [
+  { text = "For the envoy.", do = "standing", arg = "dock", amount = 30, go = "s" },
+  { text = "Light the envoy's lamp.", do = "set_flag", arg = "lamp", go = "s" },
+  { text = "The envoy's lamp is lit.", go = "s", if = "flag:lamp", else_text = "[Dark]" },
+]
+"#;
+
+/// The second pack's quest that waits an hour.
+const ERRAND: &str = r#"format = 1
+id = "errand"
+name = "Errand"
+repeat = "always"
+start = { on = "signal", name = "errand" }
+[[stage]]
+id = "s"
+goals = [ { id = "wait", on = "elapsed", seconds = 3600 } ]
+"#;
+
+/// The second pack's quest that ends at once, with a flag and standing.
+const PASS: &str = r#"format = 1
+id = "pass"
+name = "Pass"
+repeat = "always"
+start = { on = "signal", name = "pass" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "set_flag", flag = "pass" }, { do = "standing", faction = "dock", amount = 5 } ]
+"#;
+
+/// Where a player stays to talk to both NPCs.
+const NEAR: (i16, i16) = (8120, 8110);
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// An arena's config running the pack directories `packs`, in order.
+fn arena_conf(packs: &[&str]) -> String {
+    let dirs: Vec<String> = packs.iter().map(|p| format!("packs/{p}")).collect();
+    let mut spawns = Vec::new();
+    if packs.contains(&ALPHA) {
+        spawns.push("warden 8100 8100");
+    }
+    if packs.contains(&BETA) {
+        spawns.push("envoy 8150 8100");
+    }
+    let spawns: String = spawns
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("Spawn{} = {s}\n", i + 1))
+        .collect();
+    format!(
+        "[General]\nMap = duo.lvl\n[Npc]\nPacks = {}\n{spawns}",
+        dirs.join(" ")
+    )
+}
+
+/// A zone whose arena `duo` runs both packs, the first one first, and whose
+/// arena `solo` runs only the first; the second pack's `feature.toml` is
+/// `beta_feature` (none if `None`).
+fn zone(beta_feature: Option<&str>) -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "oss-npc-pack-results-{}-{nanos}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "conf/global.conf".into(),
+            b"[Chat]\nMessageReliable = 1\nFloodLimit = 0\n".to_vec(),
+        ),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf".into(),
+            b"[default]\ncmd_go = 1\n".to_vec(),
+        ),
+        (
+            "maps/duo.lvl".into(),
+            oss_formats::Level::default().to_bytes(),
+        ),
+        (
+            format!("packs/{ALPHA}/server/npcs/warden.npc.toml"),
+            WARDEN.into(),
+        ),
+        (
+            format!("packs/{BETA}/server/npcs/envoy.npc.toml"),
+            ENVOY.into(),
+        ),
+        (
+            format!("packs/{BETA}/server/quests/errand.quest.toml"),
+            ERRAND.into(),
+        ),
+        (
+            format!("packs/{BETA}/server/quests/pass.quest.toml"),
+            PASS.into(),
+        ),
+        (
+            "arenas/duo/arena.conf".into(),
+            arena_conf(&[ALPHA, BETA]).into(),
+        ),
+        ("arenas/solo/arena.conf".into(), arena_conf(&[ALPHA]).into()),
+    ];
+    if let Some(f) = beta_feature {
+        files.push((format!("packs/{BETA}/feature.toml"), f.into()));
+    }
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+fn modules() -> Vec<&'static str> {
+    let mut m: Vec<&str> = DEFAULT_MODULES.to_vec();
+    m.extend(["extension", "lua", "fake", "npc", "rpg"]);
+    m
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    dir: TempDir,
+}
+
+impl H {
+    fn new() -> Self {
+        Self::with(None)
+    }
+
+    /// [`H::new`], with the second pack's `feature.toml`.
+    fn with(beta_feature: Option<&str>) -> Self {
+        let dir = zone(beta_feature);
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules())
+            .build_zone()
+            .expect("zone");
+        let mut h = Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            dir,
+        };
+        h.tick(2);
+        h
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn send(&mut self, p: PlayerId, data: &[u8]) {
+        self.zone.handle_packet(p, data);
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// Logs in a classic client and enters `arena` in a ship, near both
+    /// NPCs.
+    fn join(&mut self, name: &str, arena: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(10);
+        self.go(p, arena);
+        p
+    }
+
+    /// Sends `p` to `arena` in a ship, near both NPCs.
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(20);
+        assert!(npc::has_world(&self.zone, self.arena_of(p)), "{arena}");
+        let mut buf = Vec::new();
+        C2SPosition {
+            x: NEAR.0,
+            y: NEAR.1,
+            time: self.t as u32,
+            energy: 1000,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
+
+    fn arena_of(&self, p: PlayerId) -> ArenaId {
+        self.zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena")
+    }
+
+    fn prog(&self) -> std::sync::Arc<dyn Progression> {
+        self.zone
+            .iface::<dyn Progression>()
+            .expect("the rpg module provides it")
+    }
+
+    fn standing(&self, p: PlayerId, pack: &str) -> Option<i64> {
+        self.prog()
+            .standing(&self.zone, p)
+            .and_then(|s| s.get(&format!("{pack}/dock")).copied())
+    }
+
+    fn flags(&self, p: PlayerId, pack: &str) -> Vec<String> {
+        self.prog().flags(&self.zone, p, pack).into_iter().collect()
+    }
+
+    /// Says `said` to the NPC named `name` in private messages; returns
+    /// what it answered.
+    fn talk(&mut self, p: PlayerId, name: &str, said: &str) -> Vec<String> {
+        let a = self.arena_of(p);
+        let to = self
+            .zone
+            .players
+            .iter()
+            .find(|x| x.kind == ClientKind::Fake && x.name == name && x.arena == Some(a))
+            .map(|x| x.id)
+            .expect("the NPC's body in the arena");
+        self.lo.take(p);
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PRIVATE,
+            sound: 0,
+            pid: to.0 as i16,
+            text: said.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(25);
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+            .filter_map(|(d, _)| {
+                let c = S2CChat::decode(&d).ok()?.0;
+                (c.kind == chat_type::PRIVATE)
+                    .then(|| String::from_utf8_lossy(&c.text).into_owned())
+            })
+            .collect()
+    }
+
+    fn start_quest(&mut self, p: PlayerId, quest: &str) {
+        let a = self.arena_of(p);
+        npc::quest::fire(
+            &mut self.zone,
+            a,
+            oss_npc::quest::Trigger::StartQuest {
+                pid: i64::from(p.0),
+                quest: quest.into(),
+            },
+        );
+        self.tick(5);
+    }
+
+    /// What is stored of `name`'s quest state in `pack`.
+    fn stored(&self, name: &str, pack: &str) -> serde_json::Value {
+        persist::with_db(&self.zone, |db| {
+            store::load_quest_state(db, &store::player_key(name), pack)
+        })
+        .expect("persist")
+        .expect("read")
+        .unwrap_or_default()
+    }
+
+    /// Rewrites `duo`'s config to run `packs`, as staff would.
+    fn duo_runs(&mut self, packs: &[&str]) {
+        std::fs::write(self.dir.0.join("arenas/duo/arena.conf"), arena_conf(packs)).expect("write");
+        arenaman::reload_config(&mut self.zone);
+        self.tick(200);
+    }
+}
+
+#[test]
+fn two_packs_with_a_faction_of_one_name_keep_two_standings_and_their_own_flags() {
+    let mut h = H::new();
+    let p = h.join("dock-pilot", "duo");
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "1");
+    h.talk(p, "Warden", "2");
+    h.talk(p, "Warden", "bye");
+    // the warden's lamp is not the envoy's
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(envoy.iter().any(|l| l.contains("[Dark]")), "{envoy:?}");
+    h.talk(p, "Envoy", "1");
+    assert_eq!(h.standing(p, ALPHA), Some(20));
+    assert_eq!(h.standing(p, BETA), Some(30), "a standing of its own");
+    assert_eq!(h.flags(p, ALPHA), vec!["lamp".to_owned()]);
+    assert_eq!(h.flags(p, BETA), Vec::<String>::new());
+    h.talk(p, "Envoy", "2");
+    assert_eq!(h.flags(p, BETA), vec!["lamp".to_owned()]);
+    // the envoy reads its own pack's flag
+    h.talk(p, "Envoy", "bye");
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(
+        envoy.iter().any(|l| l.starts_with("3. The envoy's lamp")),
+        "{envoy:?}"
+    );
+    assert!(!envoy.iter().any(|l| l.contains("[Dark]")), "{envoy:?}");
+}
+
+#[test]
+fn a_quest_of_the_second_pack_keeps_its_flag_standing_and_state_under_that_pack() {
+    let mut h = H::new();
+    let p = h.join("dock-pilot", "duo");
+    h.start_quest(p, "pass");
+    h.start_quest(p, "errand");
+    let states = npc::quest::states(&h.zone, p);
+    assert_eq!(
+        states.get("pass").map(String::as_str),
+        Some("done"),
+        "{states:?}"
+    );
+    assert_eq!(
+        states.get("errand").map(String::as_str),
+        Some("active"),
+        "{states:?}"
+    );
+    assert_eq!(h.flags(p, BETA), vec!["pass".to_owned()]);
+    assert_eq!(h.flags(p, ALPHA), Vec::<String>::new());
+    assert_eq!(h.standing(p, BETA), Some(5));
+    assert_eq!(h.standing(p, ALPHA), None);
+    // leaving stores it under the quests' own pack
+    h.go(p, "solo");
+    let beta = h.stored("dock-pilot", BETA);
+    assert_eq!(beta["quests"]["pass"], "done", "{beta}");
+    assert_eq!(beta["quests"]["errand"], "failed", "{beta}");
+    assert!(beta["run"]["last_end"]["pass"].is_i64(), "{beta}");
+    let alpha = h.stored("dock-pilot", ALPHA);
+    assert_eq!(alpha["quests"], serde_json::json!({}), "{alpha}");
+}
+
+#[test]
+fn removing_the_first_pack_leaves_the_second_pack_s_results_where_they_were() {
+    let mut h = H::new();
+    let p = h.join("dock-pilot", "duo");
+    h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "2");
+    h.talk(p, "Envoy", "bye");
+    h.start_quest(p, "pass");
+    assert_eq!(h.standing(p, BETA), Some(35));
+    h.duo_runs(&[BETA]);
+    assert!(npc::has_world(&h.zone, h.arena_of(p)), "rebuilt");
+    assert_eq!(h.standing(p, BETA), Some(35), "standing kept");
+    let mut flags = h.flags(p, BETA);
+    flags.sort();
+    assert_eq!(
+        flags,
+        vec!["lamp".to_owned(), "pass".to_owned()],
+        "flags kept"
+    );
+    let states = npc::quest::states(&h.zone, p);
+    assert_eq!(
+        states.get("pass").map(String::as_str),
+        Some("done"),
+        "{states:?}"
+    );
+    // the envoy's pack is the world's own now, and reads the same flag
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(
+        envoy.iter().any(|l| l.starts_with("3. The envoy's lamp")),
+        "{envoy:?}"
+    );
+}
+
+#[test]
+fn quest_state_the_first_pack_kept_for_another_pack_s_quest_moves_to_that_pack() {
+    let mut h = H::new();
+    // as an arena running both packs stored it before each pack kept its own
+    let old = serde_json::json!({
+        "run": {"last_end": {"pass": 1_700_000_000}, "day": {}, "xp_day": {}},
+        "quests": {"pass": "done", "gone": "done"},
+        "records": {},
+    })
+    .to_string();
+    persist::with_db(&h.zone, |db| {
+        store::quest_init(db)?;
+        store::save_quest_state(db, "dock-pilot", ALPHA, &old)
+    })
+    .expect("persist")
+    .expect("saved");
+    let p = h.join("dock-pilot", "duo");
+    let states = npc::quest::states(&h.zone, p);
+    assert_eq!(
+        states.get("pass").map(String::as_str),
+        Some("done"),
+        "{states:?}"
+    );
+    h.go(p, "solo");
+    let beta = h.stored("dock-pilot", BETA);
+    assert_eq!(beta["quests"]["pass"], "done", "{beta}");
+    assert_eq!(beta["run"]["last_end"]["pass"], 1_700_000_000, "{beta}");
+    let alpha = h.stored("dock-pilot", ALPHA);
+    assert_eq!(alpha["quests"].get("pass"), None, "{alpha}");
+    // a quest no pack here has a file of stays with the pack it was read from
+    assert_eq!(alpha["quests"]["gone"], "done", "{alpha}");
+}
+
+#[test]
+fn the_second_pack_keeps_its_flags_at_its_own_progress_scope() {
+    let mut h = H::with(Some("progress = \"arena\"\n"));
+    let p = h.join("dock-pilot", "duo");
+    h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "2");
+    assert_eq!(h.flags(p, BETA), vec!["lamp".to_owned()]);
+    let scopes: Vec<String> = persist::with_db(&h.zone, |db| {
+        let mut st = db.prepare("SELECT scope FROM npc_progress WHERE pack = ?1")?;
+        let rows = st.query_map([BETA], |r| r.get(0))?;
+        rows.collect::<Result<Vec<String>, _>>()
+    })
+    .expect("persist")
+    .expect("read");
+    assert_eq!(
+        scopes,
+        vec!["arena:duo".to_owned()],
+        "the arena group's record"
+    );
+}
