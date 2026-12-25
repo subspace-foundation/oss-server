@@ -3420,6 +3420,36 @@ fn an_unnamed_bot_refused_for_its_region_takes_no_fill_bots_name() {
     assert_eq!(fill_bots(&mut h, staff), before, "every fill bot stays");
 }
 
+/// With every name taken and no fill bot holding one, an unnamed request
+/// is refused for its name (code 5) before its region is judged, as the
+/// spec orders the checks. Players hold the names here, so no bot can give
+/// one up.
+#[test]
+fn an_unnamed_bot_with_no_name_to_have_is_refused_for_its_name_first() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    for n in bots::NAMES {
+        h.join(n, false);
+    }
+    h.take(staff);
+    h.request(
+        staff,
+        &BotsMessage::AddReq {
+            ship: 1,
+            behaviour: Behaviour::Guard,
+            team: 0,
+            priority: 5,
+            name: String::new(),
+            route: None,
+            region: Some("Nowhere".into()),
+            skill: None,
+            senses: None,
+        },
+    );
+    assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::NAME_TAKEN)]);
+}
+
 /// A pending join the arena no longer wants by the time it comes due never
 /// starts: a second pilot takes one of the two seats first.
 #[test]
