@@ -53,7 +53,7 @@ goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
 "#;
 
 /// What staff entering the vault are told, watchdamage not loaded.
-const UNWATCHED: &str = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
+const UNWATCHED: &str = "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: Clean Run.";
 
 const VAULT: &[u8] = b"[General]\nMap = rpg.lvl\n[Npc]\nPacks = packs/vault.npcs\n\
 Spawn1 = drone 8192 8192\n[Rpg]\nEntryFlag = key\n";

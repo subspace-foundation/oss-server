@@ -2800,21 +2800,38 @@ fn a_waiting_spawn_goes_on_a_despawn_of_its_ref() {
     assert!(h.spawned(p).is_empty(), "the scout never comes");
 }
 
+// A despawn by NPC id despawns no quest NPC (npc.md, "A quest's NPCs"):
+// the quest's own spawns of the id stay, whether the room let them in or
+// they are still waiting for it.
 #[test]
-fn a_waiting_spawn_goes_on_a_despawn_of_its_npc_id() {
+fn a_despawn_by_npc_id_leaves_the_quests_own_spawns_made_or_waiting() {
     let mut h = H::new();
     let p = h.join("purge-pilot", false, "berth");
     let a = h.arena_of(p);
     h.start(a, p, "purge");
     assert!(h.spawned(p).is_empty(), "refused: no room");
-    // reported: every skiff is sent away by id, the berth's own too, which
-    // frees a place; the scout waiting for one is sent away with them
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1, "the berth's own skiff");
+    // reported: the berth's own skiff goes, which frees a place, and the
+    // scout waiting for one stays queued, so it comes
     h.talk(p, "Warden", "hi");
     h.talk(p, "Warden", "5");
     h.talk(p, "Warden", "bye");
     h.tick(300);
     assert_eq!(h.status(p).running, 1, "still running");
-    assert!(h.spawned(p).is_empty(), "the scout never comes");
+    let scout = h.spawned(p);
+    assert_eq!(scout.len(), 1, "the waiting scout came");
+    assert!(
+        !h.npcs(p, "skiff").contains(&own[0]),
+        "the berth's own went"
+    );
+    // reported again: the scout, made now, stays as well
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    h.talk(p, "Warden", "bye");
+    h.tick(5);
+    assert_eq!(h.spawned(p), scout, "the made scout stays");
+    assert!(h.npcs(p, "skiff").contains(&scout[0]), "alive");
 }
 
 #[test]
@@ -6913,7 +6930,7 @@ fn a_classic_client_completes_the_escort_through_private_messages_alone() {
 #[test]
 fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
     let staff = "[proving]\nproving-owner = arenaowner\n";
-    let line = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
+    let line = "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: Clean Run.";
     let open = |watchdamage: bool| {
         let dir = zone("");
         let at = dir.0.join("conf/staff.conf");
@@ -6954,7 +6971,7 @@ fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
 #[test]
 fn staff_are_told_once_watchdamage_is_removed_and_not_once_it_is_back() {
     // the check is made on entering, so ?rmmod and ?insmod count at once
-    let line = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
+    let line = "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: Clean Run.";
     let dir = zone("");
     let staff = "[(global)]\nproving-sysop = sysop\n[proving]\nowner-1 = arenaowner\n\
                  owner-2 = arenaowner\nowner-3 = arenaowner\n";

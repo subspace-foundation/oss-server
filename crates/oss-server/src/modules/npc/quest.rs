@@ -99,14 +99,20 @@
 //!   dropped or scoring), `flag_pickup` and `flag_drop` (at the place the
 //!   flag is put back), `prize` (a green) and `attach` (to a host).
 //!   `hit_taken` comes from the client's own damage reports, over
-//!   `watchdamage`, while it is wanted (`watch`): a client that doesn't
-//!   report can pass a no-hit goal, and the server-side cross-check is
-//!   #432. `watchdamage` is opt-in (the shipped `modules.conf` leaves it
-//!   out), and without it no hit reaches a quest: where a pack's quests
-//!   read hits (a `hit_taken` trigger, or a condition on `hits_taken`) and
-//!   it isn't loaded, the engine's build warns, and the arena's staff
-//!   (as the `[Rpg] EntryFlag` judges them) are told on entering while it
-//!   stays out (read then, so `?rmmod` and `?insmod` count at once).
+//!   `watchdamage`, while it is wanted (`watch`), and from the server's
+//!   own estimate of NPCs' shots ([`hit_estimated`]), so a client that
+//!   doesn't report still fails a no-hit goal it is shot through; its own
+//!   report, where it sends one, is the hit instead of the estimate
+//!   ([`combat`](super::combat)). `watchdamage` is opt-in (the shipped
+//!   `modules.conf` leaves it out), and without it no client's report
+//!   reaches a quest, only the estimate of NPCs' shots (not players' or
+//!   turrets'): where a pack's quests read hits (a `hit_taken` trigger, or
+//!   a condition on `hits_taken`) and it isn't loaded, the engine's build
+//!   warns, and the arena's staff (as the `[Rpg] EntryFlag` judges them)
+//!   are told on entering while it stays out (read then, so `?rmmod` and
+//!   `?insmod` count at once). An estimated hit reaches a quest a second
+//!   after the shot, so one in a timed goal's last second can land after
+//!   the goal is done; a report more than a second late is a second hit.
 //! - **Several NPCs of one id.** The host gives each NPC of a pack id its
 //!   own `instance` number (npc 0.20.0) on every `npc_move`, `npc_hp`,
 //!   `kill`, `npc_death` and `npc_gone` it reports, so the engine keeps
@@ -136,13 +142,15 @@
 //!   by NPC id is met by any NPC of the id. When a quest's attempt ends with
 //!   none of its players left (the last one left), the NPCs it spawned are
 //!   despawned; an event's stay, since it goes on with nobody in it.
-//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
-//!   the id; a `despawn` also drops the spawn it names still waiting for
-//!   room, or by id the attempt's waiting spawns of that id (while one by
-//!   id leaves the quest's own spawns already made: oss-server#556). `message` goes to the participants or the arena as an arena
-//!   message, `banner` to the HUD (and as a message to players without a
-//!   game HUD), and `sound` as the sound byte of an empty arena message, at
-//!   most [`TEXTS_PER_SECOND`] of the three each second to each audience:
+//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of the
+//!   id. A `despawn` by `@ref` also drops the spawn it names still waiting for
+//!   room. One by NPC id despawns no quest NPC (npc.md, "A quest's NPCs"), so
+//!   it leaves the quest's own spawns of the id alone, those made and those
+//!   still waiting for room alike. `message` goes to the participants or the
+//!   arena as an arena message, `banner` to the HUD (and as a message to
+//!   players without a game HUD), and `sound` as the sound byte of an empty
+//!   arena message, at most [`TEXTS_PER_SECOND`] of the three each second to
+//!   each audience:
 //!   an attempt's participants, or the arena. One busy rule uses up only
 //!   its own audience's, so another attempt's texts still go.
 //!   `bricks` are kept along a path until the attempt's `clear_bricks` or
@@ -1196,6 +1204,8 @@ pub fn on_attach(zone: &mut Zone, ev: &game::Attach) {
 /// The event only comes while a module watches them ([`watch`]), so while
 /// `hit_taken` is wanted; `fire` drops it if that changed.
 fn on_player_damage(zone: &mut Zone, ev: &watchdamage::PlayerDamage) {
+    // the report is the hit: an estimate of the same hit is dropped
+    super::combat::reported(zone, ev.arena, i64::from(ev.player.0));
     fire(
         zone,
         ev.arena,
@@ -1203,6 +1213,14 @@ fn on_player_damage(zone: &mut Zone, ev: &watchdamage::PlayerDamage) {
             pid: i64::from(ev.player.0),
         },
     );
+}
+
+/// The server's estimate says an NPC's shot hit player `pid` in `arena`
+/// ([`combat`](super::combat)), and no report of theirs answered it: a
+/// `hit_taken`, as a report would be. `fire` drops it while no quest wants
+/// `hit_taken`.
+pub fn hit_estimated(zone: &mut Zone, arena: ArenaId, pid: i64) {
+    fire(zone, arena, Trigger::HitTaken { pid });
 }
 
 /// The quest states the host keeps for `p` in their arena.
@@ -1848,15 +1866,16 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         tracing::debug!(target: "npc", arena = arena_name, "quest pack: {}", w.message);
     }
     let read = read_quests(&inp.pack.files);
-    // hits reach the engine only over watchdamage, which a zone loads by
-    // choice: without it they never reach these quests, so say so (and the
-    // arena's staff are told on entering while it stays out: see `join`)
+    // clients' hit reports reach the engine only over watchdamage, which a
+    // zone loads by choice: without it only NPCs' estimated hits reach
+    // these quests, so say so (and the arena's staff are told on entering
+    // while it stays out: see `join`)
     if !read.no_hit.is_empty() && !zone.modules.is_loaded("watchdamage") {
         tracing::warn!(
             target: "npc",
             arena = arena_name,
             quests = read.no_hit.join(", "),
-            "quests read hits, but the watchdamage module isn't loaded: a hit never reaches them"
+            "quests read hits, but the watchdamage module isn't loaded: only NPCs' estimated hits reach them"
         );
     }
     let no_hit = read.no_hit.clone();
@@ -2016,8 +2035,8 @@ fn owner(zone: &Zone, pid: i64, name: &str) -> Option<PlayerId> {
 /// ([`on_player_damage`]). Off again once it isn't wanted: the quest ends,
 /// fails or completes, the player leaves, or the engine is dropped.
 ///
-/// These are the client's own reports: a client that doesn't report can
-/// pass a no-hit goal. The server-side cross-check is #432.
+/// A client that doesn't report is still caught by the server's estimate
+/// of NPCs' shots ([`hit_estimated`]), which needs no watching.
 fn watch(zone: &mut Zone, q: &mut ArenaQuests, pid: i64, want: bool) {
     let Some(m) = q.players.get_mut(&pid) else {
         return;
@@ -2112,12 +2131,12 @@ pub fn sent_ledger(zone: &Zone, arena: ArenaId, p: PlayerId) -> Option<J> {
 }
 
 /// What the arena's staff are told on entering while `quests` read hits
-/// that never come.
+/// that only NPCs' estimated hits reach.
 fn unwatched_line(quests: &[String]) -> String {
     // the names last, so a long list is what the cut shortens, and a cut
     // list ends in "..." (ASCII: chat goes out as Latin-1, where "…" is "?")
     let line = format!(
-        "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: {}.",
+        "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: {}.",
         quests.join(", ")
     );
     if line.len() <= 200 {
@@ -3332,15 +3351,14 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
         }
         Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, (i, None), &npc, &at, &index),
         Do::Despawn { npc, index } => {
-            // one still waiting for room is never spawned: by `@ref` the
-            // spawn it names, by NPC id the attempt's waiting spawns of
-            // that id. Not the same as for spawns already made: `targets`
-            // by id leaves the quest's own NPCs alone, so whether a quest
-            // spawn outlives a despawn by id depends on whether the room let
-            // it in. To be made one rule: oss-server#556
-            match index {
-                Some(n) => q.waiting.retain(|w| w.index != n),
-                None => q.waiting.retain(|w| Some(w.inst) != i || w.npc != npc),
+            // by `@ref`, the spawn it names, made or still waiting for room
+            // (then it is never made). By NPC id it despawns no quest NPC
+            // (npc.md, "A quest's NPCs"): `targets` takes only the id's
+            // living NPCs no quest spawned, and the quest's waiting spawns of
+            // the id stay queued, as its made ones stay, whether or not the
+            // room let them in
+            if let Some(n) = index {
+                q.waiting.retain(|w| w.index != n);
             }
             let ns = targets(zone, arena, &npc, index);
             on_world(zone, arena, |zone, st| {
@@ -4542,7 +4560,7 @@ mod tests {
         assert!(!unwatched_line(&names[..1]).ends_with("..."));
         assert!(
             line.starts_with(
-                "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Quest number 0"
+                "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: Quest number 0"
             ),
             "{line}"
         );

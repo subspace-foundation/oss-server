@@ -710,7 +710,10 @@ In the zone:
   replacement first clears every timer that was running.
 - An arena runs the timers kept for its own name, except that every
   public arena (`0`, `1`, ...) runs those of the public arenas' folder,
-  so a `set_arena_timers` on `0` reaches every live public arena.
+  so a `set_arena_timers` on `0` reaches every live public arena. That is
+  where a public arena takes its configuration from too: a folder of its
+  own, such as `arenas/1/`, is read for neither. An arena that is still
+  loading when its timers are set starts with the new list.
 - `occupied` is the first player in an empty arena and `empty` the last one
   out, in a ship or spectating; bots don't count.
 - `flag_win` is a win of the arena's own flag game, the one its

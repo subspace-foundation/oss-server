@@ -539,7 +539,9 @@ player took) is not made.
 A reload starts the module with no handles: the NPCs its old version
 spawned stay in the world, owned by no module, until they die or the world
 is dropped. The old version's `module.unload` handlers see its own handles,
-not the new version's, and spawn and change no NPCs, nor does a version that fails to load (a failed reload keeps the old
+not the new version's, brought up to date first as before any call, so
+they read the NPCs and progress as they are now. They spawn and change no
+NPCs, nor does a version that fails to load (a failed reload keeps the old
 version and its handles). A spawn or action asked for just before a reload
 or a stop is not made.
 
@@ -558,6 +560,38 @@ or a stop is not made.
 `score.add`, `grants.give` and the rest; every other action and `rpg.grant`
 or `rpg.set_flag` costs 1. Reads cost nothing. A call that refuses for its
 arguments raises a `runtime` error.
+
+## Owner scripts
+
+An arena owner's [script](arenaown.md#owner-scripts) runs in the same host
+as a module, with less. It has no `require`, `timer`, `settings`, `wallet`,
+`items`, `ledger`, `pstore`, `mm`, `npc`, `rpg`, `quest` or `grants`, no
+`server.send` or `server.send_large`, and no `player.level` or `player.has`.
+What it does have works as for a module, except:
+
+- `on("ext.data", fn)` is a `runtime` error, as for an unknown event, and
+  `chat.message` reaches it only for public chat, never team or frequency
+  messages.
+- `config.get(section, key)` and `config.int(section, key, default)` read
+  any setting of the arena, after its includes; the one-key form is a
+  `runtime` error. A section or key is 1–64 of `A–Z a–z 0–9 _ -`, in any
+  case. zone-link's locked settings, password, secret and token keys
+  included, are still readable until the runtime runs owner scripts
+  (#312), which hides them.
+- `server.message` and `server.arena_message` return `true` when sent. An
+  arena's scripts send at most 5 messages a second together, counted in
+  whole seconds of host time; a message over that, or one to a player not
+  in the arena, returns `false` and sends nothing. An arena message's sound
+  plays only when no script message of the arena played one in the last
+  10 seconds; otherwise the message goes without it.
+- `score.add` returns `false` and adds nothing in an arena whose points
+  other arenas share: one whose `General:ScoreGroup` is set to anything but
+  its own base name (`duel` for `duel2`), whether or not another arena of
+  that group is running. The server keeps shared points under that group,
+  so a script's points never reach past its arena. Without a
+  `ScoreGroup`, an arena shares points only with its numbered copies
+  (`duel`, `duel2`), which are the same arena and owner, so a script adds
+  them there.
 
 ## Example
 

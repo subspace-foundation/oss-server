@@ -29,6 +29,32 @@ pub fn zone_limits() -> Limits {
     }
 }
 
+thread_local! {
+    static HELD_CALLS: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Holds the call backstop of every module this thread loads from now on
+/// to `call_time`, whatever limits the load is given, until `None` is set
+/// again. Returns the value it replaces.
+///
+/// Public for the tests only (oss-server#600): with a call time no call
+/// stays under, a load in a test shows which backstop a zone path holds it
+/// to, [`LOAD_TIME`] or the call's, without depending on how fast the
+/// machine is. No zone sets it.
+#[doc(hidden)]
+pub fn hold_calls_to(call_time: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    HELD_CALLS.with(|h| h.replace(call_time))
+}
+
+/// `limits`, with the call backstop [`hold_calls_to`] holds, if any.
+fn held(mut limits: Limits) -> Limits {
+    if let Some(t) = HELD_CALLS.with(std::cell::Cell::get) {
+        limits.call_time = Some(t);
+    }
+    limits
+}
+
 /// What one step did: the values or failure, and the effects in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
@@ -64,6 +90,7 @@ impl Engine {
         limits: Limits,
         now_ms: u64,
     ) -> (Self, Step) {
+        let limits = held(limits);
         let (script, outcome) = Script::load(
             ServerApi::new(shared.clone()),
             source,
@@ -203,7 +230,11 @@ impl Engine {
         let request = api::is_request(event).unwrap_or(false);
         let mut allowed = true;
         let mut effects = Vec::new();
-        let count = if self.is_running() {
+        // zone-link: only public chat reaches an owner script
+        let withheld = event == "chat.message"
+            && self.shared.borrow().owner_script
+            && !matches!(args.get(1), Some(Value::String(k)) if k.as_slice() == b"public");
+        let count = if self.is_running() && !withheld {
             self.script.api().handler_count(event)
         } else {
             0

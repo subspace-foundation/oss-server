@@ -129,7 +129,10 @@ the gate's gap that quest 2 bricks shut, and the hauler's road.
   the next try starts clean. A failed quest can be taken again.
 - **Something in the way.** The raiders and the chief chase and shoot. The
   depot's raiders come in two waves, and a `hit_taken` rule fails the hold
-  at the third hit (`hits_taken >= 3`). The hauler rolls its road once
+  at the third hit (`hits_taken >= 3`). A hit is the client's damage report
+  over `watchdamage`, or, for one it doesn't report, the server's own
+  estimate of the raiders' shots, so a pilot standing in the door's line of
+  fire loses the depot either way; the walls are cover. The hauler rolls its road once
   (`patrol`); a stage-scoped `npc_arrive` rule fails the run if it reaches
   Beacon Three while the ambush is still alive.
 - **Bricks.** Quest 2 bricks the gate's gap (`bricks` on a path place) and
@@ -150,9 +153,6 @@ Only actions the server carries out are used: `spawn`, `despawn`,
   parked wherever it stopped for as long as the arena is up, since it
   can't be sunk. Taking the quest again spawns fresh ones
   (subspace-foundation/oss-server#480).
-- **Hits are the client's word.** `hit_taken` counts the damage reports a
-  client sends over `watchdamage`; a client that sends none can't lose the
-  depot to hits.
 
 ## The test
 
@@ -165,5 +165,6 @@ after it are still refused. It also checks the pack against its map with no
 problem at all, that the generator is deterministic, that every place named
 is a region or a place and none sits in a wall, that the grid squares in the
 texts are right, that the raiders shoot back and a death fails their quest
-cleanly, that the third reported hit loses the depot, and that the ambush
-takes the hauler when it is left alone.
+cleanly, that the third reported hit loses the depot, that a guard in the
+door's line of fire loses it with no hit reported (the line itself holds it
+from a corner), and that the ambush takes the hauler when it is left alone.

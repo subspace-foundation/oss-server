@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use oss_npc::Value;
 use oss_npc::engine::Event;
 use oss_proto::common::chat_type;
+use oss_proto::position::C2SPosition;
 
 use crate::arena::ArenaId;
 use crate::player::{ClientKind, PlayerId};
@@ -69,7 +70,13 @@ fn points(v: &Value) -> Vec<(i64, i64)> {
 }
 
 /// Sends an `emit` event's projectiles from NPC `f`, and counts them.
-pub fn emit(zone: &mut Zone, f: &mut NpcFakes, ev: &Event, counts: &mut EmitCounts) {
+/// Returns each shot sent: the fake that fired it and its position packet.
+pub fn emit(
+    zone: &mut Zone,
+    f: &mut NpcFakes,
+    ev: &Event,
+    counts: &mut EmitCounts,
+) -> Vec<(PlayerId, C2SPosition)> {
     counts.emits += 1;
     counts.dropped += ev
         .get("dropped")
@@ -78,7 +85,7 @@ pub fn emit(zone: &mut Zone, f: &mut NpcFakes, ev: &Event, counts: &mut EmitCoun
         .unwrap_or(0);
     let weapon = ev.get("weapon").as_str().unwrap_or("bullet");
     let Some(w) = players::wire_weapon(weapon, ev.get("level").as_int().unwrap_or(1)) else {
-        return;
+        return Vec::new();
     };
     let from = ev.get("from").as_str();
     let rots = ints(ev.get("rot"));
@@ -111,10 +118,12 @@ pub fn emit(zone: &mut Zone, f: &mut NpcFakes, ev: &Event, counts: &mut EmitCoun
                 .collect()
         }
     };
+    let mut sent = Vec::with_capacity(shots.len());
     for (at, rot) in shots {
-        players::fire(zone, f, from, at, rot, w);
+        sent.push(players::fire(zone, f, from, at, rot, w));
         counts.projectiles += 1;
     }
+    sent
 }
 
 /// Adds a `hit` event's damage to the NPC's tally, by player.
