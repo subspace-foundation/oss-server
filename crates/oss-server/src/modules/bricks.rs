@@ -53,6 +53,9 @@ impl BrickMode {
     }
 }
 
+/// Ticks the server keeps a brick past `Brick:BrickTime`, as ASSS does.
+const KEEP_MARGIN: u32 = 10;
+
 #[derive(Default)]
 struct ArenaBricks {
     next_id: u16,
@@ -236,6 +239,17 @@ pub fn live_bricks(zone: &Zone, a: ArenaId) -> &[Brick] {
         .get(a)
         .and_then(|x| x.ext.get::<ArenaBricks>())
         .map_or(&[], |d| d.live.as_slice())
+}
+
+/// How long a client keeps a brick from its start time, in ticks:
+/// `Brick:BrickTime`. The server keeps each one a little longer
+/// ([`brick_time`]), so a brick is still live for a moment after clients
+/// have dropped it. `None` for an arena without the module.
+pub fn brick_lifetime(zone: &Zone, a: ArenaId) -> Option<u32> {
+    zone.arenas
+        .get(a)
+        .and_then(|x| x.ext.get::<ArenaBricks>())
+        .map(|d| d.time.saturating_sub(KEEP_MARGIN))
 }
 
 fn data(zone: &mut Zone, a: ArenaId) -> Option<&mut ArenaBricks> {
@@ -446,8 +460,8 @@ impl Module for BricksModule {
                 d.as_walls = cfg.get_int("Brick", "CountBricksAsWalls", 1) != 0;
                 d.span = cfg.get_int("Brick", "BrickSpan", 10);
                 d.mode = BrickMode::from_cfg(cfg.get("Brick", "BrickMode"));
-                d.time =
-                    u32::try_from(cfg.get_int("Brick", "BrickTime", 6000)).unwrap_or(6000) + 10;
+                d.time = u32::try_from(cfg.get_int("Brick", "BrickTime", 6000)).unwrap_or(6000)
+                    + KEEP_MARGIN;
                 if changed && d.as_walls != was_walls {
                     // the bricks still live become walls, or stop being
                     // walls, now: expiry and lifts only touch the map while

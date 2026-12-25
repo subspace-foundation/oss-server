@@ -668,45 +668,111 @@ struct WormholeScans(HashMap<u32, Wormholes>);
 
 /// An arena's tile maps for the motion checks, following its bricks.
 ///
-/// Bricks are drawn into the arena's grid (`Brick:CountBricksAsWalls`), but
-/// a brick is solid only to other teams: clients let a ship through its own
-/// team's bricks. So a team with live bricks is judged against a copy of the
-/// grid with those bricks taken out, and every other team against one shared
-/// copy of the grid as it is.
+/// Bricks are drawn into the arena's grid (`Brick:CountBricksAsWalls`), but a
+/// ship is judged only against the bricks its client can be expected to
+/// see as walls ([`counts_against`]): never its own team's, which clients
+/// let it through; not a brick dropped so lately that its client may not
+/// have it yet; and not one whose `Brick:BrickTime` has run out, which
+/// clients have dropped even if the server hasn't yet (it expires bricks
+/// only when something happens to them). A ship is judged against a copy of
+/// the grid with the other bricks taken out; while every live brick counts,
+/// that is the grid as it is, shared by every ship.
 ///
 /// The copies are made from [`ArenaMap::grid`](super::mapdata::ArenaMap)
-/// when a team is first checked and kept until the grid changes. Holding the
-/// grid's `Arc` makes the next brick copy it (`ArenaMap::set_tile` writes
-/// copy-on-write), so a pointer compare tells a change: a brick costs one
-/// copy per team being checked, never one per check. The copies go with the
-/// arena.
+/// when first needed and kept until the grid changes. Holding the grid's
+/// `Arc` makes the next brick copy it (`ArenaMap::set_tile` writes
+/// copy-on-write), so a pointer compare tells a change. Which bricks are
+/// left out changes only as bricks drop, age or go, so a brick costs a
+/// handful of copies over its life, never one per check. The copies go with
+/// the arena.
 #[derive(Default)]
 struct ArenaMotion {
     /// The grid the copies were made from.
     grid: Option<Arc<TileGrid>>,
     /// The map's wormholes, from [`WormholeScans`]; set with `grid`.
     holes: Option<Wormholes>,
-    /// By team: `None` for the shared copy, `Some(freq)` for a team with live
-    /// bricks of its own.
-    copies: HashMap<Option<i16>, Arc<TileMap>>,
+    /// By the bricks left out, as `(brick_id, start_time)` in the order the
+    /// arena keeps them: empty for the grid as it is.
+    copies: HashMap<Vec<(u16, u32)>, Arc<TileMap>>,
 }
 
-/// Copies kept at most per arena; past this (teams coming and going) they
-/// are all made again as needed.
+/// Copies kept at most per arena; past this they are all made again as
+/// needed.
 const MOTION_COPIES: usize = 16;
 
-/// The tile map and wormholes `freq`'s ships are judged against in `arena`.
+/// Ticks after a brick's start time before it counts against another
+/// team's ship, on top of the ship's round trip: the brick reaches the
+/// client half a round trip after it drops, the client's position packets
+/// take the other half to come back, and a ship already moving may be a
+/// couple of position packets into the brick before its pilot can turn.
+const BRICK_GRACE: u32 = 50;
+
+/// The round trip assumed, in ticks, for a player whose ping hasn't been
+/// measured yet.
+const UNKNOWN_RTT: u32 = 100;
+
+/// The longest round trip, in ticks, a player is allowed for: a player can't
+/// buy a longer window through a new brick by lagging.
+const MAX_RTT: u32 = 200;
+
+/// The longest [`brick_grace`] can be.
+const LONGEST_GRACE: u32 = BRICK_GRACE + MAX_RTT;
+
+/// How long after its start time a brick dropped by another team counts
+/// against `p`'s ship: [`BRICK_GRACE`] and `p`'s round trip.
+fn brick_grace(zone: &Zone, p: PlayerId) -> u32 {
+    let rping = super::lagdata::lag_data(zone, p).rping;
+    let rtt = if rping.avg > 0 {
+        u32::try_from(rping.avg.max(rping.current) / 10).unwrap_or(MAX_RTT)
+    } else {
+        UNKNOWN_RTT
+    };
+    BRICK_GRACE + rtt.min(MAX_RTT)
+}
+
+/// Whether brick `b` is a wall to a ship of team `freq` at `now`: not the
+/// ship's own team's, at least `grace` ticks old, and younger than the
+/// arena's brick `life`time.
+fn counts_against(b: &Brick, freq: i16, now: u32, grace: u32, life: Option<u32>) -> bool {
+    let age = now.wrapping_sub(b.start_time) as i32;
+    b.freq != freq
+        && age >= i32::try_from(grace).unwrap_or(i32::MAX)
+        && life.is_none_or(|l| age < i32::try_from(l).unwrap_or(i32::MAX))
+}
+
+/// The tile map and wormholes `p`'s ship, on team `freq`, is judged against
+/// in `arena` at `now`.
 ///
 /// Runs on every position packet, so an unchanged grid costs a pointer
-/// compare and a lookup: the grid's `Arc` is cloned, the wormholes fetched
-/// and copies made only after a change.
-fn motion_tiles(zone: &mut Zone, arena: ArenaId, freq: u16) -> Option<(Arc<TileMap>, Wormholes)> {
+/// compare, a pass over the live bricks and a lookup: the grid's `Arc` is
+/// cloned, the wormholes fetched and copies made only after a change.
+fn motion_tiles(
+    zone: &mut Zone,
+    arena: ArenaId,
+    p: PlayerId,
+    freq: u16,
+    now: u32,
+) -> Option<(Arc<TileMap>, Wormholes)> {
     let freq = freq as i16;
     let grid_now = Arc::as_ptr(&super::mapdata::arena_map(zone, arena)?.grid);
-    let own = super::bricks::live_bricks(zone, arena)
-        .iter()
-        .any(|b| b.freq == freq);
-    let key = own.then_some(freq);
+    let live = super::bricks::live_bricks(zone, arena);
+    let key: Vec<(u16, u32)> = if live.is_empty() {
+        Vec::new()
+    } else {
+        let life = super::bricks::brick_lifetime(zone, arena);
+        // a player's ping is read only while some other team's brick is
+        // young enough for it to matter
+        let young = |b: &Brick| (now.wrapping_sub(b.start_time) as i32) < LONGEST_GRACE as i32;
+        let grace = if live.iter().any(|b| b.freq != freq && young(b)) {
+            brick_grace(zone, p)
+        } else {
+            0
+        };
+        live.iter()
+            .filter(|b| !counts_against(b, freq, now, grace, life))
+            .map(|b| (b.brick_id, b.start_time))
+            .collect()
+    };
     let unchanged = {
         let st = zone
             .arenas
@@ -739,8 +805,13 @@ fn motion_tiles(zone: &mut Zone, arena: ArenaId, freq: u16) -> Option<(Arc<TileM
                 .clone(),
         )
     };
-    if own {
-        lift_own_bricks(&mut tiles, super::bricks::live_bricks(zone, arena), freq);
+    if !key.is_empty() {
+        let left_out = |b: &Brick| key.contains(&(b.brick_id, b.start_time));
+        take_out_bricks(
+            &mut tiles,
+            super::bricks::live_bricks(zone, arena),
+            left_out,
+        );
     }
     let tiles = Arc::new(tiles);
     let st = zone
@@ -760,10 +831,10 @@ fn motion_tiles(zone: &mut Zone, arena: ArenaId, freq: u16) -> Option<(Arc<TileM
     Some((tiles, st.holes.clone()?))
 }
 
-/// Takes `freq`'s bricks out of `tiles`, leaving a tile another team's live
-/// brick also covers, and any tile that holds no brick (with
-/// `Brick:CountBricksAsWalls` off, bricks are never drawn in).
-fn lift_own_bricks(tiles: &mut TileMap, live: &[Brick], freq: i16) {
+/// Takes the `left_out` bricks out of `tiles`, leaving a tile another live
+/// brick that isn't left out also covers, and any tile that holds no brick
+/// (with `Brick:CountBricksAsWalls` off, bricks are never drawn in).
+fn take_out_bricks(tiles: &mut TileMap, live: &[Brick], left_out: impl Fn(&Brick) -> bool) {
     let cells = |b: &Brick| {
         let (x1, y1, x2, y2) = (
             i32::from(b.x1),
@@ -774,14 +845,14 @@ fn lift_own_bricks(tiles: &mut TileMap, live: &[Brick], freq: i16) {
         let (xs, ys) = (x1.min(x2)..=x1.max(x2), y1.min(y2)..=y1.max(y2));
         xs.flat_map(move |x| ys.clone().map(move |y| (x, y)))
     };
-    let others: std::collections::HashSet<(i32, i32)> = live
+    let kept: std::collections::HashSet<(i32, i32)> = live
         .iter()
-        .filter(|b| b.freq != freq)
+        .filter(|b| !left_out(b))
         .flat_map(cells)
         .collect();
-    for b in live.iter().filter(|b| b.freq == freq) {
+    for b in live.iter().filter(|b| left_out(b)) {
         for (x, y) in cells(b) {
-            if tiles.get(x, y) == oss_sim::tile::BRICK && !others.contains(&(x, y)) {
+            if tiles.get(x, y) == oss_sim::tile::BRICK && !kept.contains(&(x, y)) {
                 tiles.set(x, y, 0);
             }
         }
@@ -1319,7 +1390,7 @@ fn motion_checks(
         a.refilled = false;
     }
     let repelled = repelled_near(zone, arena, lim, freq, [(prev.x, prev.y), (next.x, next.y)]);
-    let Some((tiles, holes)) = motion_tiles(zone, arena, freq) else {
+    let Some((tiles, holes)) = motion_tiles(zone, arena, p, freq, server_now) else {
         return;
     };
     let map = MotionMap::with_wormholes(&tiles, &holes);
