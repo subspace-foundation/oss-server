@@ -46,7 +46,9 @@ env:
   # The Dockerfile's default base images (rust:1.100.0-bookworm and
   # debian:bookworm-slim), from Docker's library mirror on Amazon ECR Public
   # rather than Docker Hub, which refuses GitHub's runners at times
-  # (oss-server#358). Pinned by digest; move with RUST_PINNED.
+  # (oss-server#358). Pinned by digest; move with RUST_PINNED. The jobs pull
+  # them from a copy in this owner's ghcr.io, with the same digests
+  # (.github/scripts/base-images.sh, oss-server#610).
   RUST_IMAGE: public.ecr.aws/docker/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
   RUNTIME_IMAGE: public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
@@ -87,6 +89,11 @@ jobs:
     name: Container image
     runs-on: ubuntu-latest
     needs: bot
+    # packages: write keeps the base images' copy in ghcr.io (the step that
+    # pulls them says why); the job's own token, no other secret.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,41 +113,18 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
 
-      # Pull both base images before the build, retrying when the registry is
-      # busy. public.ecr.aws serves anonymous pulls under a rate limit, and on
-      # a busy day it answers 429 Too Many Requests; without this the job fails
-      # in seconds for a reason that has nothing to do with the change (#562).
-      # Only a 429, a 5xx, a dropped connection or a timeout is retried, five tries in all
-      # with 10, 20, 40 and 80 s between them; anything else, such as a digest
-      # the registry doesn't have, fails at once. The images stay pinned by
-      # digest, and `docker build` uses these local copies rather than
-      # fetching them again. Kept identical to the same step in the publish job.
+      # The pinned base images, from this owner's ghcr.io copy of them, made
+      # on the first run that needs it, else from their upstreams; see
+      # .github/scripts/base-images.sh for why (oss-server#610, #562). The
+      # build takes the references it gives, all with the pinned digests.
       - name: Pull the base images
+        id: base
         shell: bash
-        run: |
-          set -uo pipefail
-          pull() {
-            local image="$1" try out wait=10
-            for try in 1 2 3 4 5; do
-              if out="$(docker pull --quiet "$image" 2>&1)"; then
-                echo "pulled $image"
-                return 0
-              fi
-              echo "$out"
-              if ! grep -Eiq 'toomanyrequests|too many requests|\b(429|5[0-9]{2})\b|bad gateway|service unavailable|gateway time-?out|internal server error|i/o timeout|connection reset|TLS handshake timeout|unexpected EOF|context deadline exceeded|Client\.Timeout exceeded' <<<"$out"; then
-                echo "::error::pulling $image failed, and not for a reason worth retrying"
-                return 1
-              fi
-              if [ "$try" = 5 ]; then
-                echo "::error::pulling $image still failed after $try tries"
-                return 1
-              fi
-              echo "::warning::the registry refused $image (try $try of 5); trying again in ${wait}s"
-              sleep "$wait"
-              wait=$((wait * 2))
-            done
-          }
-          pull "$RUST_IMAGE" && pull "$RUNTIME_IMAGE"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          oss-server/.github/scripts/base-images.sh
+          rust=RUST_IMAGE runtime=RUNTIME_IMAGE
 
       - uses: actions/download-artifact@v4
         with:
@@ -153,8 +137,8 @@ jobs:
           docker build
           --build-arg "OSS_CORE_URL=https://github.com/${{ github.repository_owner }}/oss-core.git"
           --build-arg "OSS_CORE_REF=${{ steps.core.outputs.rev }}"
-          --build-arg "RUST_IMAGE=$RUST_IMAGE"
-          --build-arg "RUNTIME_IMAGE=$RUNTIME_IMAGE"
+          --build-arg "RUST_IMAGE=${{ steps.base.outputs.rust }}"
+          --build-arg "RUNTIME_IMAGE=${{ steps.base.outputs.runtime }}"
           --tag "$IMAGE" .
 
       - name: It must not run as root
@@ -726,41 +710,18 @@ jobs:
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "core=$(git -C oss-core rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      # Pull both base images before the build, retrying when the registry is
-      # busy. public.ecr.aws serves anonymous pulls under a rate limit, and on
-      # a busy day it answers 429 Too Many Requests; without this the job fails
-      # in seconds for a reason that has nothing to do with the change (#562).
-      # Only a 429, a 5xx, a dropped connection or a timeout is retried, five tries in all
-      # with 10, 20, 40 and 80 s between them; anything else, such as a digest
-      # the registry doesn't have, fails at once. The images stay pinned by
-      # digest, and `docker build` uses these local copies rather than
-      # fetching them again. Kept identical to the same step in the image job.
+      # The pinned base images, from this owner's ghcr.io copy of them, made
+      # on the first run that needs it, else from their upstreams; see
+      # .github/scripts/base-images.sh for why (oss-server#610, #562). The
+      # build takes the references it gives, all with the pinned digests.
       - name: Pull the base images
+        id: base
         shell: bash
-        run: |
-          set -uo pipefail
-          pull() {
-            local image="$1" try out wait=10
-            for try in 1 2 3 4 5; do
-              if out="$(docker pull --quiet "$image" 2>&1)"; then
-                echo "pulled $image"
-                return 0
-              fi
-              echo "$out"
-              if ! grep -Eiq 'toomanyrequests|too many requests|\b(429|5[0-9]{2})\b|bad gateway|service unavailable|gateway time-?out|internal server error|i/o timeout|connection reset|TLS handshake timeout|unexpected EOF|context deadline exceeded|Client\.Timeout exceeded' <<<"$out"; then
-                echo "::error::pulling $image failed, and not for a reason worth retrying"
-                return 1
-              fi
-              if [ "$try" = 5 ]; then
-                echo "::error::pulling $image still failed after $try tries"
-                return 1
-              fi
-              echo "::warning::the registry refused $image (try $try of 5); trying again in ${wait}s"
-              sleep "$wait"
-              wait=$((wait * 2))
-            done
-          }
-          pull "$RUST_IMAGE" && pull "$RUNTIME_IMAGE"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          oss-server/.github/scripts/base-images.sh
+          rust=RUST_IMAGE runtime=RUNTIME_IMAGE
 
       - uses: docker/login-action@v3
         with:
@@ -795,8 +756,8 @@ jobs:
           build-args: |
             OSS_CORE_REF=${{ steps.names.outputs.core }}
             CARGO_FLAGS=--locked
-            RUST_IMAGE=${{ env.RUST_IMAGE }}
-            RUNTIME_IMAGE=${{ env.RUNTIME_IMAGE }}
+            RUST_IMAGE=${{ steps.base.outputs.rust }}
+            RUNTIME_IMAGE=${{ steps.base.outputs.runtime }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
