@@ -907,7 +907,14 @@ pub struct PackNpcs {
 /// whose own pack or `npcs` is that id would then take as its own (#594).
 pub fn read_pack(dir: &std::path::Path, name: &str) -> Option<PackNpcs> {
     if !names_pack_id(name) {
-        tracing::warn!(target: "lua", folder = name, "an [Npc] Packs folder whose name is no pack id: no module reads its NPCs");
+        // once per folder: every module's load and reload reads the packs
+        static WARNED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+        let first = WARNED
+            .lock()
+            .map_or(true, |mut w| w.insert(name.to_owned()));
+        if first {
+            tracing::warn!(target: "lua", folder = name, "an [Npc] Packs folder whose name is no pack id: no module reads its NPCs");
+        }
         return None;
     }
     fn walk(

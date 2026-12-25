@@ -2794,9 +2794,14 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     // again, its handles begun anew
     let admitted = npc_admission(zone, arena, name, &dir);
     let mut v = view_for(zone, arena, None, Some(name));
+    // the arena's NPC world as the running modules use it (the old version
+    // of this one among them, whose unload reads it), and as the new
+    // version will if admitted, whether or not it is (#594)
+    let mut packs = npc_packs(zone, arena);
     if let Some(a) = &admitted {
-        let mut packs = npc_packs(zone, arena);
         packs.extend(a.usable.iter().cloned());
+    }
+    if !packs.is_empty() {
         v.npc = Some(npc_arena(zone, arena, &v.players, &packs));
     }
     let admitted = admitted.map(|a| Rc::new(RefCell::new(a)));
@@ -2915,7 +2920,12 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
 fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
     let Some(k) = key(zone) else { return };
     let now = now_ms(zone);
-    let v = view_for(zone, arena, None, Some(name));
+    let mut v = view_for(zone, arena, None, Some(name));
+    // its unload reads its NPC view brought up to date (#594)
+    let packs = npc_packs(zone, arena);
+    if !packs.is_empty() {
+        v.npc = Some(npc_arena(zone, arena, &v.players, &packs));
+    }
     let taken = ZONES.with(|z| {
         z.borrow_mut()
             .get_mut(&k)

@@ -668,16 +668,12 @@ fn a_reloads_unload_changes_no_npc() {
     assert_eq!(h.probe(p, "?f"), "1");
 }
 
-/// A reload's old version answers its `module.unload` from its own NPC
-/// view brought up to date first (#594): a hit its NPC took since the
-/// version's last call, which no call saw, is what its handle reads.
-#[test]
-fn a_reloads_unload_reads_its_handles_as_they_are_now() {
-    let mut h = H::new();
-    let p = h.join("Wren");
+/// Loads a version of `riftmode` whose `module.unload` says what its first
+/// handle's `hp()` reads (and leaves it be: the base unload despawns it),
+/// spawns a drone, and hits it for 50 in the world, which no call of the
+/// module sees. The drone has 250 left.
+fn a_drone_hit_unseen(h: &mut H, p: PlayerId) {
     let pid = p.0;
-    // A version whose unload says what its first handle reads, and leaves
-    // it be (the base unload despawns it).
     let base = RIFT.replace("if first then first:despawn() end", "");
     h.rewrite(&format!(
         "{base}\non('module.unload', function()\n  \
@@ -689,30 +685,109 @@ fn a_reloads_unload_reads_its_handles_as_they_are_now() {
     assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
     h.tick(5);
     assert!(h.probe(p, "?h1").starts_with("true "), "spawned");
-    // A hit on the drone in the world: no call of the module sees it.
+    hit(h, p, "drone", 50);
+    h.tick(2);
+    assert_eq!(h.alive(p)[0].3, 250, "the world has the hit");
+    h.chat(p);
+}
+
+/// Hits the arena's NPC `id` for `amount`, by `p`, in the world itself.
+fn hit(h: &mut H, p: PlayerId, id: &str, amount: i64) {
     let a = h.arena_of(p);
     npc::with(&h.zone, |n| {
         let st = n.arenas.get_mut(&a).expect("a world");
-        let drone = st
+        let npc = st
             .world
             .summary()
             .as_array()
             .into_iter()
             .flatten()
-            .find(|e| e["id"] == "drone")
+            .find(|e| e["id"] == id)
             .and_then(|e| e["npc"].as_u64())
-            .expect("the drone") as usize;
-        st.world.hit(drone, i64::from(pid), None, "bullet", 50);
+            .expect("the npc") as usize;
+        st.world.hit(npc, i64::from(p.0), None, "bullet", amount);
     });
-    h.tick(2);
-    assert_eq!(h.alive(p)[0].3, 250, "the world has the hit");
-    h.chat(p);
-    let lines = h.say(p, "?luareload riftmode");
-    let said: Vec<&String> = lines
+}
+
+/// What the old version's unload said, of the lines `p` was sent.
+fn unload_said(lines: &[String]) -> Vec<&String> {
+    lines
         .iter()
         .filter(|l| l.starts_with("probe: unload"))
-        .collect();
-    assert_eq!(said, ["probe: unload 250"], "{lines:?}");
+        .collect()
+}
+
+/// A reload's old version answers its `module.unload` from its own NPC
+/// view brought up to date first (#594): a hit its NPC took since the
+/// version's last call, which no call saw, is what its handle reads.
+#[test]
+fn a_reloads_unload_reads_its_handles_as_they_are_now() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    a_drone_hit_unseen(&mut h, p);
+    let lines = h.say(p, "?luareload riftmode");
+    assert_eq!(unload_said(&lines), ["probe: unload 250"], "{lines:?}");
+}
+
+/// The same when the new version gives up NPC access: the old version's
+/// view is still brought up to date before its unload.
+#[test]
+fn a_reload_that_drops_npc_access_still_refreshes_the_old_view() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    a_drone_hit_unseen(&mut h, p);
+    std::fs::write(
+        h.dir.0.join("lua/riftmode/module.toml"),
+        "id = \"riftmode\"\nname = \"Rift mode\"\nversion = \"1.1.0\"\napi = \"0.10.0\"\n",
+    )
+    .expect("write");
+    h.rewrite("-- no NPC access\n");
+    let lines = h.say(p, "?luareload riftmode");
+    assert_eq!(unload_said(&lines), ["probe: unload 250"], "{lines:?}");
+}
+
+/// A module that stops reads its NPC view brought up to date in its
+/// `module.unload` too.
+#[test]
+fn a_stopping_modules_unload_reads_its_handles_as_they_are_now() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    a_drone_hit_unseen(&mut h, p);
+    oss_server::lua::host::hold_module(&mut h.zone, "riftmode");
+    h.tick(3);
+    let lines = h.chat(p);
+    assert_eq!(unload_said(&lines), ["probe: unload 250"], "{lines:?}");
+}
+
+/// A player who leaves the arena leaves no damage dealt in its NPC state
+/// (#594), so a pid used again inherits no kill credit or loot share.
+#[test]
+fn a_player_who_leaves_takes_their_damage_dealt() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let stays = h.join("Moss");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    hit(&mut h, p, "drone", 50);
+    hit(&mut h, stays, "drone", 20);
+    h.tick(2);
+    let a = h.arena_of(p);
+    let dealt = |h: &H| -> Vec<i64> {
+        npc::with(&h.zone, |n| {
+            n.arenas.get(&a).map(|st| {
+                st.damage
+                    .values()
+                    .flat_map(|by| by.keys().copied())
+                    .collect()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    };
+    assert_eq!(dealt(&h), [i64::from(p.0), i64::from(stays.0)]);
+    h.zone.handle_packet(p, &[c2s::kind::LEAVE_ARENA]);
+    h.tick(2);
+    assert_eq!(dealt(&h), [i64::from(stays.0)], "only who stays");
 }
 
 /// A reload that fails keeps the old version and its handles, and the
@@ -805,8 +880,21 @@ fn a_folder_named_no_pack_id_gives_a_module_no_npcs() {
         RIFT_MANIFEST.replace("npcs = [\"harbor\"]", "npcs = [\"harbor\", \"npc\"]"),
     )
     .expect("write");
-    let mut h = H::open(dir);
-    let p = h.join("Wren");
+    // the folder is warned of once, not at every read (each load and
+    // reload of a module reads the packs); no other test names it
+    let mut opened = None;
+    let first = warnings(|| {
+        let mut h = H::open(dir);
+        let p = h.join("Wren");
+        opened = Some((h, p));
+    });
+    let (mut h, p) = opened.expect("opened");
+    assert!(first >= 1, "warned of");
+    let again = warnings(|| {
+        h.say(p, "?luareload riftmode");
+        h.say(p, "?luareload riftmode");
+    });
+    assert_eq!(again, 0, "not again");
     assert_eq!(h.probe(p, "?s npc/skiff 8400,8300"), "nil unknown");
     // its own pack is read as before
     assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
