@@ -5487,17 +5487,18 @@ fn without_the_rpg_layer_quest_experience_is_not_sent_back_over_the_engines() {
 }
 
 impl H {
-    /// `p`'s best times on the `mint` pack's boards, as stored.
+    /// `p`'s best times on each board, as the zone stores them (one a
+    /// board, whatever pack's quest kept it).
     fn records(&self, p: PlayerId) -> serde_json::Value {
         let name = self.zone.players.get(p).expect("there").name.clone();
         let key = npc::store::player_key(&name);
-        let state = persist::with_db(&self.zone, |db| {
-            npc::store::load_quest_state(db, &key, MINT)
+        let times = persist::with_db(&self.zone, |db| {
+            npc::store::quest_init(db)?;
+            npc::store::load_records(db, &key)
         })
         .expect("persist")
-        .expect("read")
-        .unwrap_or_default();
-        state["records"].clone()
+        .expect("read");
+        serde_json::json!(times)
     }
 }
 

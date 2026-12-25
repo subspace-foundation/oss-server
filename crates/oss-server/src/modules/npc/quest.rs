@@ -228,10 +228,11 @@
 //!   bare key is the quest pack's own reward. One the zone doesn't know is
 //!   logged at debug. The engine is given the titles, looks and banners
 //!   the player holds, banner packs' by reference. A `record` keeps the member's time to
-//!   finish on its board when it beats their best: one best time a board,
-//!   per player and pack, kept with their quest state by the host, which
-//!   compares each time with the stored best (the engine's own record
-//!   starts empty each time a player enters).
+//!   finish on its board when it beats their best: one best (lowest) time a
+//!   board per player in the zone, whatever pack's quest or arena kept it,
+//!   as npc.md's "Lasting results" says (`npc_records`,
+//!   [`store::save_record`]). The engine's own record starts empty each time
+//!   a player enters, so its `best` is not used.
 //! - **Progress.** A player's tracker is their latest running quest, sent
 //!   as `HUD_QUEST` to players with a game HUD; others get its starts,
 //!   stages, goals, ends and the last minute of a time limit as messages.
@@ -491,12 +492,18 @@ struct Member {
     key: String,
     /// As they were when they left, while they wait to be removed.
     last: Option<Last>,
-    /// Their stored state read: it may be written.
-    readable: bool,
+    /// The packs whose stored state for them didn't read: left as it is,
+    /// never written over.
+    unreadable: BTreeSet<String>,
     /// Their quest states.
     quests: BTreeMap<String, String>,
-    /// Their best time on each of the pack's record boards, in ms.
-    records: BTreeMap<String, i64>,
+    /// The pack each quest's state and repeat state in play is stored
+    /// under ([`place`]).
+    from: BTreeMap<String, String>,
+    /// What each pack stored that is not in play (another pack's entry of
+    /// the same quest is), as it was read: stored again with that pack's
+    /// part, never moved or dropped.
+    held: BTreeMap<String, J>,
     /// The ledger fields last given the engine.
     sent: J,
     /// Dead to the NPCs since a `death` trigger.
@@ -548,10 +555,56 @@ struct PathBricks {
     dropped: Vec<Brick>,
 }
 
+/// Which of an arena's packs keeps what of a player's quest state: each
+/// pack keeps its own quests' states and repeat state under its own id, as
+/// npc.md's "Lasting results" says (record times are the zone's, not a
+/// pack's: [`record`]). Quest ids are file
+/// stems, which a merged pack holds once, so a quest's pack is that of its
+/// quest file.
+#[derive(Debug, Default)]
+struct QuestPacks {
+    /// The arena's pack ids, the world's own first.
+    ids: Vec<String>,
+    /// The pack of each quest file, by quest id.
+    quests: BTreeMap<String, String>,
+}
+
+impl QuestPacks {
+    /// The world's own pack id.
+    fn own(&self) -> &str {
+        self.ids
+            .first()
+            .map_or(dialogue::FALLBACK_PACK_ID, String::as_str)
+    }
+
+    /// The pack `m`'s state of `quest` is stored under: where [`place`] put
+    /// it, else (a quest first played here) its quest file's pack, else the
+    /// world's own.
+    fn of_quest<'a>(&'a self, m: &'a Member, quest: &str) -> &'a str {
+        m.from
+            .get(quest)
+            .or_else(|| self.quests.get(quest))
+            .map_or(self.own(), String::as_str)
+    }
+
+    /// The pack and bare name of flag `flag` as the engine names it: bare
+    /// for the world's own pack, `<pack_id>/<flag>` for another of the
+    /// arena's.
+    fn flag<'a>(&'a self, flag: &'a str) -> (&'a str, &'a str) {
+        match flag.split_once('/') {
+            Some((pack, bare)) if self.ids.iter().any(|i| i == pack) => (pack, bare),
+            _ => (self.own(), flag),
+        }
+    }
+}
+
+/// The repeat state's fields, each keyed by quest ([`Engine::run_state`]).
+const RUN_FIELDS: [&str; 3] = ["last_end", "day", "xp_day"];
+
 /// One arena's quests.
 pub struct ArenaQuests {
     engine: Engine,
-    pack: String,
+    packs: QuestPacks,
     info: BTreeMap<String, Info>,
     wants: Wants,
     places: Places,
@@ -1461,19 +1514,55 @@ fn db<R>(zone: &mut Zone, f: impl FnOnce(&rusqlite::Connection) -> R) -> Option<
     persist::with_db(zone, f)
 }
 
-/// Stores `m`'s state: `run` from the engine, and their quest states.
-fn save(zone: &mut Zone, pack: &str, m: &Member, run: Option<J>) {
-    if !m.readable {
-        return;
-    }
-    let data = json!({
-        "run": run.unwrap_or_else(|| json!({})),
-        "quests": m.quests,
-        "records": m.records,
-    })
-    .to_string();
-    if let Some(Err(e)) = db(zone, |db| store::save_quest_state(db, &m.key, pack, &data)) {
-        tracing::warn!(target: "npc", player = m.key, pack, "quest state not stored: {e}");
+/// Stores `m`'s state: `run` from the engine, and their quest states and
+/// record times, each part under the pack that keeps it ([`QuestPacks`]).
+fn save(zone: &mut Zone, packs: &QuestPacks, m: &Member, run: Option<J>) {
+    let run = run.unwrap_or_else(|| json!({}));
+    for pack in &packs.ids {
+        if m.unreadable.contains(pack) {
+            continue;
+        }
+        let mine = |quest: &str| packs.of_quest(m, quest) == pack;
+        let held = m.held.get(pack.as_str());
+        let mut quests: serde_json::Map<String, J> = m
+            .quests
+            .iter()
+            .filter(|(k, _)| mine(k))
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect();
+        for (k, v) in held
+            .and_then(|h| h["quests"].as_object())
+            .into_iter()
+            .flatten()
+        {
+            quests.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        let mut part = serde_json::Map::new();
+        for field in RUN_FIELDS {
+            let mut kept: serde_json::Map<String, J> = run[field]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| mine(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (k, v) in held
+                .and_then(|h| h["run"][field].as_object())
+                .into_iter()
+                .flatten()
+            {
+                kept.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            part.insert(field.to_owned(), J::Object(kept));
+        }
+        let data = json!({
+            "run": part,
+            "quests": quests,
+        })
+        .to_string();
+        if let Some(Err(e)) = db(zone, |db| store::save_quest_state(db, &m.key, pack, &data)) {
+            tracing::warn!(target: "npc", player = m.key, pack, "quest state not stored: {e}");
+        }
     }
 }
 
@@ -1801,7 +1890,8 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
     let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
         return;
     };
-    let pack = dialogue::pack_id(&inp.packs);
+    let ids = dialogue::pack_ids(&inp.packs);
+    let pack = ids[0].clone();
     let now = unix_now(zone);
     let regions: serde_json::Map<String, J> = inp
         .regions
@@ -1859,6 +1949,11 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
             return;
         }
     };
+    // each quest keys a bare faction and flag by the pack of its file
+    if let Err(e) = engine.set_file_packs(inp.file_packs.clone()) {
+        tracing::warn!(target: "npc", arena = arena_name, "quests not run: {e}");
+        return;
+    }
     engine.set_clock(now);
     engine.set_queue_limit(queue_limit(zone, arena));
     engine.set_spec_freq(spec_freq(zone, arena));
@@ -1921,7 +2016,19 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
         no_hit,
-        pack,
+        packs: QuestPacks {
+            ids,
+            quests: inp
+                .file_packs
+                .iter()
+                .filter_map(|(path, p)| {
+                    let id = path
+                        .strip_prefix("server/quests/")?
+                        .strip_suffix(".quest.toml")?;
+                    Some((id.to_owned(), p.clone()))
+                })
+                .collect(),
+        },
     };
     zone.res.get_or_default::<Feeds>().0.insert(arena, wants);
     super::with(zone, |n| n.quests.insert(arena, q));
@@ -1976,7 +2083,7 @@ fn remove(zone: &mut Zone, q: &mut ArenaQuests, pid: i64) {
             *st = "failed".into();
         }
     }
-    save(zone, &q.pack.clone(), &m, run);
+    save(zone, &q.packs, &m, run);
     if let Some(p) = owner(zone, pid, &m.name).filter(|_| m.shown.is_some()) {
         let _ = hud::quest(zone, p, None);
     }
@@ -2074,11 +2181,12 @@ const GRANTS: [(&str, &str); 3] = [
 /// which `title:` conditions read; and, where the items module runs, their
 /// money and their items (by catalogue key, summed over their hulls), which
 /// `items` conditions and `take_item` read.
-fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
+fn ledger(zone: &Zone, p: PlayerId, packs: &QuestPacks) -> J {
     let prog = dialogue::progression(zone);
     let level = dialogue::level_with(prog.as_deref(), zone, p);
     let xp = prog.and_then(|g| g.xp(zone, p)).unwrap_or(0);
-    let (flags, standing) = dialogue::ledger(zone, p, pack);
+    let (flags, standing) = dialogue::ledger(zone, p, &packs.ids);
+    let pack = packs.own();
     let mut out = json!({ "level": level, "xp": xp, "flags": flags, "standing": standing });
     // what the zone's grants hold, by the ids a quest names them with: a
     // pack reward by its local id (another pack's with it), a banner pack's
@@ -2149,6 +2257,116 @@ fn unwatched_line(quests: &[String]) -> String {
 
 /// Adds `p` to `q`'s engine, with what is stored of them; their
 /// `enter_arena` goes at the next step.
+/// What [`place`] makes of a player's stored state.
+#[derive(Debug, Default, PartialEq)]
+struct Placed {
+    /// Their quest states in play (an `active` one read as `failed`).
+    quests: BTreeMap<String, String>,
+    /// Their repeat state in play.
+    run: J,
+    /// Whether any pack stored repeat state.
+    any_run: bool,
+    /// The pack each quest in play is stored under.
+    from: BTreeMap<String, String>,
+    /// What each pack stored that is not in play.
+    held: BTreeMap<String, J>,
+}
+
+/// Places what each readable pack in `read` stored of a player, as
+/// npc.md's "Lasting results" keeps it: under the pack that earned it.
+///
+/// Each quest's state and repeat state go together. Those of a quest with a
+/// file here are in play from its file's pack's record; while that pack has
+/// none, from the world's own pack's (`packs.own()`), which kept every
+/// pack's before each kept its own, and they move to the file's pack (not
+/// while that pack's record is `unreadable`: then they stay with the world's
+/// own). Those of a quest with no file here are in play from the first pack
+/// that has them. Whatever is not in play is
+/// held, and stored again under the pack it came from: nothing is moved
+/// from a pack other than the world's own, and nothing is written over.
+fn place(packs: &QuestPacks, read: &[(String, J)], unreadable: &BTreeSet<String>) -> Placed {
+    let own = packs.own();
+    let stored = |pack: &str| read.iter().find(|(p, _)| p == pack).map(|(_, v)| v);
+    let mentions = |v: &J, k: &str| {
+        v["quests"].get(k).is_some_and(J::is_string)
+            || RUN_FIELDS.iter().any(|f| v["run"][f].get(k).is_some())
+    };
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for (_, v) in read {
+        ids.extend(
+            v["quests"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.clone()),
+        );
+        for f in RUN_FIELDS {
+            ids.extend(
+                v["run"][f]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone()),
+            );
+        }
+    }
+    let mut out = Placed {
+        run: json!({}),
+        any_run: read.iter().any(|(_, v)| v["run"].is_object()),
+        ..Placed::default()
+    };
+    for k in &ids {
+        // (the pack it is stored under, the pack its values are read from)
+        let chosen = match packs.quests.get(k) {
+            Some(o) if stored(o).is_some_and(|v| mentions(v, k)) => Some((o.as_str(), o.as_str())),
+            Some(o) if o != own && stored(own).is_some_and(|v| mentions(v, k)) => {
+                if unreadable.contains(o) {
+                    Some((own, own))
+                } else {
+                    Some((o.as_str(), own))
+                }
+            }
+            // a quest of this file's pack it has never played: what
+            // another pack stored of a quest of that id is that pack's own
+            Some(_) => None,
+            None => read
+                .iter()
+                .find(|(_, v)| mentions(v, k))
+                .map(|(p, _)| (p.as_str(), p.as_str())),
+        };
+        if let Some((home, src)) = chosen
+            && let Some(v) = stored(src)
+        {
+            if let Some(st) = v["quests"].get(k).and_then(J::as_str) {
+                let st = if st == "active" { "failed" } else { st };
+                out.quests.insert(k.clone(), st.to_owned());
+            }
+            for f in RUN_FIELDS {
+                if let Some(x) = v["run"][f].get(k) {
+                    out.run[f][k] = x.clone();
+                }
+            }
+            out.from.insert(k.clone(), home.to_owned());
+        }
+        let src = chosen.map(|(_, s)| s);
+        for (pack, v) in read {
+            if Some(pack.as_str()) == src || !mentions(v, k) {
+                continue;
+            }
+            let h = out.held.entry(pack.clone()).or_insert_with(|| json!({}));
+            if let Some(st) = v["quests"].get(k).filter(|x| x.is_string()) {
+                h["quests"][k] = st.clone();
+            }
+            for f in RUN_FIELDS {
+                if let Some(x) = v["run"][f].get(k) {
+                    h["run"][f][k] = x.clone();
+                }
+            }
+        }
+    }
+    out
+}
+
 fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     let now = unix_now(zone);
     let pid = i64::from(p.0);
@@ -2176,47 +2394,42 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     };
     let (name, ship, freq) = (pl.name.clone(), pl.ship, pl.freq);
     let key = store::player_key(&name);
-    let pack = q.pack.clone();
-    let (readable, stored) = match db(zone, |db| store::load_quest_state(db, &key, &pack)) {
-        Some(Ok(v)) => (true, v.unwrap_or_default()),
-        Some(Err(e)) => {
-            tracing::warn!(target: "npc", player = key, pack, "quest state not read, and kept as it is: {e}");
-            (false, J::Null)
+    let mut unreadable = BTreeSet::new();
+    let mut read = Vec::new();
+    for pack in &q.packs.ids {
+        match db(zone, |db| store::load_quest_state(db, &key, pack)) {
+            Some(Ok(v)) => read.push((pack.clone(), v.unwrap_or_default())),
+            Some(Err(e)) => {
+                tracing::warn!(target: "npc", player = key, pack, "quest state not read, and kept as it is: {e}");
+                unreadable.insert(pack.clone());
+            }
+            // a database whose quest tables can't be made (warned of) holds
+            // what it held: nothing is stored over it while they are read
+            // as empty
+            None if persist::with_db(zone, |_| ()).is_some() => {
+                unreadable.insert(pack.clone());
+            }
+            None => read.push((pack.clone(), J::Null)),
         }
-        None => (true, J::Null),
-    };
-    let quests: BTreeMap<String, String> = stored["quests"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, v)| {
-            let s = v.as_str()?;
-            Some((
-                k.clone(),
-                if s == "active" { "failed" } else { s }.to_owned(),
-            ))
-        })
-        .collect();
-    let sent = ledger(zone, p, &pack);
+    }
+    let Placed {
+        quests,
+        mut run,
+        any_run,
+        from,
+        held,
+    } = place(&q.packs, &read, &unreadable);
+    let sent = ledger(zone, p, &q.packs);
     let mut data = sent.clone();
     data["name"] = json!(&name);
     data["freq"] = json!(freq);
     data["quests"] = json!(quests);
-    // the host keeps them: the engine's `add_player` starts every run with
-    // none, so its `record` row's `best` is that run's
-    let records: BTreeMap<String, i64> = stored["records"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, v)| Some((k.clone(), v.as_i64().filter(|&ms| ms >= 0)?)))
-        .collect();
     if !ship.is_spec() {
         data["ship"] = json!(i64::from(ship.0.min(7)) + 1);
     }
     q.engine.add_player(pid, &data);
-    if stored["run"].is_object() {
+    if any_run {
         // an end later than now (a clock that went back) is now
-        let mut run = stored["run"].clone();
         if let Some(ends) = run["last_end"].as_object_mut() {
             for v in ends.values_mut() {
                 if v.as_i64().is_some_and(|t| t > now) {
@@ -2232,9 +2445,10 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
             name,
             last: None,
             key,
-            readable,
+            unreadable,
             quests,
-            records,
+            from,
+            held,
             sent,
             dead: false,
             shown: None,
@@ -2257,7 +2471,7 @@ fn update(zone: &Zone, q: &mut ArenaQuests, pid: i64) {
     let Some(m) = q.players.get_mut(&pid) else {
         return;
     };
-    let now = ledger(zone, p, &q.pack);
+    let now = ledger(zone, p, &q.packs);
     let mut changed = serde_json::Map::new();
     for (k, v) in now.as_object().into_iter().flatten() {
         if m.sent.get(k) != Some(v) {
@@ -2839,7 +3053,7 @@ fn change(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
                     m.quests.insert(quest.clone(), state.into());
                 }
                 if let Some(m) = q.players.get(pid) {
-                    save(zone, &q.pack, m, run);
+                    save(zone, &q.packs, m, run);
                 }
             }
             let name = q.name(&quest);
@@ -2990,7 +3204,9 @@ fn reward(zone: &mut Zone, q: &mut ArenaQuests, ev: &str, row: &J) {
                 tracing::debug!(target: "npc", pid = p.0, flag, "quest flag with no progression module");
                 return;
             };
-            prog.set_flag(zone, p, &q.pack, flag, on);
+            // another of the arena's packs' flag comes as `<pack_id>/<flag>`
+            let (pack, flag) = q.packs.flag(flag);
+            prog.set_flag(zone, p, pack, flag, on);
         }
         "loot" if row["won"] == true && row["kind"] == "points" && amount > 0 => {
             let Some(st) = zone.iface::<dyn Stats>() else {
@@ -3060,7 +3276,8 @@ fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
         .get(&pid)
         .map(|m| m.name.clone())
         .unwrap_or_default();
-    give(zone, &q.pack, p, &name, kind, item);
+    let own = q.packs.own().to_owned();
+    give(zone, &own, p, &name, kind, item);
     // the engine is given what the zone holds, given or not, as for the
     // other rewards: a grant the zone couldn't give is gone from it too
     if let Some((field, _)) = GRANTS.iter().find(|(_, k)| *k == kind)
@@ -3091,10 +3308,12 @@ fn give(zone: &mut Zone, pack: &str, p: PlayerId, name: &str, kind: &str, item: 
 }
 
 /// Keeps the member's time on the engine's `record` row's board when it
-/// beats the one stored (or none is): their best time on each board of the
-/// pack, in milliseconds, kept with their quest state (`npc_quest_state`),
-/// so it holds across arenas and restarts. The engine's `best` is ignored:
-/// its records start empty each time a player enters.
+/// beats the one stored (or none is): their best (lowest) time on each
+/// board, in milliseconds, one for the zone whatever pack's quest or arena
+/// kept it (npc.md, "Lasting results"), so it holds across arenas and
+/// restarts. The database compares it with the stored one, so two arenas
+/// recording at once keep the lower. The engine's `best` is ignored: its
+/// records start empty each time a player enters.
 fn record(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
     let (Some(pid), Some(board), Some(ms)) = (
         row["pid"].as_i64(),
@@ -3106,16 +3325,11 @@ fn record(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
     if earner(zone, q, pid).is_none() || ms < 0 {
         return;
     }
-    let Some(m) = q.players.get_mut(&pid) else {
+    let Some(key) = q.players.get(&pid).map(|m| m.key.clone()) else {
         return;
     };
-    if m.records.get(board).is_some_and(|&best| best <= ms) {
-        return;
-    }
-    m.records.insert(board.to_owned(), ms);
-    let run = q.engine.run_state(pid);
-    if let Some(m) = q.players.get(&pid) {
-        save(zone, &q.pack, m, run);
+    if let Some(Err(e)) = db(zone, |db| store::save_record(db, &key, board, ms)) {
+        tracing::warn!(target: "npc", player = key, board, "record time not stored: {e}");
     }
 }
 
@@ -4564,5 +4778,69 @@ mod tests {
             ),
             "{line}"
         );
+    }
+
+    /// Two packs, `alpha` the world's own: `quests` gives each quest file's
+    /// pack.
+    fn two_packs(quests: &[(&str, &str)]) -> QuestPacks {
+        QuestPacks {
+            ids: vec!["alpha".into(), "beta".into()],
+            quests: quests
+                .iter()
+                .map(|(q, p)| ((*q).into(), (*p).into()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn quest_state_the_first_pack_kept_moves_only_to_a_pack_with_none() {
+        let packs = two_packs(&[("pass", "beta")]);
+        let legacy = json!({"quests": {"pass": "done"}, "run": {"last_end": {"pass": 7}}});
+        // beta has none: it moves to beta
+        let read = vec![("alpha".into(), legacy.clone()), ("beta".into(), json!({}))];
+        let got = place(&packs, &read, &BTreeSet::new());
+        assert_eq!(got.quests["pass"], "done");
+        assert_eq!(got.run["last_end"]["pass"], 7);
+        assert_eq!(got.from["pass"], "beta");
+        assert!(got.held.is_empty(), "{:?}", got.held);
+        // beta has its own: beta's is in play, alpha's stays with alpha
+        let read = vec![
+            ("alpha".into(), legacy.clone()),
+            ("beta".into(), json!({"quests": {"pass": "failed"}})),
+        ];
+        let got = place(&packs, &read, &BTreeSet::new());
+        assert_eq!(got.quests["pass"], "failed");
+        assert_eq!(got.from["pass"], "beta");
+        assert_eq!(got.held["alpha"]["quests"]["pass"], "done");
+        assert_eq!(got.held["alpha"]["run"]["last_end"]["pass"], 7);
+        // beta's record unreadable: it stays with alpha, in play
+        let read = vec![("alpha".into(), legacy)];
+        let got = place(&packs, &read, &BTreeSet::from(["beta".to_owned()]));
+        assert_eq!(got.quests["pass"], "done");
+        assert_eq!(got.from["pass"], "alpha");
+    }
+
+    #[test]
+    fn quest_state_another_pack_stored_never_becomes_the_first_pack_s() {
+        // beta dropped its `pass`; alpha has a quest `pass` it never played
+        let packs = two_packs(&[("pass", "alpha")]);
+        let read = vec![
+            ("alpha".into(), json!({})),
+            ("beta".into(), json!({"quests": {"pass": "done"}})),
+        ];
+        let got = place(&packs, &read, &BTreeSet::new());
+        assert!(!got.quests.contains_key("pass"), "{:?}", got.quests);
+        assert_eq!(got.held["beta"]["quests"]["pass"], "done");
+        // a quest with no file here is in play from the first pack with it,
+        // and the others keep theirs
+        let packs = two_packs(&[]);
+        let read = vec![
+            ("alpha".into(), json!({"quests": {"gone": "done"}})),
+            ("beta".into(), json!({"quests": {"gone": "failed"}})),
+        ];
+        let got = place(&packs, &read, &BTreeSet::new());
+        assert_eq!(got.quests["gone"], "done");
+        assert_eq!(got.from["gone"], "alpha");
+        assert_eq!(got.held["beta"]["quests"]["gone"], "failed");
     }
 }

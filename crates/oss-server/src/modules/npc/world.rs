@@ -46,6 +46,8 @@ pub struct ArenaNpcs {
     pub world: World,
     /// The pack directories it was built from.
     pub packs: Vec<String>,
+    /// The pack id of each of its files, by path ([`Inputs::file_packs`]).
+    pub file_packs: BTreeMap<String, String>,
     /// The NPC definitions, by id.
     pub defs: BTreeMap<String, NpcDef>,
     /// Each living NPC's fake players, by NPC index.
@@ -453,6 +455,10 @@ pub struct Inputs {
     pub packs: Vec<String>,
     /// The pack's files.
     pub pack: NpcPack,
+    /// The pack id of each file, by path: that of the directory it came
+    /// from ([`dialogue::dir_pack`]), so that each pack keeps its players'
+    /// standings, flags and quest state under its own id.
+    pub file_packs: BTreeMap<String, String>,
     /// The map's regions.
     pub regions: BTreeMap<String, Region>,
     /// The pack's settings and the arena's values for them.
@@ -529,6 +535,7 @@ fn read_inputs(
 ) -> Result<Inputs, BuildError> {
     let root = zone.dir.as_ref().map(|d| d.root().to_path_buf());
     let mut files = BTreeMap::new();
+    let mut file_packs = BTreeMap::new();
     for p in &packs {
         if let Some((_, given)) = fresh.filter(|(dir, _)| dir == p) {
             for (path, text) in given {
@@ -538,15 +545,21 @@ fn read_inputs(
                     )]));
                 }
             }
-            continue;
+        } else {
+            let Some(root) = root.as_ref().filter(|_| safe_dir(p)) else {
+                return Err(BuildError::Pack(vec![format!(
+                    "{p}: not a directory inside the zone"
+                )]));
+            };
+            read_pack_dir(&root.join(p), &mut files)
+                .map_err(|e| BuildError::Pack(vec![format!("{p}: {e}")]))?;
         }
-        let Some(root) = root.as_ref().filter(|_| safe_dir(p)) else {
-            return Err(BuildError::Pack(vec![format!(
-                "{p}: not a directory inside the zone"
-            )]));
-        };
-        read_pack_dir(&root.join(p), &mut files)
-            .map_err(|e| BuildError::Pack(vec![format!("{p}: {e}")]))?;
+        // no file is in two packs, so the files new since the last are
+        // this one's
+        let id = dialogue::dir_pack(p);
+        for path in files.keys() {
+            file_packs.entry(path.clone()).or_insert_with(|| id.clone());
+        }
     }
     let pack = NpcPack { files };
     if let Err(problem) = pack.within_limits() {
@@ -557,6 +570,7 @@ fn read_inputs(
     Ok(Inputs {
         packs,
         pack,
+        file_packs,
         regions,
         ps,
         reserved: limits::reserved_ships(cfg),
@@ -607,6 +621,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
     let Inputs {
         packs,
         pack,
+        file_packs,
         regions,
         ps,
         reserved,
@@ -627,6 +642,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
     let opts = WorldOptions {
         seed,
         pack_id: dialogue::pack_id(&packs),
+        file_packs: file_packs.clone(),
         zone: lim.engine(),
         regions,
         values: ps.values.clone(),
@@ -667,6 +683,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         quest_spawns: BTreeMap::new(),
         world,
         packs,
+        file_packs,
         fakes: BTreeMap::new(),
         limits: lim,
         t: 0,

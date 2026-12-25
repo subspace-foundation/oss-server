@@ -3,13 +3,16 @@
 //! [`store`], and provided to the NPC module as its
 //! [`Progression`].
 //!
-//! - **Per pack.** Each arena with `[Npc] Packs` runs one pack, whose id is
-//!   [`dialogue::pack_id`]. A player's flags belong to that pack, at the
-//!   scope its `feature.toml` names with the top-level key `progress`:
-//!   `"zone"` (the default: one record in the whole zone) or `"arena"` (one
-//!   per arena group: its `General:ScoreGroup`, else its base name). Any
-//!   other value is warned about and read as `"zone"`. Standing is always
-//!   the zone's, kept under `<pack id>/<faction>`.
+//! - **Per pack.** An arena with `[Npc] Packs` runs each pack listed there,
+//!   each with its own id ([`dialogue::dir_pack`]), and each keeps its
+//!   players' flags under its own id, at the scope its `feature.toml` names
+//!   with the top-level key `progress`: `"zone"` (the default: one record in
+//!   the whole zone) or `"arena"` (one per arena group: its
+//!   `General:ScoreGroup`, else its base name). Any other value is warned
+//!   about and read as `"zone"`. Standing is always the zone's, kept under
+//!   `<pack id>/<faction>`, so two packs with a faction of the same name keep
+//!   two standings. The arena's first pack ([`dialogue::pack_id`]) names its
+//!   HUD track and holds its entry flag.
 //! - **Experience** is one total per player in the zone, whatever pack or
 //!   arena gives it: `progress` does not scope it. The NPC engine's `xp`
 //!   events (a kill's share, already scaled by `XpScale`, and dialogue's
@@ -175,13 +178,16 @@ pub fn label(pack: &str) -> Vec<u8> {
     b
 }
 
-/// The pack an arena runs, and where its progress is kept.
+/// The packs an arena runs, and where the first one's progress is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Track {
     key: Key,
     label: Vec<u8>,
-    /// The pack keeps progress per arena group (`progress = "arena"`).
+    /// The first pack keeps progress per arena group (`progress = "arena"`).
     per_arena: bool,
+    /// Every pack the arena runs, the first included: whether it keeps
+    /// progress per arena group.
+    packs: BTreeMap<String, bool>,
 }
 
 /// A player's records, as read when the layer first needed them.
@@ -265,35 +271,21 @@ fn safe_dir(p: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// The track of the pack `arena` runs, if it runs one.
+/// The track of the packs `arena` runs, if it runs any.
 fn track_of(zone: &Zone, arena: ArenaId) -> Option<Track> {
     let a = zone.arenas.get(arena)?;
-    let packs = limits::packs(&a.cfg);
-    let first = packs.first()?;
-    let pack = dialogue::pack_id(&packs);
-    let manifest = zone
-        .dir
-        .as_ref()
-        .filter(|_| safe_dir(first))
-        .map(|d| d.root().join(first).join("feature.toml"));
-    let progress = manifest
-        .and_then(|m| std::fs::read_to_string(m).ok())
-        .and_then(|text| match text.parse::<toml::Table>() {
-            Ok(t) => t.get("progress").map(|v| v.as_str().map(str::to_owned)),
-            Err(e) => {
-                tracing::warn!(target: "npc", pack, "feature.toml not read, progress is the zone's: {e}");
-                None
-            }
-        });
-    let per_arena = match progress {
-        None => false,
-        Some(Some(s)) if s == "zone" => false,
-        Some(Some(s)) if s == "arena" => true,
-        Some(other) => {
-            tracing::warn!(target: "npc", pack, value = ?other, "progress is \"zone\" or \"arena\": kept as the zone's");
-            false
+    let dirs = limits::packs(&a.cfg);
+    dirs.first()?;
+    let pack = dialogue::pack_id(&dirs);
+    let mut packs = BTreeMap::new();
+    for dir in &dirs {
+        if let std::collections::btree_map::Entry::Vacant(e) = packs.entry(dialogue::dir_pack(dir))
+        {
+            let per = keeps_per_arena(zone, dir, e.key());
+            e.insert(per);
         }
-    };
+    }
+    let per_arena = packs.get(&pack).copied().unwrap_or(false);
     let scope = if per_arena {
         store::arena_scope(zone, arena)?
     } else {
@@ -303,7 +295,36 @@ fn track_of(zone: &Zone, arena: ArenaId) -> Option<Track> {
         label: label(&pack),
         key: Key { pack, scope },
         per_arena,
+        packs,
     })
+}
+
+/// Whether the pack in directory `dir` (id `pack`) keeps progress per arena
+/// group, as its `feature.toml`'s `progress` says.
+fn keeps_per_arena(zone: &Zone, dir: &str, pack: &str) -> bool {
+    let manifest = zone
+        .dir
+        .as_ref()
+        .filter(|_| safe_dir(dir))
+        .map(|d| d.root().join(dir).join("feature.toml"));
+    let progress = manifest
+        .and_then(|m| std::fs::read_to_string(m).ok())
+        .and_then(|text| match text.parse::<toml::Table>() {
+            Ok(t) => t.get("progress").map(|v| v.as_str().map(str::to_owned)),
+            Err(e) => {
+                tracing::warn!(target: "npc", pack, "feature.toml not read, progress is the zone's: {e}");
+                None
+            }
+        });
+    match progress {
+        None => false,
+        Some(Some(s)) if s == "zone" => false,
+        Some(Some(s)) if s == "arena" => true,
+        Some(other) => {
+            tracing::warn!(target: "npc", pack, value = ?other, "progress is \"zone\" or \"arena\": kept as the zone's");
+            false
+        }
+    }
 }
 
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
@@ -811,10 +832,11 @@ fn announce(zone: &mut Zone, player: PlayerId, g: &Gain, reason: &str) {
     }
 }
 
-/// The record key of `p`'s progress in `pack`: the track of their arena
-/// when it runs that pack. Else the pack's own scope, as an arena running
-/// it says: per arena group, that of the player's arena; the zone's when
-/// it keeps progress zone-wide, or no arena runs it (warned of).
+/// The record key of `p`'s progress in `pack`: the scope their arena keeps
+/// it at when it runs that pack (first or not). Else the pack's own scope,
+/// as an arena running it says: per arena group, that of the player's
+/// arena; the zone's when it keeps progress zone-wide, or no arena runs it
+/// (warned of).
 fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
     key_with(zone, p, pack, true)
 }
@@ -832,17 +854,26 @@ pub fn read_flags(zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String>
 /// [`key_for`], warning of a pack no arena runs only with `warn`.
 fn key_with(zone: &Zone, p: PlayerId, pack: &str, warn: bool) -> Key {
     let arena = zone.players.get(p).and_then(|x| x.arena);
-    if let Some(t) = arena.and_then(|a| track_in(zone, a))
+    let here = arena.and_then(|a| track_in(zone, a));
+    if let Some(t) = &here
         && t.key.pack == pack
     {
-        return t.key;
+        return t.key.clone();
     }
-    // per arena group if any arena runs it so
-    let per_arena = zone.res.get::<Rpg>().and_then(|r| {
-        let mut runs = r.arenas.values().filter(|t| t.key.pack == pack).peekable();
-        runs.peek()?;
-        Some(runs.any(|t| t.per_arena))
-    });
+    // a pack after the first keeps its own scope in this arena; else per
+    // arena group if any arena runs it so
+    let per_arena = match here.as_ref().and_then(|t| t.packs.get(pack)) {
+        Some(&per) => Some(per),
+        None => zone.res.get::<Rpg>().and_then(|r| {
+            let mut runs = r
+                .arenas
+                .values()
+                .filter_map(|t| t.packs.get(pack))
+                .peekable();
+            runs.peek()?;
+            Some(runs.any(|&per| per))
+        }),
+    };
     if warn && per_arena.is_none() {
         tracing::warn!(target: "npc", pid = p.0, pack, "progress for a pack no arena runs: kept as the zone's");
     }
@@ -991,7 +1022,7 @@ pub fn reset_key(
     which: Option<ResetScope>,
 ) -> Result<Key, Refusal> {
     let r = zone.res.get::<Rpg>().ok_or(Refusal::NotLoaded)?;
-    if !r.arenas.values().any(|t| t.key.pack == pack) {
+    if !r.arenas.values().any(|t| t.packs.contains_key(pack)) {
         match persist::with_db(zone, |db| store::count_pack(db, pack)) {
             Some(Ok(0)) => return Err(Refusal::NoSuchPack),
             Some(Ok(_)) => {}
@@ -1005,8 +1036,11 @@ pub fn reset_key(
     let which = match which {
         Some(w) => w,
         None => match r.arenas.get(&arena) {
-            Some(t) if t.key.pack == pack && t.per_arena => ResetScope::Arena,
-            Some(t) if t.key.pack == pack => ResetScope::Zone,
+            Some(t) => match t.packs.get(pack) {
+                Some(true) => ResetScope::Arena,
+                Some(false) => ResetScope::Zone,
+                None => return Err(Refusal::NameScope),
+            },
             _ => return Err(Refusal::NameScope),
         },
     };
