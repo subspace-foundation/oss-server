@@ -3,6 +3,7 @@
 # each it pulled (oss-server#610).
 #
 #   base-images.sh OUTPUT=VARIABLE ...
+#   base-images.sh --pull REFERENCE ...
 #
 # Each VARIABLE names an environment variable holding one image, pinned by
 # digest: `<registry>/<path>/<name>:<tag>@sha256:<digest>`, a Docker
@@ -30,8 +31,17 @@
 # from a fork has a read-only token) pulls straight from the upstreams in
 # the same order, retrying a busy registry.
 #
+# `--pull` pulls exactly the references given (the first form's outputs, in
+# a job that only needs to read them), retrying a busy registry, and logs in
+# to ghcr.io first only if one of them is there.
+#
+# Either way it logs out of ghcr.io before it ends, so no step after it
+# finds the token's login in docker's config. .github/scripts/
+# base-images-test.sh runs every path against stand-in docker and skopeo.
+#
 # Environment: GITHUB_OUTPUT, GITHUB_REPOSITORY_OWNER, GITHUB_ACTOR and
-# GITHUB_TOKEN (the last two may be empty, for no mirror).
+# GITHUB_TOKEN (the last two may be empty, for no mirror). skopeo is the
+# one on GitHub's Ubuntu runner image.
 
 set -uo pipefail
 
@@ -41,19 +51,29 @@ mirror_root="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ci-mirror"
 
 # skopeo's own login, kept apart from docker's (which may use a helper).
 auth_dir="$(mktemp -d)"
-trap 'rm -rf "$auth_dir"' EXIT
 # A path skopeo creates: an empty file is not a valid auth file to it.
 auth="$auth_dir/auth.json"
 
 # Logged in to ghcr.io: the mirror can be read, and written if the token may.
 mirror=0
-if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${GITHUB_ACTOR:-}" ]; then
-  if printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1; then
-    mirror=1
-  else
-    echo "::warning::could not log in to ghcr.io; pulling the base images from their upstreams"
+# shellcheck disable=SC2329 # run by the EXIT trap
+finish() {
+  rm -rf "$auth_dir"
+  if [ "$mirror" = 1 ]; then
+    docker logout ghcr.io >/dev/null 2>&1 || echo "::warning::docker logout ghcr.io failed"
   fi
-fi
+}
+trap finish EXIT
+
+log_in() {
+  if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${GITHUB_ACTOR:-}" ]; then
+    if printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1; then
+      mirror=1
+    else
+      echo "::warning::could not log in to ghcr.io"
+    fi
+  fi
+}
 
 # pull REF: one `docker pull`, quiet; its output on failure goes to stdout.
 pull_once() {
@@ -87,6 +107,28 @@ pull_retrying() {
     wait=$((wait * 2))
   done
 }
+
+if [ "${1:-}" = --pull ]; then
+  shift
+  for ref in "$@"; do
+    if [[ "$ref" == ghcr.io/* ]]; then
+      log_in
+      break
+    fi
+  done
+  for ref in "$@"; do
+    if ! [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]]; then
+      echo "::error::'$ref' is not pinned by digest"
+      exit 1
+    fi
+    pull_retrying "$ref" || { echo "::error::could not pull $ref"; exit 1; }
+    echo "pulled $ref"
+  done
+  exit 0
+fi
+
+log_in
+[ "$mirror" = 1 ] || echo "::warning::not logged in to ghcr.io; pulling the base images from their upstreams"
 
 status=0
 for pair in "$@"; do

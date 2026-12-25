@@ -85,19 +85,53 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  image:
-    name: Container image
+  # The pinned base images, from this owner's ghcr.io copy of them, made on
+  # the first run that needs it, else from their upstreams; see
+  # .github/scripts/base-images.sh for why (oss-server#610, #562). This job
+  # alone may write packages, and runs nothing but this repository's own
+  # script: the image job runs a bot built from another repository's
+  # unpinned branch, so it gets a token that can only read. It hands on the
+  # references it pulled, all with the pinned digests.
+  base-images:
+    name: Base images
     runs-on: ubuntu-latest
-    needs: bot
-    # packages: write keeps the base images' copy in ghcr.io (the step that
-    # pulls them says why); the job's own token, no other secret.
     permissions:
       contents: read
       packages: write
+    outputs:
+      rust: ${{ steps.base.outputs.rust }}
+      runtime: ${{ steps.base.outputs.runtime }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+          persist-credentials: false
+      - name: Test the script
+        run: bash oss-server/.github/scripts/base-images-test.sh
+      - name: Keep and pull the base images
+        id: base
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          oss-server/.github/scripts/base-images.sh
+          rust=RUST_IMAGE runtime=RUNTIME_IMAGE
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    needs: [bot, base-images]
+    # Only reads the base images' copy. The token is never left where the
+    # bot, run later in this job, could find it: the checkout keeps no
+    # credentials, and the pull step logs out of ghcr.io when it is done.
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oss-server
+          persist-credentials: false
       # The Dockerfile fetches oss-core itself, because the build context is
       # this repository alone. It is told to fetch the commit in oss-core.rev,
       # from this repository owner's oss-core, so the image is built from the
@@ -113,18 +147,15 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
 
-      # The pinned base images, from this owner's ghcr.io copy of them, made
-      # on the first run that needs it, else from their upstreams; see
-      # .github/scripts/base-images.sh for why (oss-server#610, #562). The
-      # build takes the references it gives, all with the pinned digests.
+      # The references the base-images job pulled; `docker build` uses these
+      # local copies rather than fetching them again.
       - name: Pull the base images
-        id: base
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >-
-          oss-server/.github/scripts/base-images.sh
-          rust=RUST_IMAGE runtime=RUNTIME_IMAGE
+          RUST: ${{ needs.base-images.outputs.rust }}
+          RUNTIME: ${{ needs.base-images.outputs.runtime }}
+        run: oss-server/.github/scripts/base-images.sh --pull "$RUST" "$RUNTIME"
 
       - uses: actions/download-artifact@v4
         with:
@@ -137,8 +168,8 @@ jobs:
           docker build
           --build-arg "OSS_CORE_URL=https://github.com/${{ github.repository_owner }}/oss-core.git"
           --build-arg "OSS_CORE_REF=${{ steps.core.outputs.rev }}"
-          --build-arg "RUST_IMAGE=${{ steps.base.outputs.rust }}"
-          --build-arg "RUNTIME_IMAGE=${{ steps.base.outputs.runtime }}"
+          --build-arg "RUST_IMAGE=${{ needs.base-images.outputs.rust }}"
+          --build-arg "RUNTIME_IMAGE=${{ needs.base-images.outputs.runtime }}"
           --tag "$IMAGE" .
 
       - name: It must not run as root
