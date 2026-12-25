@@ -263,6 +263,11 @@ pub struct PackSettings {
     /// The arena's valid values, by key as declared. A key the arena leaves
     /// unset is absent, so each reference keeps its own default.
     pub values: BTreeMap<String, Value>,
+    /// What of the arena's section was not used, as `(key, problem)`:
+    /// `invalid` (a value not valid for its setting or the map) or `unknown`
+    /// (a key that names no setting, or a second spelling of one). Each is
+    /// logged when the settings are read.
+    pub warnings: Vec<(String, &'static str)>,
 }
 
 /// The manifest path of a pack with a module.
@@ -299,6 +304,17 @@ pub fn pack_settings(
     let decls = own.iter().filter_map(decl).collect();
     let (own, map_bound): (Vec<Setting>, Vec<Setting>) =
         own.into_iter().partition(|s| !s.kind.map_bound());
+    // the map-bound settings are read on their own, below: their keys are
+    // not unknown to this read
+    let map_keys: BTreeSet<String> = map_bound
+        .iter()
+        .map(|s| s.key.to_ascii_lowercase())
+        .collect();
+    let scalar: BTreeMap<String, String> = section
+        .iter()
+        .filter(|(k, _)| !map_keys.contains(&k.to_ascii_lowercase()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     let mut all = standard(files);
     all.extend(own);
     let m = Manifest {
@@ -312,13 +328,13 @@ pub fn pack_settings(
         settings: all,
         uses: Vec::new(),
     };
-    let read = settings::read(&m, section, regions)
+    let read = settings::read(&m, &scalar, regions)
         .map_err(|e| BuildError::Pack(vec![format!("{MANIFEST}: {e}")]))?;
-    let mut bad = BTreeSet::new();
-    for (key, problem) in &read.warnings {
-        tracing::warn!(target: "npc", key = %key, problem, "pack setting not used: its default applies");
-        bad.insert(key.to_ascii_lowercase());
-    }
+    let mut warnings = read.warnings.clone();
+    let bad: BTreeSet<String> = warnings
+        .iter()
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
     // only what the arena sets: a reference's own default stands for the rest
     let set: BTreeSet<String> = section.keys().map(|k| k.to_ascii_lowercase()).collect();
     let values = read
@@ -332,20 +348,31 @@ pub fn pack_settings(
         .collect::<BTreeMap<_, _>>();
     let mut values = values;
     for s in map_bound {
-        if let Some(v) = map_value(&s, section, regions) {
+        if let Some(v) = map_value(&s, section, regions, &mut warnings) {
             values.insert(s.key.clone(), v);
         }
     }
-    Ok(PackSettings { decls, values })
+    for (key, problem) in &warnings {
+        tracing::warn!(target: "npc", key = %key, problem, "pack setting not used: its default applies");
+    }
+    Ok(PackSettings {
+        decls,
+        values,
+        warnings,
+    })
 }
 
 /// The value of the map-bound setting `s` that a place field may refer to
 /// (`region`, `point`, `path`): the arena's, if valid for it and the map,
-/// else its own default; `None` with neither, and for any other kind.
+/// else its own default; `None` with neither, and for any other kind. What
+/// of the section it could not use is added to `warnings`: an `invalid`
+/// value, and a second spelling of its key as `unknown` (the first, in
+/// bytewise order, is the one read, as the module API reads it).
 fn map_value(
     s: &Setting,
     section: &BTreeMap<String, String>,
     regions: &BTreeSet<String>,
+    warnings: &mut Vec<(String, &'static str)>,
 ) -> Option<Value> {
     if !matches!(s.kind, Kind::Region | Kind::Point | Kind::Path { .. }) {
         return None;
@@ -369,13 +396,22 @@ fn map_value(
     };
     match settings::read(&m, &mine, regions) {
         Ok(read) => {
-            if !read.warnings.is_empty() {
-                tracing::warn!(target: "npc", key = %s.key, "pack setting not valid for the map: its default applies");
-            }
+            warnings.extend(read.warnings);
             read.values.get(&s.key).map(npc_value)
         }
+        // no valid value and no default
         Err(_) => {
-            tracing::warn!(target: "npc", key = %s.key, "pack setting has no valid value and no default: references to it are as if not given");
+            if mine.is_empty() {
+                // the arena set nothing: nothing to report on each build
+                tracing::debug!(target: "npc", key = %s.key, "pack setting has no value and no default: references to it are as if not given");
+            } else {
+                // its first spelling is the one read; any other is unknown
+                let mut keys = mine.keys();
+                if let Some(first) = keys.next() {
+                    warnings.push((first.clone(), "invalid"));
+                }
+                warnings.extend(keys.map(|k| (k.clone(), "unknown")));
+            }
             None
         }
     }
@@ -1288,6 +1324,56 @@ label = "Zones"
         assert_eq!(ps.values.get("Route"), None);
         // Post's default, though the arena gives none
         assert_eq!(ps.values.get("Post"), Some(&pt(168, 168)));
+    }
+
+    /// The warnings of reading the section `values`.
+    fn warnings(values: &str) -> Vec<(String, &'static str)> {
+        let (files, regions) = pack(&npc("[[0, 0], [16, 0]]"));
+        let names = regions.keys().cloned().collect();
+        pack_settings(&files, &section(values), &names)
+            .expect("read")
+            .warnings
+    }
+
+    #[test]
+    fn valid_map_bound_values_are_not_reported() {
+        // set, in any case, and valid: no warning; a key no setting has is
+        // still unknown, and unset settings with no default say nothing
+        assert_eq!(
+            warnings("route = 10,10;20,10\nPost = 3,4\nYard = pen\nZones = pen\nNoSuch = 1"),
+            [("NoSuch".to_owned(), "unknown")]
+        );
+        assert_eq!(warnings(""), []);
+    }
+
+    #[test]
+    fn a_value_not_valid_is_invalid_and_a_second_spelling_unknown() {
+        assert_eq!(
+            warnings("Route = 10,10\nYard = moat"),
+            [
+                ("Route".to_owned(), "invalid"),
+                ("Yard".to_owned(), "invalid")
+            ]
+        );
+        // with a default
+        assert_eq!(warnings("Lap = 10,10"), [("Lap".to_owned(), "invalid")]);
+        // Lap, first in bytewise order, is read; lap is not
+        assert_eq!(
+            warnings("Lap = 10,10;20,10\nlap = 1,1;2,2"),
+            [("lap".to_owned(), "unknown")]
+        );
+        assert_eq!(
+            warnings("Route = 10,10\nroute = 1,1;2,2"),
+            [
+                ("Route".to_owned(), "invalid"),
+                ("route".to_owned(), "unknown")
+            ]
+        );
+        let lap = npc(r#"{ setting = "Lap" }"#);
+        assert_eq!(
+            end_of_patrol(&lap, "Lap = 10,10;20,10\nlap = 1,1;2,2"),
+            (328, 168)
+        );
     }
 
     #[test]
