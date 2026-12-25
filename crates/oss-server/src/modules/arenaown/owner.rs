@@ -77,18 +77,15 @@ pub fn base_of(name: &str) -> String {
 }
 
 /// The arena's folder, `arenas/<base>/`, and its base name, when it has an
-/// `arena.conf` of its own.
+/// `arena.conf` of its own. A public arena's is always `(public)`'s, even
+/// when an `arenas/1/arena.conf` exists: the zone loads every public arena
+/// by that base name, so a write to `arenas/1/` would be read by nothing
+/// (oss-server#583).
 fn place(zone: &Zone, name: &str) -> Option<(PathBuf, String)> {
     let root = zone.dir.as_ref()?.root();
-    let mut bases = vec![name.to_owned()];
-    let base = base_of(name);
-    if base != name {
-        bases.push(base);
-    }
-    bases.into_iter().find_map(|b| {
-        let dir = root.join("arenas").join(&b);
-        (is_valid_path(&b) && dir.join("arena.conf").is_file()).then_some((dir, b))
-    })
+    let b = base_of(name);
+    let dir = root.join("arenas").join(&b);
+    (is_valid_path(&b) && dir.join("arena.conf").is_file()).then_some((dir, b))
 }
 
 /// The base name of the folder [`arena_dir`] finds for `name`: the name, or

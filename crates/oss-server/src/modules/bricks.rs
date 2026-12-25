@@ -417,6 +417,11 @@ impl Module for BricksModule {
         zone.on_packet(me, c2s::kind::DROP_BRICK, on_brick);
         zone.on::<ArenaAction>(me, Scope::Global, |z, ev| match ev.action {
             ArenaActionKind::Create | ArenaActionKind::ConfChanged => {
+                let changed = ev.action == ArenaActionKind::ConfChanged;
+                if changed {
+                    // bricks whose time ran out go under the old settings
+                    expire(z, ev.arena);
+                }
                 let now = z.now().wire();
                 let Some(a) = z.arenas.get_mut(ev.arena) else {
                     return;
@@ -426,11 +431,23 @@ impl Module for BricksModule {
                 if ev.action == ArenaActionKind::Create {
                     d.last_time = now;
                 }
+                let was_walls = d.as_walls;
                 d.as_walls = cfg.get_int("Brick", "CountBricksAsWalls", 1) != 0;
                 d.span = cfg.get_int("Brick", "BrickSpan", 10);
                 d.mode = BrickMode::from_cfg(cfg.get("Brick", "BrickMode"));
                 d.time =
                     u32::try_from(cfg.get_int("Brick", "BrickTime", 6000)).unwrap_or(6000) + 10;
+                if changed && d.as_walls != was_walls {
+                    // the bricks still live become walls, or stop being
+                    // walls, now: expiry and lifts only touch the map while
+                    // bricks count as walls
+                    let (live, walls) = (d.live.clone(), d.as_walls);
+                    if let Some(m) = arena_map_mut(z, ev.arena) {
+                        for b in &live {
+                            m.do_brick(walls, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+                        }
+                    }
+                }
             }
             ArenaActionKind::Destroy => {
                 if let Some(a) = z.arenas.get_mut(ev.arena) {
