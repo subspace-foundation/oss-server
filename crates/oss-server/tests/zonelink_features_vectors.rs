@@ -1665,12 +1665,12 @@ fn graphics_as_specified(c: &Value) -> Value {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    if op.ends_with("_feature") && !op.ends_with("_arena_feature") {
-        if let Some(s) = c["input"]["scopes"].as_array_mut()
-            && !s.contains(&json!("features"))
-        {
-            s.push(json!("features"));
-        }
+    if op.ends_with("_feature")
+        && !op.ends_with("_arena_feature")
+        && let Some(s) = c["input"]["scopes"].as_array_mut()
+        && !s.contains(&json!("features"))
+    {
+        s.push(json!("features"));
     }
     if let Some(f) = c
         .pointer_mut("/expect/ok/after/features")
