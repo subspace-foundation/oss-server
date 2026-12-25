@@ -34,14 +34,14 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{
     self, Cleanup, FlagGain, FlagLost, FlagOnMap, FlagState, GainHow,
 };
-use oss_server::modules::game::{Attach, GreenPickup, KillAnnounced};
+use oss_server::modules::game::{self, Attach, GreenPickup, KillAnnounced};
 use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::quest;
 use oss_server::modules::stats::{Stats, stat};
 use oss_server::modules::watchdamage;
 use oss_server::modules::{grants, items, npc, pack_archive, packrewards, persist};
 use oss_server::net::Loopback;
-use oss_server::player::{ClientKind, PlayerId};
+use oss_server::player::{ClientKind, PlayerId, Ship};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
@@ -377,6 +377,19 @@ start = { on = "ship_change", ship = 4 }
 id = "rally"
 on_enter = [ { do = "spawn_group", npc = "skiff", at = "moor", size = 3 } ]
 goals = [ { id = "n", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// Done on a ship change into spectator mode: the spectator ship is 9
+/// (npc 0.27.0).
+const SPECTATE: &str = r#"format = 1
+id = "spectate"
+name = "Spectate"
+repeat = "always"
+start = { on = "signal", name = "spectate" }
+[[stage]]
+id = "go"
+text = "Spectate."
+goals = [ { id = "spec", on = "ship_change", if = "ship >= 9", text = "Spectating" } ]
 "#;
 
 /// The host's actions, a `talk` and a `choice`, under a time limit.
@@ -1405,6 +1418,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/patrol.quest.toml"), PATROL.into()),
         (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
         (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
+        (format!("{h}/quests/spectate.quest.toml"), SPECTATE.into()),
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
         (format!("{h}/quests/raid.quest.toml"), RAID.into()),
         (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
@@ -2314,6 +2328,74 @@ fn a_ship_change_while_idle_meets_a_ship_condition() {
     h.pick(p, "Bosun", 3);
     let said = h.chats(p);
     assert!(has(&said, "Sloop Run: complete."), "{said:?}");
+}
+
+#[test]
+fn going_into_spectator_mode_is_a_ship_change_to_nine() {
+    // npc 0.27.0: the spectator ship is 9; ships stay 1-8
+    let mut h = H::new();
+    let p = h.join("deck-watcher", false, "harbour");
+    let a = h.arena_of(p);
+    h.ship(p, 2);
+    h.start(a, p, "spectate");
+    assert_eq!(h.status(p).running, 1);
+    h.got(p);
+    // a ship is 1-8, so a change to the Shark is no 9
+    h.ship(p, 7);
+    assert!(!has(&h.chats(p), "Spectate: complete."), "the Shark is 8");
+    // spectating keeping their frequency, which feeds no freq_change
+    let freq = h.zone.players.get(p).map_or(0, |x| x.freq);
+    game::set_ship_and_freq(&mut h.zone, p, Ship(8), freq);
+    h.tick(5);
+    assert_eq!(h.zone.players.get(p).map(|x| x.freq), Some(freq));
+    let said = h.chats(p);
+    assert!(has(&said, "Spectate: Spectating: done."), "{said:?}");
+    assert!(has(&said, "Spectate: complete."), "{said:?}");
+}
+
+#[test]
+fn spectating_on_the_same_frequency_ends_a_carry() {
+    // npc 0.27.0: the ship_change to 9 ends the carry; the zone's flag
+    // module is told of no carry here, so nothing else ends it
+    for spectate in [false, true] {
+        let mut h = H::new();
+        let p = h.join("flag-watcher", false, "pier");
+        let a = h.arena_of(p);
+        h.at(p, FAR_OFF);
+        h.start(a, p, "flagto");
+        h.got(p);
+        h.zone.fire(&FlagGain {
+            arena: a,
+            player: p,
+            fid: 3,
+            how: GainHow::Pickup,
+        });
+        h.tick(2);
+        if spectate {
+            let freq = h.zone.players.get(p).map_or(0, |x| x.freq);
+            game::set_ship_and_freq(&mut h.zone, p, Ship(8), freq);
+            h.tick(5);
+            assert_eq!(h.zone.players.get(p).map(|x| x.freq), Some(freq));
+        }
+        h.at(p, IN_DROP_ZONE);
+        h.tick(5);
+        assert_eq!(
+            has(&h.chats(p), "Flag To: complete."),
+            !spectate,
+            "spectating {spectate}: the zone is reached carrying it only without"
+        );
+    }
+}
+
+#[test]
+fn coming_out_of_spectator_mode_is_the_ship_taken() {
+    let mut h = H::new();
+    let p = h.join("deck-hand", false, "harbour");
+    h.ship(p, 8);
+    h.got(p);
+    // RALLY starts on a change to ship 4, the game's 3
+    h.ship(p, 3);
+    assert_eq!(h.status(p).running, 1, "rally started from spectating");
 }
 
 #[test]

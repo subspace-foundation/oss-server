@@ -437,6 +437,40 @@ fn team_and_other_freq_chat_reach_a_module_with_their_kind() {
     assert!(texts.iter().any(|t| t == "freq 5: to yours"), "{texts:?}");
 }
 
+/// Private, remote private and channel chat, and chat the player's chat
+/// mask drops, never reach a module's `chat.message` (lua-server-api
+/// 0.2.0); public chat after the mask is lifted does.
+#[test]
+fn private_remote_channel_and_muted_chat_never_reach_a_module() {
+    let dir = temp_zone(
+        "ears",
+        &[(
+            "ears",
+            "on('chat.message', function(p, kind, text) server.arena_message('heard ' .. kind .. ': ' .. text) end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    h.take(a);
+    h.take(b);
+    h.chat_kind(a, chat_type::PRIVATE, b.0 as i16, "just to beta");
+    h.chat_kind(a, chat_type::REMOTE_PRIVATE, 0, ":beta-tester:from afar");
+    h.chat_kind(a, chat_type::CHANNEL, 0, "1;on a channel");
+    let mask = 1 << oss_server::modules::chat::mask_type::PUB;
+    oss_server::modules::chat::set_player_chat_mask(&mut h.zone, a, mask, 0);
+    h.chat(a, "while muted");
+    oss_server::modules::chat::set_player_chat_mask(&mut h.zone, a, 0, 0);
+    h.chat(a, "unmuted");
+    let texts = h.texts(b);
+    let heard: Vec<&String> = texts.iter().filter(|t| t.starts_with("heard ")).collect();
+    assert_eq!(heard, ["heard public: unmuted"], "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t.contains("just to beta")),
+        "the private message was delivered: {texts:?}"
+    );
+}
+
 #[test]
 fn saved_data_survives_a_restart() {
     let src = "on('player.enter', function(p)\n  local n = tonumber(store.get('visits') or '0') + 1\n  store.set('visits', tostring(n))\n  server.message(p.pid, 'visit ' .. n)\nend)";
