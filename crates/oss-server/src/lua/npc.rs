@@ -875,6 +875,18 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
 /// The most bytes of a pack's `server/` files read for a module.
 const MAX_PACK_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Whether `[Npc] Packs` directory `name` names a pack id of its own, by
+/// [`crate::modules::npc::dialogue::pack_id`]'s rule: a feature bundle's
+/// `features/<id>/<version>` names `<id>`, any other its last part.
+fn names_pack_id(name: &str) -> bool {
+    let parts: Vec<&str> = name.trim_end_matches('/').split('/').collect();
+    let id = match parts.as_slice() {
+        ["features", id, _version] => Some(*id),
+        _ => parts.last().copied(),
+    };
+    id.is_some_and(crate::modules::extension::valid_pack_id)
+}
+
 /// One `[Npc] Packs` directory as a module sees it.
 #[derive(Clone, Debug, Default)]
 pub struct PackNpcs {
@@ -890,8 +902,21 @@ pub struct PackNpcs {
 /// Reads pack directory `dir` (named `name` in `[Npc] Packs`): its valid
 /// NPCs, as the pack checker finds them, and its places. `None` if it
 /// can't be read or is too big; the NPC module logs why when it builds the
-/// arena's world.
+/// arena's world. `None` too, with a warning, for a directory whose name is
+/// no pack id: the NPC module names it by its fallback id, which a module
+/// whose own pack or `npcs` is that id would then take as its own (#594).
 pub fn read_pack(dir: &std::path::Path, name: &str) -> Option<PackNpcs> {
+    if !names_pack_id(name) {
+        // once per folder: every module's load and reload reads the packs
+        static WARNED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+        let first = WARNED
+            .lock()
+            .map_or(true, |mut w| w.insert(name.to_owned()));
+        if first {
+            tracing::warn!(target: "lua", folder = name, "an [Npc] Packs folder whose name is no pack id: no module reads its NPCs");
+        }
+        return None;
+    }
     fn walk(
         base: &std::path::Path,
         rel: &str,
