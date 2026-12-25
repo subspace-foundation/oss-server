@@ -227,6 +227,17 @@ fn cage(map: &ArenaMap, dx: i32, dy: i32, length: i32) -> Vec<(i32, i32, i32, i3
     vec![horiz(sy), horiz(ey), vert(sx), vert(ex)]
 }
 
+/// Arena `a`'s live bricks, each with its team (`freq`), oldest first: a
+/// read-only view, empty for an arena with none or without the module.
+/// Bricks are solid only to other teams, so whoever judges a ship against
+/// the arena's walls needs to know whose each one is.
+pub fn live_bricks(zone: &Zone, a: ArenaId) -> &[Brick] {
+    zone.arenas
+        .get(a)
+        .and_then(|x| x.ext.get::<ArenaBricks>())
+        .map_or(&[], |d| d.live.as_slice())
+}
+
 fn data(zone: &mut Zone, a: ArenaId) -> Option<&mut ArenaBricks> {
     zone.arenas.get_mut(a)?.ext.get_mut::<ArenaBricks>()
 }
