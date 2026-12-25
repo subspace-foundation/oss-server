@@ -5343,8 +5343,9 @@ fn a_reward_earned_in_the_tick_its_member_moves_on_goes_to_the_earning_pack() {
     h.tick(20);
     let harbour = h.arena_of(p);
     assert_eq!(h.name_of(harbour), "harbour");
+    // the experience is the zone's, one total wherever they are
+    assert_eq!(h.xp(p), 40, "the zone's experience");
     // nothing went to the harbour pack's record
-    assert_eq!(h.xp(p), 0, "the harbour pack's experience");
     let prog = h.prog();
     assert!(
         prog.flags(&h.zone, p, "harbour.npcs").is_empty(),
@@ -5358,7 +5359,7 @@ fn a_reward_earned_in_the_tick_its_member_moves_on_goes_to_the_earning_pack() {
     );
     h.go(p, "mint");
     h.tick(2);
-    assert_eq!(h.xp(p), 40, "the mint pack's experience");
+    assert_eq!(h.xp(p), 40, "the same total in the mint");
 }
 
 #[test]
