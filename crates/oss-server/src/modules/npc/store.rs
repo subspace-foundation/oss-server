@@ -1,6 +1,7 @@
-//! The RPG layer's store: each player's lasting progress in an NPC pack,
-//! one record per player, pack and scope, in the zone's persist database
-//! (table `npc_progress`).
+//! The RPG layer's store: each player's lasting progress in the zone's
+//! persist database, their experience in the zone (table `npc_xp`) and
+//! their flags and standing in each NPC pack, one record per player, pack
+//! and scope (table `npc_progress`).
 //!
 //! - **Player.** A player is kept by name, compared without case, as the
 //!   zone's names are.
@@ -10,12 +11,17 @@
 //!   group is the arena's `General:ScoreGroup` when it is set and not
 //!   empty, else its base name ([`arena_scope`]). Standing is always the
 //!   zone's, so it is kept in the pack's [`ZONE`] record.
-//! - **Record.** Experience, the pack's player flags and its standings by
-//!   faction, as JSON, at most [`MAX_RECORD`] bytes counting the room its
-//!   experience could take ([`MAX_XP`]), so a change of flags or standing
-//!   that would make it longer is refused, and experience never is. A
-//!   stored record that doesn't read is left as it is: nothing is written
-//!   over it.
+//! - **Experience** is one total per player in the zone, at most
+//!   [`MAX_XP`], whatever pack or arena gave it ([`load_xp`], [`save_xp`]).
+//!   Records kept per pack before held experience of their own: when the
+//!   store is first opened by a zone that keeps it zone-wide, each player's
+//!   experience in those records is added to their total once ([`init`]).
+//!   The records keep that old value, which is never read again.
+//! - **Record.** The pack's player flags and its standings by faction, as
+//!   JSON, at most [`MAX_RECORD`] bytes counting the room an old experience
+//!   value could take ([`MAX_XP`]), so a change of flags or standing that
+//!   would make it longer is refused. A stored record that doesn't read is
+//!   left as it is: nothing is written over it.
 //!
 //! Nothing here resets on its own.
 //!
@@ -45,7 +51,9 @@ pub const MAX_XP: u64 = 1_000_000_000_000;
 /// A player's progress in one pack at one scope.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// Experience, at most [`MAX_XP`].
+    /// Experience the record held before experience was the zone's, at
+    /// most [`MAX_XP`]: kept as it was, and never added to or read for a
+    /// level ([`init`] has added it to the player's total).
     #[serde(default)]
     pub xp: u64,
     /// The pack's flags the player has.
@@ -102,9 +110,118 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS npc_progress (
     PRIMARY KEY (player, pack, scope)
 )";
 
-/// Makes the table, if it isn't there.
+const XP_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS npc_xp (
+    player TEXT NOT NULL PRIMARY KEY,
+    xp INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS npc_store (
+    name TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
+)";
+
+/// The `npc_store` row that says the per-pack experience was added to the
+/// players' totals.
+const XP_MERGED: &str = "xp_merged";
+
+/// Makes the tables, if they aren't there, and the first time adds each
+/// player's experience in the per-pack records to their total (warning of
+/// how many players had some). Done once: in one transaction with the row
+/// that says so, so opening the store again adds nothing.
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(SCHEMA)
+    db.execute_batch(SCHEMA)?;
+    db.execute_batch(XP_SCHEMA)?;
+    let tx = db.unchecked_transaction()?;
+    let done: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM npc_store WHERE name = ?1",
+        params![XP_MERGED],
+        |r| r.get(0),
+    )?;
+    if done == 0 {
+        let n = merge_xp(&tx)?;
+        tx.execute(
+            "INSERT INTO npc_store (name, value) VALUES (?1, '1')",
+            params![XP_MERGED],
+        )?;
+        if n > 0 {
+            tracing::warn!(target: "npc", players = n, "experience is now one total per player: their per-pack experience was added to it");
+        }
+    }
+    tx.commit()
+}
+
+/// Adds each player's experience in the per-pack records to their total;
+/// returns how many players had some. A record that doesn't read adds
+/// nothing.
+fn merge_xp(db: &Connection) -> rusqlite::Result<usize> {
+    let mut sums: BTreeMap<String, u64> = BTreeMap::new();
+    {
+        let mut q = db.prepare("SELECT player, data FROM npc_progress")?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, Value>(0)?, r.get::<_, Value>(1)?)))?;
+        for row in rows {
+            let (Value::Text(player), Value::Text(data)) = row? else {
+                continue;
+            };
+            let Ok(rec) = serde_json::from_str::<Record>(&data) else {
+                continue;
+            };
+            if rec.xp > 0 {
+                let sum = sums.entry(player).or_insert(0);
+                *sum = sum.saturating_add(rec.xp.min(MAX_XP)).min(MAX_XP);
+            }
+        }
+    }
+    for (player, sum) in &sums {
+        // a total already there that doesn't read is left as it is, as
+        // everywhere else: nothing is written over it
+        let Ok(had) = load_xp(db, player) else {
+            tracing::warn!(target: "npc", player, "per-pack experience not added: the stored total doesn't read");
+            continue;
+        };
+        save_xp(db, player, had.saturating_add(*sum).min(MAX_XP))?;
+    }
+    Ok(sums.len())
+}
+
+/// `player`'s experience in the zone: 0 for none. `Err` for a database
+/// error or a stored value that isn't a whole number from 0, which the
+/// caller leaves as it is.
+pub fn load_xp(db: &Connection, player: &str) -> Result<u64, String> {
+    let row: Option<Value> = db
+        .query_row(
+            "SELECT xp FROM npc_xp WHERE player = ?1",
+            params![player],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e.to_string()),
+        })?;
+    match row {
+        None => Ok(0),
+        Some(Value::Integer(n)) => u64::try_from(n)
+            .map(|n| n.min(MAX_XP))
+            .map_err(|_| format!("experience {n} is below 0")),
+        Some(other) => Err(format!(
+            "its experience is {:?}, not a number",
+            other.data_type()
+        )),
+    }
+}
+
+/// Writes `xp` as `player`'s experience in the zone; 0 deletes it.
+pub fn save_xp(db: &Connection, player: &str, xp: u64) -> rusqlite::Result<()> {
+    let xp = xp.min(MAX_XP);
+    if xp == 0 {
+        db.execute("DELETE FROM npc_xp WHERE player = ?1", params![player])?;
+    } else {
+        db.execute(
+            "INSERT INTO npc_xp (player, xp) VALUES (?1, ?2)
+             ON CONFLICT (player) DO UPDATE SET xp = excluded.xp",
+            params![player, i64::try_from(xp).unwrap_or(i64::MAX)],
+        )?;
+    }
+    Ok(())
 }
 
 /// Every record of `player` (a [`player_key`]), and the keys of those that
@@ -377,6 +494,98 @@ mod tests {
             bad.into_iter().collect::<Vec<_>>(),
             vec![key("arena:dock"), key(ZONE)]
         );
+    }
+
+    fn put(db: &Connection, player: &str, scope: &str, pack: &str, xp: u64) {
+        let rec = Record {
+            xp,
+            ..Record::default()
+        };
+        let k = Key {
+            pack: pack.into(),
+            scope: scope.into(),
+        };
+        save(db, player, &k, &rec, &rec.encode().expect("short")).expect("saved");
+    }
+
+    #[test]
+    fn experience_round_trips_and_stops_at_the_most() {
+        let db = db();
+        assert_eq!(load_xp(&db, "lamp-pilot"), Ok(0));
+        save_xp(&db, "lamp-pilot", 250).expect("saved");
+        assert_eq!(load_xp(&db, "lamp-pilot"), Ok(250));
+        save_xp(&db, "lamp-pilot", MAX_XP + 5).expect("saved");
+        assert_eq!(load_xp(&db, "lamp-pilot"), Ok(MAX_XP));
+        save_xp(&db, "lamp-pilot", 0).expect("deleted");
+        let rows: i64 = db
+            .query_row("SELECT COUNT(*) FROM npc_xp", [], |r| r.get(0))
+            .expect("counted");
+        assert_eq!(rows, 0);
+        db.execute("INSERT INTO npc_xp VALUES ('dock-pilot', 'lots')", [])
+            .expect("inserted");
+        assert!(load_xp(&db, "dock-pilot").is_err());
+        db.execute("INSERT INTO npc_xp VALUES ('quay-pilot', -3)", [])
+            .expect("inserted");
+        assert!(load_xp(&db, "quay-pilot").is_err());
+    }
+
+    #[test]
+    fn per_pack_experience_is_added_to_the_total_once() {
+        // a database as a zone that kept experience per pack left it
+        let db = Connection::open_in_memory().expect("an in-memory database");
+        db.execute_batch(SCHEMA).expect("the old table");
+        put(&db, "lamp-pilot", ZONE, "lantern-run", 120);
+        put(&db, "lamp-pilot", "arena:turf", "lantern-run", 30);
+        put(&db, "lamp-pilot", ZONE, "dock.npcs", 50);
+        put(&db, "dock-pilot", ZONE, "dock.npcs", MAX_XP);
+        put(&db, "dock-pilot", ZONE, "lantern-run", 9);
+        db.execute(
+            "INSERT INTO npc_progress VALUES ('lamp-pilot', 'quay.npcs', 'zone', 'not json')",
+            [],
+        )
+        .expect("inserted");
+        init(&db).expect("opened");
+        assert_eq!(load_xp(&db, "lamp-pilot"), Ok(200));
+        assert_eq!(load_xp(&db, "dock-pilot"), Ok(MAX_XP), "clamped");
+        // the records keep their old value
+        let (recs, bad) = load(&db, "lamp-pilot").expect("loaded");
+        assert_eq!(recs.values().map(|r| r.xp).sum::<u64>(), 200);
+        assert_eq!(bad.len(), 1);
+        // opening it again adds nothing
+        save_xp(&db, "lamp-pilot", 210).expect("a later gain");
+        init(&db).expect("opened again");
+        assert_eq!(load_xp(&db, "lamp-pilot"), Ok(210));
+    }
+
+    #[test]
+    fn the_merge_leaves_a_total_that_does_not_read_as_it_is() {
+        let db = Connection::open_in_memory().expect("an in-memory database");
+        db.execute_batch(SCHEMA).expect("the old table");
+        db.execute_batch(XP_SCHEMA).expect("the total's table");
+        put(&db, "lamp-pilot", ZONE, "lantern-run", 120);
+        put(&db, "dock-pilot", ZONE, "lantern-run", 30);
+        db.execute("INSERT INTO npc_xp VALUES ('lamp-pilot', 'lots')", [])
+            .expect("inserted");
+        init(&db).expect("opened");
+        let kept: String = db
+            .query_row(
+                "SELECT xp FROM npc_xp WHERE player = 'lamp-pilot'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the row");
+        assert_eq!(kept, "lots");
+        assert_eq!(load_xp(&db, "dock-pilot"), Ok(30), "the others are added");
+    }
+
+    #[test]
+    fn a_new_store_merges_nothing_and_still_marks_it_done() {
+        let db = db();
+        put(&db, "lamp-pilot", ZONE, "lantern-run", 40);
+        // records written after the merge hold no experience of their own;
+        // one that does (as here) is not added by a later opening
+        init(&db).expect("opened again");
+        assert_eq!(load_xp(&db, "lamp-pilot"), Ok(0));
     }
 
     #[test]
