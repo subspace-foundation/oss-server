@@ -17,6 +17,12 @@
 //!   store is first opened by a zone that keeps it zone-wide, each player's
 //!   experience in those records is added to their total once ([`init`]).
 //!   The records keep that old value, which is never read again.
+//! - **Record times** are one best (lowest) time per player and board in
+//!   the zone (table `npc_records`), whatever pack's quest or arena kept it,
+//!   as npc.md's "Lasting results" says ([`save_record`], [`load_records`]).
+//!   The quest host kept them in its per-pack quest state before: the first
+//!   time its tables are made, each player's times there are folded in,
+//!   lowest winning, and taken out of that state ([`quest_init`]).
 //! - **Record.** The pack's player flags and its standings by faction, as
 //!   JSON, at most [`MAX_RECORD`] bytes counting the room an old experience
 //!   value could take ([`MAX_XP`]), so a change of flags or standing that
@@ -324,11 +330,116 @@ const QUEST_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS npc_quest_state (
     pack TEXT NOT NULL,
     data TEXT NOT NULL,
     PRIMARY KEY (player, pack)
+);
+CREATE TABLE IF NOT EXISTS npc_records (
+    player TEXT NOT NULL,
+    board TEXT NOT NULL,
+    ms INTEGER NOT NULL,
+    PRIMARY KEY (player, board)
+);
+CREATE TABLE IF NOT EXISTS npc_store (
+    name TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
 )";
 
-/// Makes the quest host's table, if it isn't there.
+/// The `npc_store` row that says the record times in the quest state were
+/// folded into `npc_records`.
+const RECORDS_MERGED: &str = "records_merged";
+
+/// Makes the quest host's tables, if they aren't there, and the first time
+/// folds each player's record times in their per-pack quest state into
+/// their zone-wide times, the lowest winning (warning of how many players
+/// had some). Done once: in one transaction with the row that says so and
+/// with taking the times out of the quest state, so a crash part way leaves
+/// all of it as it was, and opening the store again folds nothing.
 pub fn quest_init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(QUEST_SCHEMA)
+    db.execute_batch(QUEST_SCHEMA)?;
+    let tx = db.unchecked_transaction()?;
+    let done: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM npc_store WHERE name = ?1",
+        params![RECORDS_MERGED],
+        |r| r.get(0),
+    )?;
+    if done == 0 {
+        let n = fold_records(&tx)?;
+        tx.execute(
+            "INSERT INTO npc_store (name, value) VALUES (?1, '1')",
+            params![RECORDS_MERGED],
+        )?;
+        if n > 0 {
+            tracing::warn!(target: "npc", players = n, "record times are now the zone's: each player's best on a board in any pack is kept once");
+        }
+    }
+    tx.commit()
+}
+
+/// Folds every `records` member of the quest state into `npc_records`
+/// (lowest winning, so folding twice changes nothing) and takes it out of
+/// that state; returns how many players had a time. A stored value that
+/// doesn't read, or a time that isn't a whole number from 0, is left as it
+/// is.
+fn fold_records(db: &Connection) -> rusqlite::Result<usize> {
+    let mut rows = Vec::new();
+    {
+        let mut q = db.prepare("SELECT player, pack, data FROM npc_quest_state")?;
+        let it = q.query_map([], |r| {
+            Ok((
+                r.get::<_, Value>(0)?,
+                r.get::<_, Value>(1)?,
+                r.get::<_, Value>(2)?,
+            ))
+        })?;
+        for row in it {
+            if let (Value::Text(player), Value::Text(pack), Value::Text(data)) = row? {
+                rows.push((player, pack, data));
+            }
+        }
+    }
+    let mut players = std::collections::BTreeSet::new();
+    for (player, pack, data) in rows {
+        let Ok(serde_json::Value::Object(mut state)) = serde_json::from_str(&data) else {
+            continue;
+        };
+        let Some(records) = state.remove("records") else {
+            continue;
+        };
+        for (board, ms) in records.as_object().into_iter().flatten() {
+            if let Some(ms) = ms.as_i64().filter(|&ms| ms >= 0) {
+                save_record(db, &player, board, ms)?;
+                players.insert(player.clone());
+            }
+        }
+        let data = serde_json::Value::Object(state).to_string();
+        save_quest_state(db, &player, &pack, &data)?;
+    }
+    Ok(players.len())
+}
+
+/// Keeps `ms` as `player`'s best time on `board` if it beats the one stored
+/// (or none is): the lower wins, and a tie keeps the one stored.
+pub fn save_record(db: &Connection, player: &str, board: &str, ms: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO npc_records (player, board, ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT (player, board) DO UPDATE SET ms = MIN(ms, excluded.ms)",
+        params![player, board, ms],
+    )?;
+    Ok(())
+}
+
+/// `player`'s best time on each board, in milliseconds. A stored time that
+/// isn't a whole number is left out.
+pub fn load_records(db: &Connection, player: &str) -> rusqlite::Result<BTreeMap<String, i64>> {
+    let mut q = db.prepare("SELECT board, ms FROM npc_records WHERE player = ?1")?;
+    let rows = q.query_map(params![player], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Value>(1)?))
+    })?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        if let (board, Value::Integer(ms)) = row? {
+            out.insert(board, ms);
+        }
+    }
+    Ok(out)
 }
 
 /// What is stored of `player` (a [`player_key`]) in `pack` for the quest
@@ -598,5 +709,84 @@ mod tests {
         assert_eq!(got, Some(serde_json::json!({"quests": {}})));
         save_quest_state(&db, "lamp-pilot", "quay.npcs", "[1]").expect("saved");
         assert!(load_quest_state(&db, "lamp-pilot", "quay.npcs").is_err());
+    }
+
+    fn quest_db() -> Connection {
+        let db = Connection::open_in_memory().expect("an in-memory database");
+        db.execute_batch(QUEST_SCHEMA).expect("the tables");
+        db
+    }
+
+    fn state(db: &Connection, player: &str, pack: &str) -> serde_json::Value {
+        load_quest_state(db, player, pack)
+            .expect("read")
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn two_packs_legacy_times_fold_once_into_the_zone_s_lowest_winning() {
+        let db = quest_db();
+        let alpha = r#"{"quests": {"lap": "done"}, "records": {"time": 900, "loop": 40}}"#;
+        let beta = r#"{"quests": {"sprint": "done"}, "records": {"time": 500, "bad": -1}}"#;
+        save_quest_state(&db, "dock-pilot", "alpha.npcs", alpha).expect("saved");
+        save_quest_state(&db, "dock-pilot", "beta.npcs", beta).expect("saved");
+        save_quest_state(&db, "other-pilot", "alpha.npcs", "[1]").expect("saved");
+        quest_init(&db).expect("folded");
+        let got = load_records(&db, "dock-pilot").expect("read");
+        assert_eq!(
+            got,
+            BTreeMap::from([("loop".into(), 40), ("time".into(), 500)])
+        );
+        // taken out of the quest state, the rest left as it was
+        assert_eq!(
+            state(&db, "dock-pilot", "alpha.npcs"),
+            serde_json::json!({"quests": {"lap": "done"}})
+        );
+        assert_eq!(
+            state(&db, "dock-pilot", "beta.npcs")["records"],
+            serde_json::Value::Null
+        );
+        // a stored value that doesn't read is left as it is
+        assert!(load_quest_state(&db, "other-pilot", "alpha.npcs").is_err());
+        // opening again folds nothing: a time put back in the state stays there
+        save_quest_state(
+            &db,
+            "dock-pilot",
+            "alpha.npcs",
+            r#"{"records": {"time": 1}}"#,
+        )
+        .expect("saved");
+        quest_init(&db).expect("opened");
+        assert_eq!(load_records(&db, "dock-pilot").expect("read")["time"], 500);
+    }
+
+    #[test]
+    fn a_fold_cut_short_and_run_again_changes_nothing() {
+        // as if a fold wrote the zone's times and stopped before the quest
+        // state was saved again (its transaction undoes that, but folding is
+        // lowest-wins all the same)
+        let db = quest_db();
+        let alpha = r#"{"records": {"time": 900}}"#;
+        let beta = r#"{"records": {"time": 500}}"#;
+        save_quest_state(&db, "dock-pilot", "alpha.npcs", alpha).expect("saved");
+        save_quest_state(&db, "dock-pilot", "beta.npcs", beta).expect("saved");
+        save_record(&db, "dock-pilot", "time", 500).expect("saved");
+        assert_eq!(fold_records(&db).expect("folded"), 1);
+        assert_eq!(fold_records(&db).expect("folded"), 0);
+        assert_eq!(
+            load_records(&db, "dock-pilot").expect("read"),
+            BTreeMap::from([("time".into(), 500)])
+        );
+    }
+
+    #[test]
+    fn a_time_is_kept_only_when_it_beats_the_stored_one() {
+        let db = quest_db();
+        save_record(&db, "dock-pilot", "time", 900).expect("saved");
+        save_record(&db, "dock-pilot", "time", 1200).expect("saved");
+        assert_eq!(load_records(&db, "dock-pilot").expect("read")["time"], 900);
+        save_record(&db, "dock-pilot", "time", 700).expect("saved");
+        assert_eq!(load_records(&db, "dock-pilot").expect("read")["time"], 700);
+        assert!(load_records(&db, "other-pilot").expect("read").is_empty());
     }
 }

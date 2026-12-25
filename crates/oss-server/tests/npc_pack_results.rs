@@ -593,27 +593,56 @@ fn seed(h: &H, name: &str, pack: &str, data: serde_json::Value) {
     .expect("saved");
 }
 
+/// `name`'s best time on each board, as the zone keeps it.
+fn times(h: &H, name: &str) -> std::collections::BTreeMap<String, i64> {
+    persist::with_db(&h.zone, |db| {
+        store::quest_init(db)?;
+        store::load_records(db, name)
+    })
+    .expect("persist")
+    .expect("read")
+}
+
 #[test]
-fn two_packs_boards_of_one_name_keep_two_times_across_a_visit() {
+fn legacy_times_two_packs_kept_fold_into_one_best_for_the_zone() {
     let mut h = H::new();
-    seed(
-        &h,
-        "dock-pilot",
-        BETA,
-        serde_json::json!({"records": {"time": 5000}}),
-    );
+    // as a server before this stored them: in each pack's quest state, the
+    // quest host's tables made but the times not yet folded
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch(
+            "CREATE TABLE npc_quest_state (player TEXT NOT NULL, pack TEXT NOT NULL, \
+             data TEXT NOT NULL, PRIMARY KEY (player, pack))",
+        )?;
+        store::save_quest_state(db, "dock-pilot", ALPHA, r#"{"records": {"time": 900}}"#)?;
+        store::save_quest_state(
+            db,
+            "dock-pilot",
+            BETA,
+            r#"{"records": {"time": 500, "loop": 70}}"#,
+        )
+    })
+    .expect("persist")
+    .expect("saved");
     let p = h.join("dock-pilot", "duo");
     h.go(p, "solo");
-    let beta = h.stored("dock-pilot", BETA);
-    assert_eq!(beta["records"]["time"], 5000, "{beta}");
-    let alpha = h.stored("dock-pilot", ALPHA);
-    assert_eq!(alpha["records"].get("time"), None, "{alpha}");
-    // each pack's quest keeps its time on its own board
-    h.go(p, "duo");
-    h.start_quest(p, "lap");
-    h.tick(150);
+    assert_eq!(
+        times(&h, "dock-pilot"),
+        [("loop".to_owned(), 70), ("time".to_owned(), 500)].into()
+    );
+    assert_eq!(h.stored("dock-pilot", ALPHA).get("records"), None);
+    assert_eq!(h.stored("dock-pilot", BETA).get("records"), None);
+}
+
+#[test]
+fn overlapping_runs_of_two_packs_quests_keep_one_best_on_their_board() {
+    let mut h = H::new();
+    let p = h.join("dock-pilot", "duo");
+    // beta's two-second sprint starts first; alpha's one-second lap
+    // finishes first, and its time is the best on `time`
     h.start_quest(p, "sprint");
-    h.tick(250);
+    h.tick(20);
+    h.start_quest(p, "lap");
+    h.tick(300);
     let states = npc::quest::states(&h.zone, p);
     assert_eq!(
         states.get("lap").map(String::as_str),
@@ -625,40 +654,21 @@ fn two_packs_boards_of_one_name_keep_two_times_across_a_visit() {
         Some("done"),
         "{states:?}"
     );
+    let best = times(&h, "dock-pilot")["time"];
+    assert!((1000..1500).contains(&best), "the lap's time: {best}");
+    // one best for the zone: an arena running only alpha has it too, and a
+    // slower lap there doesn't replace it
     h.go(p, "solo");
-    let alpha = h.stored("dock-pilot", ALPHA);
-    let lap = alpha["records"]["time"].as_i64().expect("the lap's time");
-    assert!((1000..2000).contains(&lap), "{alpha}");
-    let beta = h.stored("dock-pilot", BETA);
-    let sprint = beta["records"]["time"].as_i64().expect("the sprint's time");
-    assert!((2000..3000).contains(&sprint), "{beta}");
-    // removing the first pack leaves the second pack's time where it was
+    h.start_quest(p, "lap");
+    h.tick(150);
+    assert_eq!(times(&h, "dock-pilot")["time"], best);
+    // removing a pack moves no time
     h.duo_runs(&[BETA]);
     h.go(p, "duo");
-    h.go(p, "solo");
-    assert_eq!(h.stored("dock-pilot", BETA)["records"]["time"], sprint);
-    assert_eq!(h.stored("dock-pilot", ALPHA)["records"]["time"], lap);
-}
-
-#[test]
-fn a_time_both_packs_kept_under_one_name_stays_with_each() {
-    let mut h = H::new();
-    seed(
-        &h,
-        "dock-pilot",
-        ALPHA,
-        serde_json::json!({"records": {"time": 9000}}),
-    );
-    seed(
-        &h,
-        "dock-pilot",
-        BETA,
-        serde_json::json!({"records": {"time": 5000}}),
-    );
-    let p = h.join("dock-pilot", "duo");
-    h.go(p, "solo");
-    assert_eq!(h.stored("dock-pilot", ALPHA)["records"]["time"], 9000);
-    assert_eq!(h.stored("dock-pilot", BETA)["records"]["time"], 5000);
+    assert_eq!(times(&h, "dock-pilot")["time"], best);
+    // nor is it in any pack's quest state
+    assert_eq!(h.stored("dock-pilot", ALPHA).get("records"), None);
+    assert_eq!(h.stored("dock-pilot", BETA).get("records"), None);
 }
 
 #[test]
