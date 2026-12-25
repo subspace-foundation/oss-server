@@ -139,8 +139,8 @@ pub trait Progression: Send + Sync {
     /// player in an arena with NPCs on every tick, so it should be a lookup,
     /// not a calculation.
     fn level(&self, zone: &Zone, player: PlayerId) -> i64;
-    /// `player`'s experience in their arena's pack, if this keeps it; the
-    /// default keeps none.
+    /// `player`'s experience, one total in the zone whatever pack gave it,
+    /// if this keeps it; the default keeps none.
     fn xp(&self, _zone: &Zone, _player: PlayerId) -> Option<u64> {
         None
     }
@@ -237,8 +237,9 @@ pub fn unit_of(n: usize) -> Option<u16> {
 }
 
 /// The pack id of a world built from the pack directories `packs`, which
-/// keys its players' progress (XP, flags, standings, quest state, the HUD
-/// track): that of the first directory, when it is a pack id, else
+/// keys its players' progress (flags, standings, quest state, the HUD
+/// track; experience is one total in the zone, kept by no pack): that of
+/// the first directory, when it is a pack id, else
 /// [`FALLBACK_PACK_ID`]. A feature bundle's folder,
 /// `features/<id>/<version>`, gives its feature id, so the id stays the same
 /// across the feature's updates; any other directory gives its last part.

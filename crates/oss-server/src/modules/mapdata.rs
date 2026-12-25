@@ -4,6 +4,12 @@
 //! (`General:Map` on the level search path) and big objects are expanded the
 //! way the server-side reference does. eLVL regions are kept for region
 //! tracking (see `game`).
+//!
+//! The map is loaded when the arena is created and kept until it is
+//! destroyed, as ASSS does and as `mapnewsdl` serves it to clients: a
+//! config change doesn't load it again, since that would drop the bricks
+//! drawn into it and could leave the server with a different map from the
+//! one its players downloaded.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,9 +28,13 @@ use super::arenaman::{ArenaAction, ArenaActionKind};
 /// An arena's parsed map.
 #[derive(Clone)]
 pub struct ArenaMap {
-    /// The 1024x1024 grid with big objects expanded.
+    /// The 1024x1024 grid with big objects expanded, and bricks drawn in
+    /// ([`ArenaMap::do_brick`]).
     pub grid: Arc<TileGrid>,
-    /// [`oss_proto::checksum::map_crc32`] of the grid.
+    /// The grid as loaded, without bricks: what a lifted brick gives back.
+    base: Arc<TileGrid>,
+    /// [`oss_proto::checksum::map_crc32`] of the grid as loaded (bricks
+    /// don't change it).
     pub crc: u32,
     /// Number of turf (static) flags in the map.
     pub turf_flags: usize,
@@ -88,8 +98,10 @@ impl ArenaMap {
             }
         };
         let crc = oss_proto::checksum::map_crc32(grid.cells());
+        let grid = Arc::new(grid);
         Self {
-            grid: Arc::new(grid),
+            base: grid.clone(),
+            grid,
             crc,
             turf_flags,
             regions: Arc::new(regions),
@@ -156,8 +168,8 @@ pub struct MapDataModule;
 impl Module for MapDataModule {
     fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         zone.on::<ArenaAction>(me, Scope::Global, |z, ev| match ev.action {
+            // once, as mapnewsdl serves it: a reload drops bricks, diverges from clients
             ArenaActionKind::Create => load(z, ev.arena),
-            ArenaActionKind::ConfChanged => load(z, ev.arena),
             ArenaActionKind::Destroy => {
                 if let Some(a) = z.arenas.get_mut(ev.arena) {
                     a.ext.remove::<ArenaMap>();
@@ -227,16 +239,32 @@ impl ArenaMap {
     }
 
     /// ASSS `DoBrick`: places (or clears) a horizontal or vertical brick.
+    ///
+    /// Unlike ASSS, a brick is drawn only over tiles that are empty in the
+    /// map as loaded, and clearing one gives back the map's own tile: a
+    /// brick laid across a wall (by `brickwriter`, say) leaves the wall
+    /// there when it goes. ASSS writes the brick over any tile and clears
+    /// it to empty, opening the wall on the server's map.
     pub fn do_brick(&mut self, drop: bool, x1: i32, y1: i32, x2: i32, y2: i32) {
-        let tile = if drop { TILE_BRICK } else { 0 };
         if x1 == x2 {
             for y in y1..=y2 {
-                self.set_tile(x1, y, tile);
+                self.brick_tile(drop, x1, y);
             }
         } else if y1 == y2 {
             for x in x1..=x2 {
-                self.set_tile(x, y1, tile);
+                self.brick_tile(drop, x, y1);
             }
+        }
+    }
+
+    /// One tile of [`ArenaMap::do_brick`]: the map's own tile, where it has
+    /// one, is neither covered nor cleared.
+    fn brick_tile(&mut self, drop: bool, x: i32, y: i32) {
+        if (0..1024).contains(&x)
+            && (0..1024).contains(&y)
+            && self.base.get(x as u32, y as u32) == 0
+        {
+            self.set_tile(x, y, if drop { TILE_BRICK } else { 0 });
         }
     }
 }
