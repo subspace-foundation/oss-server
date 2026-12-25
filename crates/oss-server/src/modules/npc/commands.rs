@@ -13,6 +13,7 @@
 //! - `?npc resetprogress <pack> [zone|arena] [confirm]`: clears every
 //!   player's progress in a pack (the `rpg` module's records): its
 //!   zone-wide records with its standing, or the sender's arena group's.
+//!   Experience is the zone's, not a pack's, so it stays.
 //!   With no scope named, it is the one the pack keeps in the sender's
 //!   arena, which must run it; a pack no arena runs and with no records is
 //!   refused. Without `confirm` it says what it would clear and changes
@@ -47,7 +48,7 @@ fn queue_help() -> String {
 
 static NPC_HELP: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n> | resetprogress <pack> [zone|arena] [confirm]\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\nresetprogress clears every player's progress in a pack: without confirm it only says what it would clear; confirm needs zone or arena named.\n",
+        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n> | resetprogress <pack> [zone|arena] [confirm]\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\nresetprogress clears every player's progress in a pack (its flags and standing; experience is the zone's and stays): without confirm it only says what it would clear; confirm needs zone or arena named.\n",
         queue_help()
     )
 });

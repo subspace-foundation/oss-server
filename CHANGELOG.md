@@ -138,6 +138,12 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **NPC hit estimates see the arena's bricks as they stand**
+  (oss-server#621). With `Brick:CountBricksAsWalls`, an NPC's shots in the
+  estimate are now stopped by the arena's live bricks, and no longer by
+  bricks long gone. Before, the first estimate for a map kept the walls of
+  that moment, bricks included, for every arena with that map until the
+  zone restarted.
 - **Feature bundles: a module's settings check uses the zone's own load
   limits** (oss-server#600). The throwaway load that checks a bundle's
   settings now gives the main chunk the same 1 s backstop as the zone's real

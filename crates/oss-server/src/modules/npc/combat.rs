@@ -66,8 +66,11 @@
 //! NPCs' shots are told from players' by the projectile, not by its owner's
 //! pid, which a real player may be given once the NPC's fake is freed.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
+
+use oss_formats::lvl::TileGrid;
 
 use oss_proto::Packet;
 use oss_proto::position::{C2SPosition, status, weapon_type};
@@ -176,8 +179,17 @@ pub struct Strike {
 
 /// An arena's oss-sim copy, built at the first shot near an NPC or by an
 /// NPC.
+///
+/// Its tile map follows the arena's: bricks are drawn into and out of the
+/// arena's grid (`Brick:CountBricksAsWalls`), and [`Tap::sync`] brings them
+/// into the copy wherever its projectiles move: before each step, and in
+/// [`Tap::fire`], which flies a player's shot over the packet's age at once.
 pub struct Tap {
     sim: oss_sim::World,
+    /// The arena's grid the copy's tile map was made from. Holding it keeps
+    /// the arena from changing it in place ([`super::super::mapdata::ArenaMap::set_tile`]
+    /// copies a shared grid first), so the same grid means the same tiles.
+    grid: Arc<TileGrid>,
     /// The projectiles NPCs fired, by id (and the shrapnel of their bombs).
     npcs: BTreeSet<u32>,
 }
@@ -191,29 +203,53 @@ fn settings(zone: &Zone, p: PlayerId) -> Option<ArenaSettings> {
     Some(ArenaSettings::from_client_settings(&cs))
 }
 
-/// The tile maps of arenas with a tap, by map checksum, shared: each
-/// distinct map is kept for the life of the process, as anticheat's are.
-#[derive(Default)]
-struct TapMaps(HashMap<u32, TileMap>);
+/// `arena`'s grid as it is now, bricks included.
+pub fn arena_grid(zone: &Zone, arena: ArenaId) -> Option<Arc<TileGrid>> {
+    super::super::mapdata::arena_map(zone, arena).map(|m| m.grid.clone())
+}
 
 impl Tap {
     /// The copy of `arena`, with the settings player `p` has there.
     pub fn new(zone: &mut Zone, arena: ArenaId, p: PlayerId) -> Option<Tap> {
-        let (crc, grid) = {
-            let m = super::super::mapdata::arena_map(zone, arena)?;
-            (m.crc, m.grid.clone())
-        };
+        let grid = arena_grid(zone, arena)?;
         let settings = settings(zone, p)?;
-        let maps = zone.res.get_or_default::<TapMaps>();
-        let map = maps
-            .0
-            .entry(crc)
-            .or_insert_with(|| TileMap::from_cells(grid.cells()))
-            .clone();
-        Some(Tap {
-            sim: oss_sim::World::new(map, settings, 0),
+        Some(Tap::of_grid(grid, settings))
+    }
+
+    /// A copy of the arena whose grid is `grid`.
+    fn of_grid(grid: Arc<TileGrid>, settings: ArenaSettings) -> Tap {
+        Tap {
+            sim: oss_sim::World::new(TileMap::from_cells(grid.cells()), settings, 0),
+            grid,
             npcs: BTreeSet::new(),
-        })
+        }
+    }
+
+    /// Brings the arena's grid, as `grid` is now, into the copy. Nothing to
+    /// do while the arena's grid is the one the copy has (a pointer compare);
+    /// after a brick changed it, the changed tiles are written in.
+    pub fn sync(&mut self, grid: &Arc<TileGrid>) {
+        if Arc::ptr_eq(&self.grid, grid) {
+            return;
+        }
+        // Both are 1024x1024. A row at a time, so the rows a brick missed
+        // cost a memcmp.
+        let rows = self
+            .grid
+            .cells()
+            .chunks(1024)
+            .zip(grid.cells().chunks(1024));
+        for (y, (a, b)) in rows.enumerate() {
+            if a == b {
+                continue;
+            }
+            for (x, (&was, &is)) in a.iter().zip(b).enumerate() {
+                if was != is {
+                    self.sim.map.set(x as i32, y as i32, is);
+                }
+            }
+        }
+        self.grid = Arc::clone(grid);
     }
 
     /// Recreates a shot an NPC's fake `p` sent (`pos`, from
@@ -221,7 +257,8 @@ impl Tap {
     /// players, not NPCs.
     pub fn fire_npc(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition) {
         let before: BTreeSet<u32> = self.sim.projectiles.iter().map(|p| p.id).collect();
-        self.fire(p, ship, freq, pos, 0);
+        // no age: nothing flies until the next step, which syncs first
+        self.fire_at(p, ship, freq, pos, 0);
         let new: Vec<u32> = self
             .sim
             .projectiles
@@ -246,8 +283,24 @@ impl Tap {
     }
 
     /// Recreates the shot `pos` fired by player `p` in `ship` (0–7) on
-    /// `freq`, `age` ticks ago (the packet's age: see the module docs).
-    pub fn fire(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition, age: u32) {
+    /// `freq`, `age` ticks ago (the packet's age: see the module docs), in
+    /// the arena whose grid is now `grid`. The shot flies its age at once,
+    /// so the copy takes the arena's bricks in first.
+    pub fn fire(
+        &mut self,
+        grid: &Arc<TileGrid>,
+        p: PlayerId,
+        ship: u8,
+        freq: u16,
+        pos: &C2SPosition,
+        age: u32,
+    ) {
+        self.sync(grid);
+        self.fire_at(p, ship, freq, pos, age);
+    }
+
+    /// [`Tap::fire`] against the copy's walls as they are.
+    fn fire_at(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition, age: u32) {
         let Some(w) = remote_weapon(pos) else {
             return;
         };
@@ -825,13 +878,16 @@ fn take_shot(
             None => return false,
         }
     };
+    let Some(grid) = arena_grid(zone, arena) else {
+        return false;
+    };
     super::with(zone, |n| {
         if let Some(st) = n.arenas.get_mut(&arena) {
             if let Some(t) = new {
                 st.tap.get_or_insert(t);
             }
             if let Some(t) = st.tap.as_mut() {
-                t.fire(p, ship, freq, pos, age);
+                t.fire(&grid, p, ship, freq, pos, age);
             }
         }
     });
@@ -995,11 +1051,83 @@ mod tests {
 
     /// A copy with no walls and the default settings.
     fn open_tap() -> Tap {
-        let map = TileMap::from_cells(&vec![0u8; 1024 * 1024]);
-        Tap {
-            sim: oss_sim::World::new(map, ArenaSettings::default(), 0),
-            npcs: BTreeSet::new(),
+        Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default())
+    }
+
+    /// Who an NPC's shot due east from (1000, 1000) strikes, with a player
+    /// at (1100, 1000).
+    fn struck_east(tap: &mut Tap) -> Vec<i64> {
+        tap.fire_npc(PlayerId(5), 0, 9999, &shot(1000, 1000, 10));
+        let victims = vec![victim(1, (1100, 1000), 0)];
+        let targets = vec![target(0, (2000, 2000), vec![])];
+        let mut struck = Vec::new();
+        for _ in 0..200 {
+            struck.extend(tap.step(&targets, &victims).struck);
         }
+        struck.iter().map(|s| s.pid).collect()
+    }
+
+    /// The hit estimates follow the arena's bricks: a brick between an NPC
+    /// and a player blocks the shot, and once lifted it doesn't. Another
+    /// arena on the same map doesn't see the first arena's brick.
+    #[test]
+    fn the_copy_follows_the_arenas_bricks() {
+        use super::super::super::mapdata::ArenaMap;
+        let mut here = ArenaMap::from_bytes(&[]);
+        let there = here.clone();
+        let mut tap = Tap::of_grid(here.grid.clone(), ArenaSettings::default());
+        let mut other = Tap::of_grid(there.grid.clone(), ArenaSettings::default());
+        assert_eq!(struck_east(&mut tap), vec![1], "open");
+
+        // a vertical brick at x tile 65 (pixels 1040-1055), between them
+        here.do_brick(true, 65, 60, 65, 65);
+        tap.sync(&here.grid);
+        other.sync(&there.grid);
+        assert!(struck_east(&mut tap).is_empty(), "the brick blocks it");
+        assert_eq!(struck_east(&mut other), vec![1], "not in the other arena");
+
+        here.do_brick(false, 65, 60, 65, 65);
+        tap.sync(&here.grid);
+        assert_eq!(struck_east(&mut tap), vec![1], "lifted");
+    }
+
+    /// Whether a player's shot due east from (1000, 1000), `age` ticks old,
+    /// hits the NPC at (1100, 1000), fired in the arena whose grid is
+    /// `grid`. Nothing syncs the copy but [`Tap::fire`].
+    fn player_hits_east(tap: &mut Tap, grid: &Arc<TileGrid>, age: u32) -> bool {
+        tap.fire(grid, PlayerId(7), 0, 0, &shot(1000, 1000, 10), age);
+        let targets = vec![target(0, (1100, 1000), vec![])];
+        let mut hits = Vec::new();
+        for _ in 0..200 {
+            if tap.in_flight() == 0 {
+                break;
+            }
+            // the step's own sync is the caller's, in `step_world`
+            hits.extend(tap.step(&targets, &[]).hits);
+        }
+        !hits.is_empty()
+    }
+
+    /// A player's shot, flown over its packet's age as it is fired, meets
+    /// the arena's bricks as they are, though nothing was in flight when
+    /// they changed: a new brick stops it, a lifted one doesn't.
+    #[test]
+    fn an_aged_shot_meets_the_arenas_bricks_as_they_are() {
+        use super::super::super::mapdata::ArenaMap;
+        let mut m = ArenaMap::from_bytes(&[]);
+        let mut tap = Tap::of_grid(m.grid.clone(), ArenaSettings::default());
+        assert!(player_hits_east(&mut tap, &m.grid, 30), "open");
+        // the brick is 40 px out: a 30-tick-old shot has passed it
+        m.do_brick(true, 65, 60, 65, 65);
+        assert!(
+            !player_hits_east(&mut tap, &m.grid, 30),
+            "a new brick stops it"
+        );
+        m.do_brick(false, 65, 60, 65, 65);
+        assert!(
+            player_hits_east(&mut tap, &m.grid, 30),
+            "a lifted brick doesn't"
+        );
     }
 
     fn shot(x: i16, y: i16, rotation: i8) -> C2SPosition {
@@ -1033,7 +1161,7 @@ mod tests {
         }
         assert_eq!(struck.iter().map(|s| s.pid).collect::<Vec<_>>(), vec![1]);
         // the fake is freed and a real player gets pid 5
-        tap.fire(pid, 0, 0, &shot(1000, 1200, 10), 0);
+        tap.fire_at(pid, 0, 0, &shot(1000, 1200, 10), 0);
         let victims = vec![victim(1, (1100, 1200), 1)];
         let targets = vec![target(0, (1100, 1200), vec![])];
         let (mut struck, mut hits) = (Vec::new(), Vec::new());
