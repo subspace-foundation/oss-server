@@ -106,6 +106,32 @@ on_enter = [ { do = "complete" } ]
 on_complete = [ { do = "set_flag", flag = "pass" }, { do = "standing", faction = "dock", amount = 5 } ]
 "#;
 
+/// The first pack's quest that keeps a time on its `time` board.
+const LAP: &str = r#"format = 1
+id = "lap"
+name = "Lap"
+repeat = "always"
+start = { on = "signal", name = "lap" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "record", board = "time" } ]
+"#;
+
+/// The second pack's quest that keeps a time on a `time` board of its own.
+const SPRINT: &str = r#"format = 1
+id = "sprint"
+name = "Sprint"
+repeat = "always"
+start = { on = "signal", name = "sprint" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 2 } ]
+[rewards]
+on_complete = [ { do = "record", board = "time" } ]
+"#;
+
 /// Where a player stays to talk to both NPCs.
 const NEAR: (i16, i16) = (8120, 8110);
 
@@ -186,6 +212,14 @@ fn zone(beta_feature: Option<&str>) -> TempDir {
         (
             format!("packs/{BETA}/server/quests/pass.quest.toml"),
             PASS.into(),
+        ),
+        (
+            format!("packs/{ALPHA}/server/quests/lap.quest.toml"),
+            LAP.into(),
+        ),
+        (
+            format!("packs/{BETA}/server/quests/sprint.quest.toml"),
+            SPRINT.into(),
         ),
         (
             "arenas/duo/arena.conf".into(),
@@ -547,4 +581,103 @@ fn the_second_pack_keeps_its_flags_at_its_own_progress_scope() {
         vec!["arena:duo".to_owned()],
         "the arena group's record"
     );
+}
+
+/// Stores `data` as `name`'s quest state in `pack`.
+fn seed(h: &H, name: &str, pack: &str, data: serde_json::Value) {
+    persist::with_db(&h.zone, |db| {
+        store::quest_init(db)?;
+        store::save_quest_state(db, name, pack, &data.to_string())
+    })
+    .expect("persist")
+    .expect("saved");
+}
+
+#[test]
+fn two_packs_boards_of_one_name_keep_two_times_across_a_visit() {
+    let mut h = H::new();
+    seed(
+        &h,
+        "dock-pilot",
+        BETA,
+        serde_json::json!({"records": {"time": 5000}}),
+    );
+    let p = h.join("dock-pilot", "duo");
+    h.go(p, "solo");
+    let beta = h.stored("dock-pilot", BETA);
+    assert_eq!(beta["records"]["time"], 5000, "{beta}");
+    let alpha = h.stored("dock-pilot", ALPHA);
+    assert_eq!(alpha["records"].get("time"), None, "{alpha}");
+    // each pack's quest keeps its time on its own board
+    h.go(p, "duo");
+    h.start_quest(p, "lap");
+    h.tick(150);
+    h.start_quest(p, "sprint");
+    h.tick(250);
+    let states = npc::quest::states(&h.zone, p);
+    assert_eq!(
+        states.get("lap").map(String::as_str),
+        Some("done"),
+        "{states:?}"
+    );
+    assert_eq!(
+        states.get("sprint").map(String::as_str),
+        Some("done"),
+        "{states:?}"
+    );
+    h.go(p, "solo");
+    let alpha = h.stored("dock-pilot", ALPHA);
+    let lap = alpha["records"]["time"].as_i64().expect("the lap's time");
+    assert!((1000..2000).contains(&lap), "{alpha}");
+    let beta = h.stored("dock-pilot", BETA);
+    let sprint = beta["records"]["time"].as_i64().expect("the sprint's time");
+    assert!((2000..3000).contains(&sprint), "{beta}");
+    // removing the first pack leaves the second pack's time where it was
+    h.duo_runs(&[BETA]);
+    h.go(p, "duo");
+    h.go(p, "solo");
+    assert_eq!(h.stored("dock-pilot", BETA)["records"]["time"], sprint);
+    assert_eq!(h.stored("dock-pilot", ALPHA)["records"]["time"], lap);
+}
+
+#[test]
+fn a_time_both_packs_kept_under_one_name_stays_with_each() {
+    let mut h = H::new();
+    seed(
+        &h,
+        "dock-pilot",
+        ALPHA,
+        serde_json::json!({"records": {"time": 9000}}),
+    );
+    seed(
+        &h,
+        "dock-pilot",
+        BETA,
+        serde_json::json!({"records": {"time": 5000}}),
+    );
+    let p = h.join("dock-pilot", "duo");
+    h.go(p, "solo");
+    assert_eq!(h.stored("dock-pilot", ALPHA)["records"]["time"], 9000);
+    assert_eq!(h.stored("dock-pilot", BETA)["records"]["time"], 5000);
+}
+
+#[test]
+fn quest_state_for_another_pack_stays_with_the_first_while_that_pack_s_record_is_unreadable() {
+    let mut h = H::new();
+    seed(
+        &h,
+        "dock-pilot",
+        ALPHA,
+        serde_json::json!({"quests": {"pass": "done"}, "run": {"last_end": {"pass": 1_700_000_000}}}),
+    );
+    persist::with_db(&h.zone, |db| {
+        store::save_quest_state(db, "dock-pilot", BETA, "[not an object]")
+    })
+    .expect("persist")
+    .expect("saved");
+    let p = h.join("dock-pilot", "duo");
+    h.go(p, "solo");
+    let alpha = h.stored("dock-pilot", ALPHA);
+    assert_eq!(alpha["quests"]["pass"], "done", "{alpha}");
+    assert_eq!(alpha["run"]["last_end"]["pass"], 1_700_000_000, "{alpha}");
 }

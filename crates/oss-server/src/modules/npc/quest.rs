@@ -496,13 +496,13 @@ struct Member {
     unreadable: BTreeSet<String>,
     /// Their quest states.
     quests: BTreeMap<String, String>,
-    /// Their best time on each of the packs' record boards, in ms.
-    records: BTreeMap<String, i64>,
+    /// Their best time on each record board, in ms, by the pack that keeps
+    /// it and the board: board names are each pack's own, so two packs'
+    /// boards of one name are two boards.
+    records: BTreeMap<(String, String), i64>,
     /// The pack whose stored state each quest's state and repeat state was
-    /// read from, for a quest the arena's packs have no file of.
+    /// read from.
     from: BTreeMap<String, String>,
-    /// The pack whose stored state each record board was read from.
-    boards_from: BTreeMap<String, String>,
     /// The ledger fields last given the engine.
     sent: J,
     /// Dead to the NPCs since a `death` trigger.
@@ -565,9 +565,11 @@ struct QuestPacks {
     ids: Vec<String>,
     /// The pack of each quest file, by quest id.
     quests: BTreeMap<String, String>,
-    /// The pack of each record board, by the first quest file, in path
-    /// order, that keeps a record on it.
-    boards: BTreeMap<String, String>,
+    /// The packs whose quest files keep a record on each board, by board
+    /// name.
+    boards: BTreeMap<String, BTreeSet<String>>,
+    /// The boards each quest file keeps a record on, by quest id.
+    quest_boards: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl QuestPacks {
@@ -587,12 +589,62 @@ impl QuestPacks {
             .map_or(self.own(), String::as_str)
     }
 
-    /// The pack that keeps `m`'s best time on `board`, as [`Self::of_quest`].
-    fn of_board<'a>(&'a self, m: &'a Member, board: &str) -> &'a str {
-        self.boards
-            .get(board)
-            .or_else(|| m.boards_from.get(board))
-            .map_or(self.own(), String::as_str)
+    /// Whether `pack` keeps `m`'s state of `quest` when it is stored: the
+    /// pack of its quest file, or, while that pack's stored record could not
+    /// be read, the pack it was read from, so an entry the arena's first
+    /// pack kept for another pack is not dropped before it can move.
+    fn keeps(&self, m: &Member, quest: &str, pack: &str) -> bool {
+        let owner = self.of_quest(m, quest);
+        owner == pack
+            || (m.unreadable.contains(owner) && m.from.get(quest).is_some_and(|f| f == pack))
+    }
+
+    /// The pack a time on `board`, stored under `stored`, is kept by: `stored`
+    /// when one of its quests keeps a record on that board, or no pack's
+    /// does; else the one pack whose quests do (a record the arena's first
+    /// pack kept for another before each pack kept its own), unless that
+    /// pack's stored record could not be read.
+    fn board_keeper<'a>(
+        &'a self,
+        board: &str,
+        stored: &'a str,
+        unreadable: &BTreeSet<String>,
+    ) -> &'a str {
+        match self.boards.get(board) {
+            Some(ps) if !ps.contains(stored) && ps.len() == 1 => {
+                let only = ps.iter().next().map_or(stored, String::as_str);
+                if unreadable.contains(only) {
+                    stored
+                } else {
+                    only
+                }
+            }
+            _ => stored,
+        }
+    }
+
+    /// The pack whose board `board` a `record` row for `pid` is on: the one
+    /// pack whose quests keep a record on it, else the pack of `pid`'s
+    /// latest attempt whose quest keeps one there, else the world's own.
+    fn record_pack(&self, runs: &BTreeMap<usize, Run>, pid: i64, board: &str) -> String {
+        let packs = self.boards.get(board);
+        if let Some(ps) = packs
+            && ps.len() == 1
+            && let Some(only) = ps.iter().next()
+        {
+            return only.clone();
+        }
+        runs.values()
+            .rev()
+            .filter(|r| r.members.contains(&pid))
+            .find(|r| {
+                self.quest_boards
+                    .get(&r.quest)
+                    .is_some_and(|b| b.contains(board))
+            })
+            .and_then(|r| self.quests.get(&r.quest))
+            .cloned()
+            .unwrap_or_else(|| self.own().to_owned())
     }
 
     /// The pack and bare name of flag `flag` as the engine names it: bare
@@ -1530,7 +1582,7 @@ fn save(zone: &mut Zone, packs: &QuestPacks, m: &Member, run: Option<J>) {
         if m.unreadable.contains(pack) {
             continue;
         }
-        let mine = |quest: &str| packs.of_quest(m, quest) == pack;
+        let mine = |quest: &str| packs.keeps(m, quest, pack);
         let quests: BTreeMap<&String, &String> = m.quests.iter().filter(|(k, _)| mine(k)).collect();
         let mut part = serde_json::Map::new();
         for field in RUN_FIELDS {
@@ -1546,7 +1598,8 @@ fn save(zone: &mut Zone, packs: &QuestPacks, m: &Member, run: Option<J>) {
         let records: BTreeMap<&String, &i64> = m
             .records
             .iter()
-            .filter(|(b, _)| packs.of_board(m, b) == pack)
+            .filter(|((p, _), _)| p == pack)
+            .map(|((_, b), v)| (b, v))
             .collect();
         let data = json!({
             "run": part,
@@ -1560,13 +1613,17 @@ fn save(zone: &mut Zone, packs: &QuestPacks, m: &Member, run: Option<J>) {
     }
 }
 
-/// The pack of each record board the quest files of `files` keep a record
-/// on (a `record` reward's `board`), by the first such file in path order:
-/// that file's pack in `file_packs`.
+/// The boards each quest file of `files` keeps a record on (a `record`
+/// action's `board`), by quest id, and the packs (in `file_packs`) whose
+/// quest files keep one on each board, by board.
+#[allow(clippy::type_complexity)]
 fn record_boards(
     files: &BTreeMap<String, String>,
     file_packs: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+) -> (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+) {
     fn walk(v: &toml::Value, out: &mut Vec<String>) {
         match v {
             toml::Value::Table(t) => {
@@ -1587,7 +1644,8 @@ fn record_boards(
             _ => {}
         }
     }
-    let mut boards = BTreeMap::new();
+    let mut boards: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut by_quest: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for id in quest_ids(files) {
         let path = format!("server/quests/{id}.quest.toml");
         let (Some(text), Some(pack)) = (files.get(&path), file_packs.get(&path)) else {
@@ -1599,10 +1657,11 @@ fn record_boards(
         let mut found = Vec::new();
         walk(&toml::Value::Table(t), &mut found);
         for b in found {
-            boards.entry(b).or_insert_with(|| pack.clone());
+            boards.entry(b.clone()).or_default().insert(pack.clone());
+            by_quest.entry(id.clone()).or_default().insert(b);
         }
     }
-    boards
+    (boards, by_quest)
 }
 
 // ---- reading the pack
@@ -2019,6 +2078,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         hp_ids: read.hp_ids,
         near_ids: read.near_ids,
     };
+    let (boards, quest_boards) = record_boards(&inp.pack.files, &inp.file_packs);
     let q = ArenaQuests {
         engine,
         info: read.info,
@@ -2067,7 +2127,8 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
                     Some((id.to_owned(), p.clone()))
                 })
                 .collect(),
-            boards: record_boards(&inp.pack.files, &inp.file_packs),
+            boards,
+            quest_boards,
         },
     };
     zone.res.get_or_default::<Feeds>().0.insert(arena, wants);
@@ -2331,20 +2392,22 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     let mut quests: BTreeMap<String, String> = BTreeMap::new();
     let mut run = json!({});
     let mut any_run = false;
-    let mut records: BTreeMap<String, i64> = BTreeMap::new();
+    let mut records: BTreeMap<(String, String), i64> = BTreeMap::new();
     let mut from = BTreeMap::new();
-    let mut boards_from = BTreeMap::new();
     let mut unreadable = BTreeSet::new();
+    let mut read = Vec::new();
     for pack in &q.packs.ids {
-        let stored = match db(zone, |db| store::load_quest_state(db, &key, pack)) {
-            Some(Ok(v)) => v.unwrap_or_default(),
+        match db(zone, |db| store::load_quest_state(db, &key, pack)) {
+            Some(Ok(v)) => read.push((pack.clone(), v.unwrap_or_default())),
             Some(Err(e)) => {
                 tracing::warn!(target: "npc", player = key, pack, "quest state not read, and kept as it is: {e}");
                 unreadable.insert(pack.clone());
-                continue;
             }
-            None => J::Null,
-        };
+            None => read.push((pack.clone(), J::Null)),
+        }
+    }
+    for (pack, stored) in &read {
+        let pack = pack.as_str();
         let owns = |quest: &str| q.packs.quests.get(quest).is_none_or(|p| p == pack);
         for (k, v) in stored["quests"].as_object().into_iter().flatten() {
             let Some(s) = v.as_str() else {
@@ -2353,7 +2416,7 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
             if owns(k) || !quests.contains_key(k) {
                 let s = if s == "active" { "failed" } else { s };
                 quests.insert(k.clone(), s.to_owned());
-                from.insert(k.clone(), pack.clone());
+                from.insert(k.clone(), pack.to_owned());
             }
         }
         if stored["run"].is_object() {
@@ -2362,7 +2425,7 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
                 for (k, v) in stored["run"][field].as_object().into_iter().flatten() {
                     if owns(k) || run[field].get(k).is_none() {
                         run[field][k] = v.clone();
-                        from.insert(k.clone(), pack.clone());
+                        from.insert(k.clone(), pack.to_owned());
                     }
                 }
             }
@@ -2373,9 +2436,11 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
             let Some(ms) = v.as_i64().filter(|&ms| ms >= 0) else {
                 continue;
             };
-            if q.packs.boards.get(b).is_none_or(|p| p == pack) || !records.contains_key(b) {
-                records.insert(b.clone(), ms);
-                boards_from.insert(b.clone(), pack.clone());
+            let keeper = q.packs.board_keeper(b, pack, &unreadable).to_owned();
+            if keeper == pack {
+                records.insert((keeper, b.clone()), ms);
+            } else {
+                records.entry((keeper, b.clone())).or_insert(ms);
             }
         }
     }
@@ -2409,7 +2474,6 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
             quests,
             records,
             from,
-            boards_from,
             sent,
             dead: false,
             shown: None,
@@ -3284,13 +3348,14 @@ fn record(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
     if earner(zone, q, pid).is_none() || ms < 0 {
         return;
     }
+    let at = (q.packs.record_pack(&q.runs, pid, board), board.to_owned());
     let Some(m) = q.players.get_mut(&pid) else {
         return;
     };
-    if m.records.get(board).is_some_and(|&best| best <= ms) {
+    if m.records.get(&at).is_some_and(|&best| best <= ms) {
         return;
     }
-    m.records.insert(board.to_owned(), ms);
+    m.records.insert(at, ms);
     let run = q.engine.run_state(pid);
     if let Some(m) = q.players.get(&pid) {
         save(zone, &q.packs, m, run);
