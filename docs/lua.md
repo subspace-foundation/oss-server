@@ -550,7 +550,12 @@ or a stop is not made.
 - `rpg.xp(pid)` and `rpg.level(pid)` read a player's experience and level;
 - `rpg.grant(pid, xp, reason)` adds 1–1000000 experience, kept as kills and
   quests keep it, and returns the new total; a bot is `nil, "bot"`, and a
-  player not in the module's arena `nil, "unknown"` (so is `set_flag`'s);
+  player not in the module's arena `nil, "unknown"` (so is `set_flag`'s).
+  The zone keeps nothing for a player whose stored experience doesn't read,
+  and logs the grant as not kept, though the call still returns the total:
+  after a database error reading it, until they disconnect; for a stored
+  value that isn't a whole number from 0, until it is fixed and they
+  reconnect;
 - `rpg.flag(pid, name)` reads a flag of a pack the module may use;
   `rpg.set_flag(pid, name, on)` sets or clears one of the own pack;
 - `rpg.on("level_up", fn)` calls `fn(pid, level)` when a player in the

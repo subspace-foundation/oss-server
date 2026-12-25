@@ -1610,6 +1610,37 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         result(zone, player, pack_id, req, room.add, None);
         return;
     }
+    // Names before the bot itself, as the spec orders them: an empty name
+    // is refused here only if no name is free and no fill bot holds one to
+    // give up; the name is taken after the region check below.
+    if ask.name.is_empty() {
+        let free = NAMES.iter().any(|n| !name_taken(zone, n));
+        if !free && fill_name_holder(zone).is_none() {
+            result(zone, player, pack_id, req, code::NAME_TAKEN, None);
+            return;
+        }
+    } else {
+        if spec::check_name(&ask.name).is_err() {
+            result(zone, player, pack_id, req, code::BAD_NAME, None);
+            return;
+        }
+        if name_taken(zone, &ask.name) {
+            result(zone, player, pack_id, req, code::NAME_TAKEN, None);
+            return;
+        }
+    }
+    // oss-bot trims the region it is given; judge and keep the same name.
+    let region = ask.region.map(|r| r.trim().to_owned());
+    if let Some(region) = &region {
+        let known = super::mapdata::arena_map(zone, arena)
+            .is_some_and(|m| m.regions.iter().any(|r| r.name == *region));
+        if !known {
+            result(zone, player, pack_id, req, code::NO_SUCH_REGION, None);
+            return;
+        }
+    }
+    // Every check that can refuse comes first: taking a fill bot's name
+    // removes that bot, so a request refused after it would lose it.
     let mut gave_name: Option<ArenaId> = None;
     let name = if ask.name.is_empty() {
         let free = NAMES
@@ -1630,26 +1661,8 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
             }
         }
     } else {
-        if spec::check_name(&ask.name).is_err() {
-            result(zone, player, pack_id, req, code::BAD_NAME, None);
-            return;
-        }
-        if name_taken(zone, &ask.name) {
-            result(zone, player, pack_id, req, code::NAME_TAKEN, None);
-            return;
-        }
         ask.name
     };
-    // oss-bot trims the region it is given; judge and keep the same name.
-    let region = ask.region.map(|r| r.trim().to_owned());
-    if let Some(region) = &region {
-        let known = super::mapdata::arena_map(zone, arena)
-            .is_some_and(|m| m.regions.iter().any(|r| r.name == *region));
-        if !known {
-            result(zone, player, pack_id, req, code::NO_SUCH_REGION, None);
-            return;
-        }
-    }
     let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
         return;
     };
@@ -1709,6 +1722,18 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
 /// fill bot holding one gives it up, a `leaving` one if there is one, else
 /// the one added last, in any arena. Its name and the arena it left.
 fn take_fill_name(zone: &mut Zone) -> Option<(String, ArenaId)> {
+    let i = fill_name_holder(zone)?;
+    let b = bots(zone);
+    let (name, arena) = (b.list[i].name.clone(), b.list[i].arena);
+    tracing::info!(target: "bots", bot = %name, arena = arena.0, "a fill bot gives its name to a bot a player added");
+    remove_where(zone, true, |x| x.fill && x.name == name);
+    Some((name, arena))
+}
+
+/// The fill bot [`take_fill_name`] would take a name from: a `leaving` one
+/// holding one of [`NAMES`] if there is one, else the one added last. Its
+/// index in the list; nothing is changed.
+fn fill_name_holder(zone: &mut Zone) -> Option<usize> {
     let b = bots(zone);
     let held = |leaving: bool| {
         (0..b.list.len()).rev().find(|&i| {
@@ -1718,11 +1743,7 @@ fn take_fill_name(zone: &mut Zone) -> Option<(String, ArenaId)> {
                 && matches!(x.stage, Stage::Leaving { .. }) == leaving
         })
     };
-    let i = held(true).or_else(|| held(false))?;
-    let (name, arena) = (b.list[i].name.clone(), b.list[i].arena);
-    tracing::info!(target: "bots", bot = %name, arena = arena.0, "a fill bot gives its name to a bot a player added");
-    remove_where(zone, true, |x| x.fill && x.name == name);
-    Some((name, arena))
+    held(true).or_else(|| held(false))
 }
 
 /// After a change a request made: places the arena's bots again and sends
