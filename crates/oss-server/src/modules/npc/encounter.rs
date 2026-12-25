@@ -197,8 +197,8 @@ fn add(
     // do not change while an arena runs: only bricks are drawn into it (and
     // `split_open` passes those), and a door opens and closes on clients
     // only, while the server's map keeps the door tile, which the split
-    // leaves out. The one exception, a config change reloading the map,
-    // drops every brick's wall at once and is #617.
+    // leaves out; and the map is loaded once, when the arena is created,
+    // not again on a config change (`mapdata`).
     let mut segs = match mapdata::arena_map(zone, st.bricks.arena) {
         Some(m) => segs.into_iter().flat_map(|s| split_open(m, s)).collect(),
         None => segs,
