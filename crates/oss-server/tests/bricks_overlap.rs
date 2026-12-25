@@ -1,9 +1,14 @@
-//! Bricks that share tiles (oss-server#400, after #342): with
-//! `Brick:CountBricksAsWalls`, when the older of two overlapping bricks
-//! expires, the tiles of the newer one stay solid on the server's map.
+//! Bricks on the server's map, with `Brick:CountBricksAsWalls`.
 //!
-//! Two players' requests never overlap there: each brick is laid on open
-//! tiles only, and the other's bricks are walls. A player's bricks share
+//! Bricks that share tiles (oss-server#400, after #342): when the older of
+//! two overlapping bricks expires, the tiles of the newer one stay solid.
+//! The map's own tiles (#620): a brick laid across a wall leaves the wall
+//! there when it goes. And the map is loaded once, when the arena is
+//! created (#617): a config change keeps the bricks drawn into it.
+//!
+//! Two players' requests never overlap: each brick is laid on open tiles
+//! only, and the other's bricks are walls, for as long as they live, since
+//! the map isn't loaded again under them. A player's bricks share
 //! tiles in two ways, both through the same expiry: a cage's four sides,
 //! laid out together on the same map, share their corners; and a module's
 //! brick (an NPC lock's, say) may be dropped over a player's.
@@ -38,18 +43,34 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 /// 10 for lag.
 const BRICK_TIME: u64 = 100;
 
-/// An empty level with one wall tile far from where the bricks go.
-fn level() -> Vec<u8> {
+/// A level with wall tiles (tile 1) at `walls`.
+fn level(walls: &[(u16, u16)]) -> Vec<u8> {
     use oss_formats::{Level, TileEntry};
     Level {
-        tiles: vec![TileEntry {
-            x: 10,
-            y: 10,
-            tile: 1,
-        }],
+        tiles: walls
+            .iter()
+            .map(|&(x, y)| TileEntry { x, y, tile: 1 })
+            .collect(),
         ..Level::default()
     }
     .to_bytes()
+}
+
+/// The arena's map, `bricks.lvl`: one wall tile, far from the cages.
+const WALL: (u16, u16) = (10, 10);
+
+/// Another map in the zone, `other.lvl`: a row of walls across where the
+/// cages go.
+fn other_walls() -> Vec<(u16, u16)> {
+    (290..=310).map(|x| (x, 300)).collect()
+}
+
+/// The arena's config, on map `map`, with `extra` lines after it.
+fn arena_conf(map: &str, extra: &str) -> String {
+    format!(
+        "[General]\nMap = {map}\n[Brick]\nBrickMode = BRICK_CAGE\nBrickSpan = 5\n\
+         BrickTime = {BRICK_TIME}\nCountBricksAsWalls = 1\n{extra}"
+    )
 }
 
 /// A zone whose arenas drop players' bricks as a cage, 5 tiles across,
@@ -65,10 +86,7 @@ fn zone() -> TempDir {
     ));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    let arena = format!(
-        "[General]\nMap = bricks.lvl\n[Brick]\nBrickMode = BRICK_CAGE\nBrickSpan = 5\n\
-         BrickTime = {BRICK_TIME}\nCountBricksAsWalls = 1\n"
-    );
+    let arena = arena_conf("bricks.lvl", "");
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("conf/global.conf", Vec::new()),
         (
@@ -76,7 +94,8 @@ fn zone() -> TempDir {
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
         ),
         ("arenas/(default)/arena.conf", arena.into_bytes()),
-        ("maps/bricks.lvl", level()),
+        ("maps/bricks.lvl", level(&[WALL])),
+        ("maps/other.lvl", level(&other_walls())),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -90,7 +109,7 @@ struct H {
     zone: Zone,
     lo: Loopback,
     t: u64,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl H {
@@ -104,7 +123,7 @@ impl H {
             zone,
             lo: Loopback::default(),
             t: 0,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -176,6 +195,33 @@ impl H {
         self.zone.arenas.ids().into_iter().next().expect("an arena")
     }
 
+    /// Rewrites the arena's config as [`arena_conf`]`(map, extra)` and has
+    /// the zone read it again, as `?reloadconf` does.
+    fn reconfigure(&mut self, map: &str, extra: &str) {
+        let p = self.dir.0.join("arenas/(default)/arena.conf");
+        std::fs::write(p, arena_conf(map, extra)).expect("write");
+        assert!(oss_server::modules::arenaman::reload_config(&mut self.zone) > 0);
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// The server map's tile at (`x`, `y`).
+    fn tile(&self, x: i32, y: i32) -> u8 {
+        oss_server::modules::mapdata::arena_map(&self.zone, self.arena())
+            .expect("a map")
+            .tile(x, y)
+    }
+
+    /// A module drops brick `seg` for frequency 0, through the interface
+    /// `brickwriter` uses.
+    fn module_brick(&mut self, seg: (i32, i32, i32, i32)) {
+        let bricks = self
+            .zone
+            .iface::<dyn oss_server::modules::bricks::BrickDrop>()
+            .expect("the bricks module");
+        let a = self.arena();
+        bricks.drop_brick(&mut self.zone, a, 0, seg);
+    }
+
     /// Whether the server's map has tile (`x`, `y`) solid.
     fn solid(&self, x: i32, y: i32) -> bool {
         oss_server::modules::mapdata::arena_map(&self.zone, self.arena())
@@ -243,4 +289,54 @@ fn a_module_brick_over_a_players_stays_solid_when_the_players_expires() {
     h.tick(BRICK_TIME);
     h.brick(p, (900, 900));
     assert!(TOP.0.clone().all(|x| !h.solid(x, TOP.1)));
+}
+
+#[test]
+fn a_config_change_keeps_the_walls_of_live_bricks() {
+    let mut h = H::new();
+    let p = h.join("Cage Dropper");
+    h.tick(5);
+    h.brick(p, (300, 300));
+    assert!(LEFT.1.clone().all(|y| h.solid(LEFT.0, y)));
+    h.reconfigure("bricks.lvl", "[Misc]\nGreetMessage = changed\n");
+    assert!(
+        LEFT.1.clone().all(|y| h.solid(LEFT.0, y)),
+        "the cage is still a wall on the server's map after the config change"
+    );
+    assert!(TOP.0.clone().all(|x| h.solid(x, TOP.1)));
+}
+
+#[test]
+fn a_config_change_naming_another_map_keeps_the_map_the_arena_was_made_with() {
+    let mut h = H::new();
+    h.join("Cage Dropper");
+    // players downloaded bricks.lvl when they entered; the server keeps it
+    // until the arena is made again
+    h.reconfigure("other.lvl", "");
+    assert_eq!(h.tile(300, 300), 0, "other.lvl's walls aren't loaded");
+    assert_eq!(h.tile(WALL.0.into(), WALL.1.into()), 1, "bricks.lvl's wall");
+}
+
+#[test]
+fn a_module_brick_across_a_map_wall_leaves_the_wall_when_it_expires() {
+    use oss_server::modules::mapdata::TILE_BRICK;
+    let mut h = H::new();
+    h.join("Brick Writer");
+    let (wx, wy) = (i32::from(WALL.0), i32::from(WALL.1));
+    h.tick(5);
+    h.module_brick((wx - 2, wy, wx + 2, wy));
+    assert_eq!(h.tile(wx, wy), 1, "the map's wall, under the brick");
+    assert_eq!(
+        (h.tile(wx - 1, wy), h.tile(wx + 1, wy)),
+        (TILE_BRICK, TILE_BRICK)
+    );
+    // past its time; bricks expire when the next one drops
+    h.tick(BRICK_TIME + 20);
+    h.module_brick((900, 900, 901, 900));
+    assert_eq!(h.tile(wx, wy), 1, "the wall is still there");
+    assert_eq!(
+        (h.tile(wx - 2, wy), h.tile(wx - 1, wy), h.tile(wx + 1, wy)),
+        (0, 0, 0),
+        "the brick's own tiles are open again"
+    );
 }
