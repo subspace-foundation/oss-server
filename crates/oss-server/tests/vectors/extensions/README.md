@@ -362,3 +362,21 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   cases of `zone-arenas.json` (`za-feature-numbered`,
   `za-feature-public-other`) are not copied, since that file is vendored at
   0.25.0; `tests/zone_arenas_features.rs` checks both on a live zone.
+- `zone-link/trusted-login.json` (copied at commit
+  `1e818f87529bc550305ff564e6e3b1075ba05afd`, zone-link 0.38.0): token
+  logins through a biller, the trusted-login marker, which
+  `oss_server::modules::billing_ssc::trusted_login` implements;
+  `tests/trusted_login_vectors.rs` runs every case (oss-server#473).
+- `lua-server-api/npc.json` (copied at commit
+  `2f85243282cb58abb22015a2f96dd67482234ec4`, lua-server-api 0.10.0): the
+  NPC script API, `npc.*` and `rpg.*`. `tests/lua_vectors.rs`
+  (`server_npc_vectors`) runs the cases this server implements and checks
+  the count; the rest are listed in `NPC_LATER` with the issue for each
+  (oss-server#549).
+- `feature-bundle/graphics.json` (copied at
+  commit `9e9082e54e5ef923889b1afb87f51dfe873d0dad`, feature-bundle 0.12.1
+  vectors for the 0.12.0 rules): graphics slots, stock pictures and their
+  header checks, through `oss_server::modules::features::bundle`;
+  `tests/features_vectors.rs` (`graphics_vectors`) runs every case but two
+  that wait on subspace-extensions#446, and checks the count
+  (oss-server#578).
