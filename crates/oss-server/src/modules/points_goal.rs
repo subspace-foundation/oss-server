@@ -8,10 +8,10 @@
 //! on the goals (oss-server#572); the bare `GOAL_*` names are also taken,
 //! though a client reads a name as 0, every goal, so a name is warned. It
 //! is read again when the arena's config changes, as the client settings
-//! are sent again, which ASSS does not do. The scores are held through
-//! `GOAL_ALL`, and start again when the next mode that keeps them has a
-//! different number of teams, two or four (oss-server#598). With positive
-//! `Soccer:CapturePoints`
+//! are sent again; ASSS does not re-read the mode. The scores are held
+//! through `GOAL_ALL`, and start again when the next mode that keeps them
+//! has a different number of teams, two or four (oss-server#598). With
+//! positive `Soccer:CapturePoints`
 //! each team starts with that many points and goals steal them; with a
 //! negative value teams count goals up to `-CapturePoints` (and must lead by
 //! `Soccer:WinBy`). The winners get `Soccer:Reward` (negative = flat points,
@@ -501,8 +501,8 @@ fn read_mode(cfg: &crate::config::ConfigFile, arena: ArenaId) -> GoalMode {
 /// would go below it, and a game with negative scores never ends on its
 /// own; freqs 2 and 3's old scores could also still win it. Clamping at 0
 /// would still carry a lead from a game between other teams. A mode with
-/// the same number of teams leaves the scores as they are, and so do the
-/// other settings.
+/// the same number of teams leaves the scores as they are. The other
+/// settings are not re-read.
 fn on_conf_changed(zone: &mut Zone, ev: &ArenaAction) {
     if ev.action != ArenaActionKind::ConfChanged {
         return;
