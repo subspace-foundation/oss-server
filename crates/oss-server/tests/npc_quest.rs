@@ -6913,7 +6913,7 @@ fn a_classic_client_completes_the_escort_through_private_messages_alone() {
 #[test]
 fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
     let staff = "[proving]\nproving-owner = arenaowner\n";
-    let line = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
+    let line = "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: Clean Run.";
     let open = |watchdamage: bool| {
         let dir = zone("");
         let at = dir.0.join("conf/staff.conf");
@@ -6954,7 +6954,7 @@ fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
 #[test]
 fn staff_are_told_once_watchdamage_is_removed_and_not_once_it_is_back() {
     // the check is made on entering, so ?rmmod and ?insmod count at once
-    let line = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
+    let line = "Quest warning: the watchdamage module isn't loaded, so only NPCs' estimated hits reach these quests: Clean Run.";
     let dir = zone("");
     let staff = "[(global)]\nproving-sysop = sysop\n[proving]\nowner-1 = arenaowner\n\
                  owner-2 = arenaowner\nowner-3 = arenaowner\n";

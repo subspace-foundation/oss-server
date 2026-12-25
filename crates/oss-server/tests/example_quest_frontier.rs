@@ -138,6 +138,15 @@ fn inside(name: &str, (x, y): (u32, u32)) -> bool {
         && u16::try_from(y).is_ok_and(|y| ys.contains(&y))
 }
 
+/// Where a guard holds the depot untouched: its north-west corner, behind
+/// the walls from the raiders at its south door. The server estimates the
+/// raiders' hits (oss-server#432), so a guard standing in the door's line of
+/// fire is hit whether or not their client reports it.
+fn depot_cover() -> (i16, i16) {
+    let quest_frontier_map::Area(_, xs, ys) = quest_frontier_map::area("depot");
+    px((u32::from(*xs.start()) + 1, u32::from(*ys.start()) + 1))
+}
+
 /// The middle of tile `(tx, ty)`, in pixels.
 fn px((tx, ty): (u32, u32)) -> (i16, i16) {
     (
@@ -942,9 +951,9 @@ fn the_line_plays_through_in_order_through_the_foreman() {
     h.at(p, depot);
     h.tick(5);
     assert_eq!(h.npcs(p, "raider").len(), 2, "two raiders at first");
-    h.stay(p, depot, 7);
+    h.stay(p, depot_cover(), 7);
     assert_eq!(h.npcs(p, "raider").len(), 3, "one more after 6 s");
-    h.stay(p, depot, 9);
+    h.stay(p, depot_cover(), 9);
     let said = h.chats(p);
     assert!(has(&said, "Hold the Depot: Depot held: done."), "{said:?}");
     assert!(h.npcs(p, "raider").is_empty(), "the raiders fall back");
@@ -1044,7 +1053,8 @@ fn the_ambush_takes_the_hauler_if_the_raiders_are_left_alone() {
 }
 
 /// The depot is lost on the third hit the client reports, not before: the
-/// quest fails and its raiders are taken away.
+/// quest fails and its raiders are taken away. (A hit the server estimates
+/// counts the same way, [`a_guard_in_the_doors_line_of_fire_loses_the_depot_unreported`].)
 #[test]
 fn three_hits_lose_the_depot() {
     let mut h = H::new();
@@ -1070,6 +1080,29 @@ fn three_hits_lose_the_depot() {
         "{said:?}"
     );
     assert!(h.npcs(p, "raider").is_empty(), "the raiders are taken away");
+}
+
+/// A guard who stands in the middle of the depot, in the line of fire
+/// through its door, loses it though their client never reports a hit: the
+/// server estimates the raiders' hits (oss-server#432).
+#[test]
+fn a_guard_in_the_doors_line_of_fire_loses_the_depot_unreported() {
+    let mut h = H::new();
+    let p = h.join("depot-sitter");
+    play_to(&mut h, p, 3);
+    let depot = px(centre("depot"));
+    h.take_job(p, 4);
+    h.at(p, depot);
+    h.tick(5);
+    h.stay(p, depot, 16);
+    let said = h.chats(p);
+    assert!(
+        has(
+            &said,
+            "Hold the Depot: failed. Three hits: the raiders took the depot. Hail the Foreman to try again."
+        ),
+        "{said:?}"
+    );
 }
 
 /// The raiders shoot at a player who comes near, and a player who goes
@@ -1235,7 +1268,7 @@ fn play_to_from(h: &mut H, p: PlayerId, from: usize, n: usize) {
             4 => {
                 let depot = px(centre("depot"));
                 h.at(p, depot);
-                h.stay(p, depot, 16);
+                h.stay(p, depot_cover(), 16);
             }
             5 => {
                 let line = "The Supply Run: Hauler at Beacon One: done.";

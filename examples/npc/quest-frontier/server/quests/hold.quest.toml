@@ -2,7 +2,8 @@
 # chasing. Hold the walled depot for 15 seconds while raiders come at its
 # door, two at once and one more after 6 seconds. Three hits taken, or going
 # down, loses it; the raiders are taken away and the Foreman gives the job
-# again. Hits come from the client's damage reports (the watchdamage module).
+# again. Hits come from the client's damage reports (the watchdamage module)
+# and, for those it doesn't report, the server's estimate of NPCs' shots.
 format = 1
 id = "hold"
 name = "Hold the Depot"
