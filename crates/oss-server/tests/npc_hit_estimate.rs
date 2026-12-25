@@ -265,6 +265,28 @@ impl H {
         .unwrap_or_default()
     }
 
+    /// How many hits `p` has been estimated to take so far.
+    fn hits(&self, p: PlayerId) -> u64 {
+        let a = self.arena();
+        npc::with(&self.zone, |n| {
+            n.arenas
+                .get(&a)
+                .and_then(|st| st.estimated.get(&i64::from(p.0)).copied())
+        })
+        .flatten()
+        .unwrap_or(0)
+    }
+
+    /// Drops (or lifts) a brick on the arena's map, from tile `(x, y1)` to
+    /// `(x, y2)`, as the bricks module draws one in with
+    /// `Brick:CountBricksAsWalls`.
+    fn brick(&mut self, drop: bool, x: i32, y1: i32, y2: i32) {
+        let a = self.arena();
+        oss_server::modules::mapdata::arena_map_mut(&mut self.zone, a)
+            .expect("the arena's map")
+            .do_brick(drop, x, y1, x, y2);
+    }
+
     /// Whether an estimate waits on a report.
     fn waiting(&self) -> bool {
         let a = self.arena();
@@ -357,6 +379,45 @@ fn a_player_standing_in_the_line_of_fire_is_estimated_hit() {
     }
     assert!(shots > 0, "it fired");
     assert_eq!(h.estimated(), vec![i64::from(p.0)]);
+}
+
+/// The estimate follows the arena's bricks (#621): once the hunter's copy
+/// of the arena is built, a brick dropped between the hunter and a player
+/// standing in its line of fire stops its shots in the copy too, and once
+/// the brick is lifted they reach the player again.
+#[test]
+fn a_brick_between_the_hunter_and_a_player_blocks_the_estimate_until_lifted() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let at = h.in_line(p);
+    let stand = |h: &mut H, ticks: u32| {
+        let mut shots = 0;
+        for _ in 0..ticks {
+            h.at(p, at, (0, 0), 0);
+            h.tick(1);
+            shots += h.shots(p);
+        }
+        shots
+    };
+    stand(&mut h, 300);
+    assert!(h.hits(p) > 0, "estimated hit with no brick");
+
+    // a column of bricks halfway between the hunter and the player
+    let (hx, hy) = h.hunter();
+    let (x, y) = (((hx + 125) / 16) as i32, (hy / 16) as i32);
+    h.brick(true, x, y - 6, y + 6);
+    // shots already past the brick, and strikes already waiting, settle
+    stand(&mut h, 200);
+    let walled = h.hits(p);
+    assert!(stand(&mut h, 300) > 0, "it still fires");
+    assert_eq!(h.hits(p), walled, "the brick stops its shots");
+
+    h.brick(false, x, y - 6, y + 6);
+    stand(&mut h, 300);
+    assert!(
+        h.hits(p) > walled,
+        "lifted, its shots reach the player again"
+    );
 }
 
 /// A player who leaves the arena takes nothing of theirs with them in its

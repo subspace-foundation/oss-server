@@ -66,8 +66,11 @@
 //! NPCs' shots are told from players' by the projectile, not by its owner's
 //! pid, which a real player may be given once the NPC's fake is freed.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
+
+use oss_formats::lvl::TileGrid;
 
 use oss_proto::Packet;
 use oss_proto::position::{C2SPosition, status, weapon_type};
@@ -176,8 +179,16 @@ pub struct Strike {
 
 /// An arena's oss-sim copy, built at the first shot near an NPC or by an
 /// NPC.
+///
+/// Its tile map follows the arena's: bricks are drawn into and out of the
+/// arena's grid (`Brick:CountBricksAsWalls`), and [`Tap::sync`] brings them
+/// into the copy before each step, where its projectiles move.
 pub struct Tap {
     sim: oss_sim::World,
+    /// The arena's grid the copy's tile map was made from. Holding it keeps
+    /// the arena from changing it in place ([`super::super::mapdata::ArenaMap::set_tile`]
+    /// copies a shared grid first), so the same grid means the same tiles.
+    grid: Arc<TileGrid>,
     /// The projectiles NPCs fired, by id (and the shrapnel of their bombs).
     npcs: BTreeSet<u32>,
 }
@@ -191,29 +202,52 @@ fn settings(zone: &Zone, p: PlayerId) -> Option<ArenaSettings> {
     Some(ArenaSettings::from_client_settings(&cs))
 }
 
-/// The tile maps of arenas with a tap, by map checksum, shared: each
-/// distinct map is kept for the life of the process, as anticheat's are.
-#[derive(Default)]
-struct TapMaps(HashMap<u32, TileMap>);
+/// `arena`'s grid as it is now, bricks included.
+pub fn arena_grid(zone: &Zone, arena: ArenaId) -> Option<Arc<TileGrid>> {
+    super::super::mapdata::arena_map(zone, arena).map(|m| m.grid.clone())
+}
 
 impl Tap {
     /// The copy of `arena`, with the settings player `p` has there.
     pub fn new(zone: &mut Zone, arena: ArenaId, p: PlayerId) -> Option<Tap> {
-        let (crc, grid) = {
-            let m = super::super::mapdata::arena_map(zone, arena)?;
-            (m.crc, m.grid.clone())
-        };
+        let grid = arena_grid(zone, arena)?;
         let settings = settings(zone, p)?;
-        let maps = zone.res.get_or_default::<TapMaps>();
-        let map = maps
-            .0
-            .entry(crc)
-            .or_insert_with(|| TileMap::from_cells(grid.cells()))
-            .clone();
-        Some(Tap {
-            sim: oss_sim::World::new(map, settings, 0),
+        Some(Tap::of_grid(grid, settings))
+    }
+
+    /// A copy of the arena whose grid is `grid`.
+    fn of_grid(grid: Arc<TileGrid>, settings: ArenaSettings) -> Tap {
+        Tap {
+            sim: oss_sim::World::new(TileMap::from_cells(grid.cells()), settings, 0),
+            grid,
             npcs: BTreeSet::new(),
-        })
+        }
+    }
+
+    /// Brings the arena's grid, as `grid` is now, into the copy. Nothing to
+    /// do while the arena's grid is the one the copy has (a pointer compare);
+    /// after a brick changed it, the changed tiles are written in.
+    pub fn sync(&mut self, grid: &Arc<TileGrid>) {
+        if Arc::ptr_eq(&self.grid, grid) {
+            return;
+        }
+        let (old, new) = (self.grid.cells(), grid.cells());
+        if old.len() == new.len() {
+            // a row at a time, so the rows a brick missed cost a memcmp
+            for (y, (a, b)) in old.chunks(1024).zip(new.chunks(1024)).enumerate() {
+                if a == b {
+                    continue;
+                }
+                for (x, (&was, &is)) in a.iter().zip(b).enumerate() {
+                    if was != is {
+                        self.sim.map.set(x as i32, y as i32, is);
+                    }
+                }
+            }
+        } else {
+            self.sim.map = TileMap::from_cells(new);
+        }
+        self.grid = Arc::clone(grid);
     }
 
     /// Recreates a shot an NPC's fake `p` sent (`pos`, from
@@ -995,11 +1029,44 @@ mod tests {
 
     /// A copy with no walls and the default settings.
     fn open_tap() -> Tap {
-        let map = TileMap::from_cells(&vec![0u8; 1024 * 1024]);
-        Tap {
-            sim: oss_sim::World::new(map, ArenaSettings::default(), 0),
-            npcs: BTreeSet::new(),
+        Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default())
+    }
+
+    /// Who an NPC's shot due east from (1000, 1000) strikes, with a player
+    /// at (1100, 1000).
+    fn struck_east(tap: &mut Tap) -> Vec<i64> {
+        tap.fire_npc(PlayerId(5), 0, 9999, &shot(1000, 1000, 10));
+        let victims = vec![victim(1, (1100, 1000), 0)];
+        let targets = vec![target(0, (2000, 2000), vec![])];
+        let mut struck = Vec::new();
+        for _ in 0..200 {
+            struck.extend(tap.step(&targets, &victims).struck);
         }
+        struck.iter().map(|s| s.pid).collect()
+    }
+
+    /// The hit estimates follow the arena's bricks: a brick between an NPC
+    /// and a player blocks the shot, and once lifted it doesn't. Another
+    /// arena on the same map doesn't see the first arena's brick.
+    #[test]
+    fn the_copy_follows_the_arenas_bricks() {
+        use super::super::super::mapdata::ArenaMap;
+        let mut here = ArenaMap::from_bytes(&[]);
+        let there = here.clone();
+        let mut tap = Tap::of_grid(here.grid.clone(), ArenaSettings::default());
+        let mut other = Tap::of_grid(there.grid.clone(), ArenaSettings::default());
+        assert_eq!(struck_east(&mut tap), vec![1], "open");
+
+        // a vertical brick at x tile 65 (pixels 1040-1055), between them
+        here.do_brick(true, 65, 60, 65, 65);
+        tap.sync(&here.grid);
+        other.sync(&there.grid);
+        assert!(struck_east(&mut tap).is_empty(), "the brick blocks it");
+        assert_eq!(struck_east(&mut other), vec![1], "not in the other arena");
+
+        here.do_brick(false, 65, 60, 65, 65);
+        tap.sync(&here.grid);
+        assert_eq!(struck_east(&mut tap), vec![1], "lifted");
     }
 
     fn shot(x: i16, y: i16, rotation: i8) -> C2SPosition {
