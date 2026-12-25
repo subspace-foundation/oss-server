@@ -1055,6 +1055,21 @@ fn an_arena_scope_naming_a_numbered_arena_is_refused_naming_its_folder() {
         ))
         .expect_err("refused");
     assert!(e.message.contains("install to rift "), "{}", e.message);
+    // a name over 19 characters with no digits is named by its folder's
+    // length, not as a numbered arena
+    let long = "abcdefghijklmnopqrstu";
+    let e = h
+        .install(install_in(ID, npc_bundle("1.0.0", 1, DRONE), "1.0.0", long))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("bad_request", None), "{e}");
+    assert!(
+        e.message.contains("arenas/abcdefghijklmnopqrs/")
+            && e.message.contains("19 characters")
+            && !e.message.contains("with a number"),
+        "{}",
+        e.message
+    );
+    assert!(tree(&dir) == before, "{long}: nothing changed");
     // a name that is its own folder is unaffected
     h.install(install_in(
         ID,

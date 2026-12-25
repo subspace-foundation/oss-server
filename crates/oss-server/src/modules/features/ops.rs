@@ -264,7 +264,8 @@ fn valid_arena(name: &str) -> bool {
 
 /// `bad_request` for an arena scope that names an arena by a name other
 /// than the folder it reads its config from (`arena::basename`): `duel1`
-/// reads `arenas/duel/`, `0` reads `arenas/(public)/`. A feature written
+/// reads `arenas/duel/`, `0` reads `arenas/(public)/`, and a name over 19
+/// characters reads the folder of its first 19, less any trailing digits. A feature written
 /// for such a name would land in a folder no arena reads; writing the base
 /// name's folder instead would widen it to every arena sharing it.
 /// `install_arena_feature` has its own rule, [`numbered_arena`], which lets
@@ -277,6 +278,10 @@ fn own_config_folder(arena: &str) -> Result<(), OpError> {
     Err(OpError::bad(if base == crate::arena::PUBLIC_BASENAME {
         format!(
             "Arena {arena} is a public arena: public arenas read their config from arenas/{base}/, so they take features only with scope \"zone\"."
+        )
+    } else if arena.chars().count() > 19 {
+        format!(
+            "Arena {arena} reads its config from arenas/{base}/, because an arena's config folder is named by at most its first 19 characters: install to {base} instead."
         )
     } else {
         format!(

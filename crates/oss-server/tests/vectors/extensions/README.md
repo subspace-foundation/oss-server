@@ -380,3 +380,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `tests/features_vectors.rs` (`graphics_vectors`) runs every case but two
   that wait on subspace-extensions#446, and checks the count
   (oss-server#578).
+- `bots/messages.json`, `room.json` and `fill.json` (copied again, `fill.json`
+  new, at commit `66c014bfde262ecdf88cf499581a5a8d9686602a`, bots 0.5.1):
+  `messages.json` and `fill.json` at 0.5.0, `room.json` at 0.5.1, which adds
+  fill bots to the room; `names.json` and `who-plays.json` are unchanged.
+  `tests/bots.rs` runs `fill` through `oss_proto::ext::bots::fill` and the
+  fill cases that start with no fill bot through a real zone, and checks
+  every file's case count (oss-server#519).
