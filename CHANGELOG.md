@@ -7,6 +7,17 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **NPC packs: an arena's map-bound settings reach the NPCs** (oss-server#385,
+  npc spec "Setting references"). A place field that refers to a pack's
+  `region`, `point` or `path` setting (`{ setting = "Route" }`) now takes the
+  arena's value, read from the map as the module API reads it. Each tile
+  becomes the pixel at its centre (`16 × t + 8`), so an NPC patrols the
+  arena's route. A value not valid for its setting or the map falls back to
+  the setting's own default. With neither, the field is as if not given,
+  where before every such reference resolved as having no value. A pack
+  whose place field refers to a `regions`, `staged_regions` or `stops`
+  setting now fails its check (`setting_type`) instead of passing with a
+  warning.
 - **oss-biller: drop a connected zone by its key** (oss-server#596).
   `Biller::drop_zone` and `BillerHandle::drop_zone` end a zone's link the
   way a disconnect does: its sessions end with play time saved, and the zone

@@ -263,6 +263,11 @@ pub struct PackSettings {
     /// The arena's valid values, by key as declared. A key the arena leaves
     /// unset is absent, so each reference keeps its own default.
     pub values: BTreeMap<String, Value>,
+    /// What of the arena's section was not used, as `(key, problem)`:
+    /// `invalid` (a value not valid for its setting or the map) or `unknown`
+    /// (a key that names no setting, or a second spelling of one). Each is
+    /// logged when the settings are read.
+    pub warnings: Vec<(String, &'static str)>,
 }
 
 /// The manifest path of a pack with a module.
@@ -272,9 +277,17 @@ const MANIFEST: &str = "server/module.toml";
 /// the settings of the pack of `files`: its module manifest's, and the
 /// engine's standard block, by the module API's rules. A value that isn't
 /// valid for its setting, and a key that names none, is left out with a
-/// warning, so the default applies. Map-bound settings (`region`, `point`,
-/// `path` and the like) are not read yet (#385): a reference to one
-/// resolves as it would with no value.
+/// warning, so the default applies.
+///
+/// A `region`, `point` or `path` setting, which a place field may refer to,
+/// is read from the map as the module API reads it, and reaches the engine
+/// in map pixels (npc spec, Setting references): a region's name, a point
+/// as `[x, y]` at the centre of its tile (`16 × t + 8`), a path as a list
+/// of them. Its value is the arena's if valid, else the setting's own
+/// default; with neither, it has none, and a reference to it is as if not
+/// given. No place field refers to a `regions`, `staged_regions` or `stops`
+/// setting, so their values are not read; they are declared to the checker
+/// only, which refuses a reference to one (`setting_type`).
 pub fn pack_settings(
     files: &BTreeMap<String, String>,
     section: &BTreeMap<String, String>,
@@ -288,12 +301,20 @@ pub fn pack_settings(
         }
         None => Vec::new(),
     };
-    let (own, unread): (Vec<Setting>, Vec<Setting>) =
-        own.into_iter().partition(|s| !s.kind.map_bound());
-    for s in &unread {
-        tracing::warn!(target: "npc", key = %s.key, "pack setting not read yet: its references keep their defaults");
-    }
     let decls = own.iter().filter_map(decl).collect();
+    let (own, map_bound): (Vec<Setting>, Vec<Setting>) =
+        own.into_iter().partition(|s| !s.kind.map_bound());
+    // the map-bound settings are read on their own, below: their keys are
+    // not unknown to this read
+    let map_keys: BTreeSet<String> = map_bound
+        .iter()
+        .map(|s| s.key.to_ascii_lowercase())
+        .collect();
+    let scalar: BTreeMap<String, String> = section
+        .iter()
+        .filter(|(k, _)| !map_keys.contains(&k.to_ascii_lowercase()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     let mut all = standard(files);
     all.extend(own);
     let m = Manifest {
@@ -307,13 +328,13 @@ pub fn pack_settings(
         settings: all,
         uses: Vec::new(),
     };
-    let read = settings::read(&m, section, regions)
+    let read = settings::read(&m, &scalar, regions)
         .map_err(|e| BuildError::Pack(vec![format!("{MANIFEST}: {e}")]))?;
-    let mut bad = BTreeSet::new();
-    for (key, problem) in &read.warnings {
-        tracing::warn!(target: "npc", key = %key, problem, "pack setting not used: its default applies");
-        bad.insert(key.to_ascii_lowercase());
-    }
+    let mut warnings = read.warnings.clone();
+    let bad: BTreeSet<String> = warnings
+        .iter()
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
     // only what the arena sets: a reference's own default stands for the rest
     let set: BTreeSet<String> = section.keys().map(|k| k.to_ascii_lowercase()).collect();
     let values = read
@@ -324,8 +345,76 @@ pub fn pack_settings(
             set.contains(&k) && !bad.contains(&k)
         })
         .map(|(k, v)| (k.clone(), npc_value(v)))
+        .collect::<BTreeMap<_, _>>();
+    let mut values = values;
+    for s in map_bound {
+        if let Some(v) = map_value(&s, section, regions, &mut warnings) {
+            values.insert(s.key.clone(), v);
+        }
+    }
+    for (key, problem) in &warnings {
+        tracing::warn!(target: "npc", key = %key, problem, "pack setting not used: its default applies");
+    }
+    Ok(PackSettings {
+        decls,
+        values,
+        warnings,
+    })
+}
+
+/// The value of the map-bound setting `s` that a place field may refer to
+/// (`region`, `point`, `path`): the arena's, if valid for it and the map,
+/// else its own default; `None` with neither, and for any other kind. What
+/// of the section it could not use is added to `warnings`: an `invalid`
+/// value, and a second spelling of its key as `unknown` (the first, in
+/// bytewise order, is the one read, as the module API reads it).
+fn map_value(
+    s: &Setting,
+    section: &BTreeMap<String, String>,
+    regions: &BTreeSet<String>,
+    warnings: &mut Vec<(String, &'static str)>,
+) -> Option<Value> {
+    if !matches!(s.kind, Kind::Region | Kind::Point | Kind::Path { .. }) {
+        return None;
+    }
+    // this setting's key alone, so the others are not reported unknown
+    let mine: BTreeMap<String, String> = section
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case(&s.key))
+        .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    Ok(PackSettings { decls, values })
+    let m = Manifest {
+        id: String::new(),
+        name: String::new(),
+        version: String::new(),
+        api: String::new(),
+        summary: String::new(),
+        pack: None,
+        hud: None,
+        settings: vec![s.clone()],
+        uses: Vec::new(),
+    };
+    match settings::read(&m, &mine, regions) {
+        Ok(read) => {
+            warnings.extend(read.warnings);
+            read.values.get(&s.key).map(npc_value)
+        }
+        // no valid value and no default
+        Err(_) => {
+            if mine.is_empty() {
+                // the arena set nothing: nothing to report on each build
+                tracing::debug!(target: "npc", key = %s.key, "pack setting has no value and no default: references to it are as if not given");
+            } else {
+                // its first spelling is the one read; any other is unknown
+                let mut keys = mine.keys();
+                if let Some(first) = keys.next() {
+                    warnings.push((first.clone(), "invalid"));
+                }
+                warnings.extend(keys.map(|k| (k.clone(), "unknown")));
+            }
+            None
+        }
+    }
 }
 
 /// A declared setting as the checker reads it.
@@ -336,6 +425,12 @@ fn decl(s: &Setting) -> Option<SettingDecl> {
         Kind::Bool => ("bool", None, None),
         Kind::Choice(_) => ("choice", None, None),
         Kind::Text { .. } => ("text", None, None),
+        Kind::Region => ("region", None, None),
+        Kind::Point => ("point", None, None),
+        Kind::Path { .. } => ("path", None, None),
+        Kind::Regions { .. } => ("regions", None, None),
+        Kind::Staged { .. } => ("staged_regions", None, None),
+        Kind::Stops { .. } => ("stops", None, None),
         _ => return None,
     };
     Some(SettingDecl {
@@ -444,6 +539,13 @@ fn npc_value(v: &oss_sandbox::Value) -> Value {
         S::Number(n) if n.fract() == 0.0 && n.abs() < 9e15 => Value::Int(*n as i64),
         S::Number(n) => Value::Float(*n),
         S::String(b) => Value::Str(String::from_utf8_lossy(b).into_owned()),
+        // a map-bound point, already in pixels: `[x, y]`, as a place's
+        S::Object(o) => match (o.get("x"), o.get("y")) {
+            (Some(x), Some(y)) => Value::List(vec![npc_value(x), npc_value(y)]),
+            _ => Value::Null,
+        },
+        // a path: its points in order
+        S::Array(a) => Value::List(a.iter().map(npc_value).collect()),
         _ => Value::Null,
     }
 }
@@ -1074,4 +1176,215 @@ pub fn fakes_of(zone: &Zone, arena: ArenaId) -> Vec<PlayerId> {
     })
     .flatten()
     .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod map_settings {
+    //! An arena's map-bound pack settings reach the world (#385).
+    use super::*;
+    use crate::config::ConfigFile;
+
+    /// The pack's manifest: a `path` setting with no default, a `path`
+    /// setting with one, a `point`, a `region` and a `regions` setting.
+    const MANIFEST: &str = r#"id = "yard"
+name = "Yard"
+version = "1.0.0"
+api = "0.4.0"
+
+[[setting]]
+key = "Route"
+type = "path"
+label = "Patrol route"
+
+[[setting]]
+key = "Lap"
+type = "path"
+label = "Lap"
+default = [[5, 5], [6, 5]]
+
+[[setting]]
+key = "Post"
+type = "point"
+label = "Post"
+default = [10, 10]
+
+[[setting]]
+key = "Yard"
+type = "region"
+label = "Yard"
+
+[[setting]]
+key = "Zones"
+type = "regions"
+label = "Zones"
+"#;
+
+    /// NPC `p`, a drone patrolling the path its `path` field gives, once.
+    fn npc(path: &str) -> String {
+        format!(
+            "format = 1\nid = \"p\"\nname = \"P\"\nattitude = \"hostile\"\nflight = \"drone\"\n\n\
+             [stats]\nhp = 100\nship = 3\nspeed = 200\n[behaviour]\ninitial = \"w\"\n\
+             states = [ {{ id = \"w\", kind = \"patrol\", path = {path}, speed = 200, loop = \"once\" }} ]\n"
+        )
+    }
+
+    /// The pack of `npc` with the manifest, and the map's one region `pen`.
+    fn pack(npc: &str) -> (BTreeMap<String, String>, BTreeMap<String, Region>) {
+        let files = BTreeMap::from([
+            (super::MANIFEST.to_owned(), MANIFEST.to_owned()),
+            ("server/npcs/p.npc.toml".to_owned(), npc.to_owned()),
+        ]);
+        let pen = Region::from_tile_rects(&[(100, 100, 4, 4)]).expect("region");
+        (files, BTreeMap::from([("pen".to_owned(), pen)]))
+    }
+
+    fn section(text: &str) -> BTreeMap<String, String> {
+        text.lines()
+            .filter_map(|l| l.split_once(" = "))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    }
+
+    /// The world of `npc` under the arena values `values`.
+    fn build_with(npc: &str, values: &str) -> Result<ArenaNpcs, BuildError> {
+        let (files, regions) = pack(npc);
+        let names = regions.keys().cloned().collect();
+        let ps = pack_settings(&files, &section(values), &names)?;
+        let empty = ConfigFile::from_text("");
+        build_from(
+            ArenaId(0),
+            Inputs {
+                packs: vec!["yard.npcs".to_owned()],
+                pack: NpcPack { files },
+                file_packs: BTreeMap::new(),
+                regions,
+                ps,
+                reserved: [false; 8],
+                lim: Limits::read(&empty, &empty),
+                seed: 1,
+                ships: BTreeMap::new(),
+            },
+        )
+    }
+
+    /// Where `p`, spawned at the pixel (168, 168), is after 5 seconds.
+    fn end_of_patrol(npc: &str, values: &str) -> (i64, i64) {
+        let mut st = build_with(npc, values).expect("the world builds");
+        st.world.step(0);
+        st.world
+            .spawn("p", (168, 168), BTreeMap::new())
+            .expect("spawned");
+        for t in 1..=500 {
+            st.world.step(t);
+        }
+        let s = &st.world.summary()[0];
+        (s["x"].as_i64().expect("x"), s["y"].as_i64().expect("y"))
+    }
+
+    #[test]
+    fn an_npc_patrols_the_arena_s_path() {
+        // tiles (10, 10) and (20, 10): pixels (168, 168) and (328, 168)
+        let route = npc(r#"{ setting = "Route" }"#);
+        assert_eq!(end_of_patrol(&route, "Route = 10,10;20,10"), (328, 168));
+        // the key in any case, and another path
+        assert_eq!(end_of_patrol(&route, "route = 10,10;10,30"), (168, 488));
+    }
+
+    #[test]
+    fn a_value_not_valid_takes_the_setting_s_default() {
+        // one point is below a path's two: Lap's default, tiles (5, 5), (6, 5)
+        let lap = npc(r#"{ setting = "Lap" }"#);
+        assert_eq!(end_of_patrol(&lap, "Lap = 10,10"), (104, 88));
+        assert_eq!(end_of_patrol(&lap, ""), (104, 88));
+        assert_eq!(end_of_patrol(&lap, "Lap = 10,10;20,10"), (328, 168));
+    }
+
+    #[test]
+    fn values_reach_the_engine_in_pixels() {
+        let (files, regions) = pack(&npc("[[0, 0], [16, 0]]"));
+        let names = regions.keys().cloned().collect();
+        let ps = pack_settings(
+            &files,
+            &section("Route = 0,0;1023,1023\nPost = 3,4\nYard = pen\nZones = pen"),
+            &names,
+        )
+        .expect("read");
+        let pt = |x: i64, y: i64| Value::List(vec![Value::Int(x), Value::Int(y)]);
+        assert_eq!(
+            ps.values.get("Route"),
+            Some(&Value::List(vec![pt(8, 8), pt(16376, 16376)]))
+        );
+        assert_eq!(ps.values.get("Post"), Some(&pt(56, 72)));
+        assert_eq!(ps.values.get("Yard"), Some(&Value::Str("pen".to_owned())));
+        // no place field refers to a regions setting: not read
+        assert_eq!(ps.values.get("Zones"), None);
+        // a region the map lacks, and no default: no value
+        let ps = pack_settings(&files, &section("Yard = moat"), &names).expect("read");
+        assert_eq!(ps.values.get("Yard"), None);
+        assert_eq!(ps.values.get("Route"), None);
+        // Post's default, though the arena gives none
+        assert_eq!(ps.values.get("Post"), Some(&pt(168, 168)));
+    }
+
+    /// The warnings of reading the section `values`.
+    fn warnings(values: &str) -> Vec<(String, &'static str)> {
+        let (files, regions) = pack(&npc("[[0, 0], [16, 0]]"));
+        let names = regions.keys().cloned().collect();
+        pack_settings(&files, &section(values), &names)
+            .expect("read")
+            .warnings
+    }
+
+    #[test]
+    fn valid_map_bound_values_are_not_reported() {
+        // set, in any case, and valid: no warning; a key no setting has is
+        // still unknown, and unset settings with no default say nothing
+        assert_eq!(
+            warnings("route = 10,10;20,10\nPost = 3,4\nYard = pen\nZones = pen\nNoSuch = 1"),
+            [("NoSuch".to_owned(), "unknown")]
+        );
+        assert_eq!(warnings(""), []);
+    }
+
+    #[test]
+    fn a_value_not_valid_is_invalid_and_a_second_spelling_unknown() {
+        assert_eq!(
+            warnings("Route = 10,10\nYard = moat"),
+            [
+                ("Route".to_owned(), "invalid"),
+                ("Yard".to_owned(), "invalid")
+            ]
+        );
+        // with a default
+        assert_eq!(warnings("Lap = 10,10"), [("Lap".to_owned(), "invalid")]);
+        // Lap, first in bytewise order, is read; lap is not
+        assert_eq!(
+            warnings("Lap = 10,10;20,10\nlap = 1,1;2,2"),
+            [("lap".to_owned(), "unknown")]
+        );
+        assert_eq!(
+            warnings("Route = 10,10\nroute = 1,1;2,2"),
+            [
+                ("Route".to_owned(), "invalid"),
+                ("route".to_owned(), "unknown")
+            ]
+        );
+        let lap = npc(r#"{ setting = "Lap" }"#);
+        assert_eq!(
+            end_of_patrol(&lap, "Lap = 10,10;20,10\nlap = 1,1;2,2"),
+            (328, 168)
+        );
+    }
+
+    #[test]
+    fn a_reference_to_a_regions_setting_is_refused() {
+        let zones = npc(r#"{ setting = "Zones" }"#);
+        match build_with(&zones, "Zones = pen") {
+            Err(BuildError::Pack(why)) => {
+                assert!(why.iter().any(|w| w.contains("Zones")), "{why:?}");
+            }
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("built"),
+        }
+    }
 }
