@@ -61828,7 +61828,7 @@
     },
     {
       "id": "may-arenastaff-get-settings-skyhall",
-      "description": "A group with zonelink_arenas alone, get_settings on an active owned arena, switches on: forbidden.",
+      "description": "A group with zonelink_arenas alone, get_settings on an active owned arena, switches on: allowed.",
       "section": "who-may-use-each-op",
       "op": "may",
       "input": {
@@ -61994,13 +61994,13 @@
       },
       "expect": {
         "ok": {
-          "answer": "forbidden"
+          "answer": "allowed"
         }
       }
     },
     {
       "id": "may-arenastaff-get-map-skyhall",
-      "description": "A group with zonelink_arenas alone, get_map on an active owned arena, switches on: forbidden.",
+      "description": "A group with zonelink_arenas alone, get_map on an active owned arena, switches on: allowed.",
       "section": "who-may-use-each-op",
       "op": "may",
       "input": {
@@ -62166,13 +62166,13 @@
       },
       "expect": {
         "ok": {
-          "answer": "forbidden"
+          "answer": "allowed"
         }
       }
     },
     {
       "id": "may-arenastaff-list-files-skyhall",
-      "description": "A group with zonelink_arenas alone, list_files on an active owned arena, switches on: forbidden.",
+      "description": "A group with zonelink_arenas alone, list_files on an active owned arena, switches on: allowed.",
       "section": "who-may-use-each-op",
       "op": "may",
       "input": {
@@ -62338,7 +62338,7 @@
       },
       "expect": {
         "ok": {
-          "answer": "forbidden"
+          "answer": "allowed"
         }
       }
     },
@@ -125496,7 +125496,7 @@
     },
     {
       "id": "may-za-arenastaff-get-settings-0",
-      "description": "A group with zonelink_arenas alone, get_settings on zone arena 0 (no record): forbidden.",
+      "description": "A group with zonelink_arenas alone, get_settings on zone arena 0 (no record): allowed.",
       "section": "zone-arenas",
       "op": "may",
       "input": {
@@ -125662,13 +125662,13 @@
       },
       "expect": {
         "ok": {
-          "answer": "forbidden"
+          "answer": "allowed"
         }
       }
     },
     {
       "id": "may-za-arenastaff-get-map-0",
-      "description": "A group with zonelink_arenas alone, get_map on zone arena 0 (no record): forbidden.",
+      "description": "A group with zonelink_arenas alone, get_map on zone arena 0 (no record): allowed.",
       "section": "zone-arenas",
       "op": "may",
       "input": {
@@ -125834,13 +125834,13 @@
       },
       "expect": {
         "ok": {
-          "answer": "forbidden"
+          "answer": "allowed"
         }
       }
     },
     {
       "id": "may-za-arenastaff-list-files-0",
-      "description": "A group with zonelink_arenas alone, list_files on zone arena 0 (no record): forbidden.",
+      "description": "A group with zonelink_arenas alone, list_files on zone arena 0 (no record): allowed.",
       "section": "zone-arenas",
       "op": "may",
       "input": {
@@ -126006,7 +126006,7 @@
       },
       "expect": {
         "ok": {
-          "answer": "forbidden"
+          "answer": "allowed"
         }
       }
     },

@@ -124,6 +124,15 @@
 //! is marked with [`StaffLevelsGranted`] and gets `STAFF_LEVELS` while the
 //! zone shows staff levels ([`super::stafflevels`], loaded with this module).
 //!
+//! `personal_packs` is granted only when `Extensions:PersonalPacks` in
+//! `global.conf` allows it (off by default; spec page `pack-format`,
+//! "Personal packs"). `all` (or `1`) allows every scope, `hud_style` only
+//! that one; `0`, or any other value, allows none, so a mistyped setting
+//! fails closed. The grant is the first scope in the client's offer, in its
+//! preference order, that the setting allows; with none left, nothing is
+//! granted. A personal pack has no `pack_idx`, so it never sends or receives
+//! `DATA` through the zone, granted or not.
+//!
 //! `pack_signatures` is granted whenever the client offers it. A pack whose
 //! archive has a `<pack_id>-<version>.pack.sig` beside it in the pack folder
 //! that verifies against the archive's hash, with the key it carries
@@ -392,6 +401,9 @@ struct Catalog {
     max_datagram: u16,
     /// `Extensions:Compress`: grant `compress` (zstd) when offered.
     compress: bool,
+    /// `Extensions:PersonalPacks`: the `personal_packs` scopes the operator
+    /// allows; empty grants none.
+    personal_scopes: &'static [u8],
     /// `Extensions:PackWaitSeconds`, in ticks: how long arena entry waits
     /// after a required request; 0 allows unlimited download time.
     pack_wait: u64,
@@ -1065,8 +1077,8 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     packs.retain(|(p, _)| listed_now(zone, p));
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
-    // positions_ext, position_rate, max_datagram and compress are implemented here;
-    // nothing else is granted.
+    // positions_ext, position_rate, max_datagram, compress and personal_packs
+    // are implemented here; nothing else is granted.
     let grant_pos =
         caps.caps.positions_ext && zone.res.get::<Catalog>().is_some_and(|c| c.positions_ext);
     let grant_rate = grant_position_delay(
@@ -1079,6 +1091,10 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     );
     let grant_compress = caps.caps.compress.contains(&compression::ZSTD)
         && zone.res.get::<Catalog>().is_some_and(|c| c.compress);
+    let grant_personal = grant_personal_scope(
+        &caps.caps.personal_packs,
+        zone.res.get::<Catalog>().map_or(&[], |c| c.personal_scopes),
+    );
     let grant_commands = caps.caps.commands && zone.res.get::<CommandDiscovery>().is_some();
     let grant_ship_visual = caps.caps.ship_visual && zone.res.get::<ShipVisuals>().is_some();
     let grant_pack_list = caps.caps.pack_list;
@@ -1106,6 +1122,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             } else {
                 Vec::new()
             },
+            personal_packs: grant_personal.into_iter().collect(),
             commands: grant_commands,
             ship_visual: grant_ship_visual,
             pack_list: grant_pack_list,
@@ -1506,6 +1523,28 @@ fn on_compressed(zone: &mut Zone, player: PlayerId, body: &[u8]) {
     }
 }
 
+/// The `personal_packs` scopes `Extensions:PersonalPacks` allows: `all` (or
+/// `1`) every scope, `hud_style` that one only. Off (`0`, unset) and any
+/// other value allow none: the setting fails closed.
+fn personal_scopes(setting: Option<&str>) -> &'static [u8] {
+    use ext::personal_scope::{ALL, HUD_STYLE};
+    match setting.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "0") => &[],
+        Some("1" | "all") => &[ALL, HUD_STYLE],
+        Some("hud_style") => &[HUD_STYLE],
+        Some(other) => {
+            tracing::warn!(target: "extension", value = other, "Extensions:PersonalPacks is not 0, all or hud_style; personal packs stay off");
+            &[]
+        }
+    }
+}
+
+/// The `personal_packs` scope to grant: the first the client offered, in its
+/// preference order, that the operator allows.
+fn grant_personal_scope(offered: &[u8], allowed: &[u8]) -> Option<u8> {
+    offered.iter().copied().find(|s| allowed.contains(s))
+}
+
 fn on_ext_frame(zone: &mut Zone, player: PlayerId, pkt: &[u8], via: Via) {
     let frame = match Frame::decode(pkt, via) {
         Ok(f) => f,
@@ -1853,6 +1892,7 @@ impl Module for ExtensionModule {
                 .clamp(0, i32::from(*ext::MAX_DATAGRAM_RANGE.end()))
                 as u16,
             compress: global.get_int("Extensions", "Compress", 1) != 0,
+            personal_scopes: personal_scopes(global.get("Extensions", "PersonalPacks")),
             pack_ask: Ticks::from_duration(std::time::Duration::from_secs(
                 global.get_int("Extensions", "PackAskSeconds", 3).max(1) as u64,
             ))

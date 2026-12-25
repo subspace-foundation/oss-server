@@ -170,10 +170,12 @@ pub trait ZoneView {
 
 /// Whether `player` passes the arena check for `arena` by their groups:
 /// `zonelink_zone` zone-wide, or in the arena's scope `zonelink_arena` or
-/// since 0.28.0 `arena_settings`. The record grants (an active record's
-/// owner and co-mods) are the caller's.
+/// since 0.28.0 `arena_settings`, or since 0.43.0 `zonelink_arenas`
+/// zone-wide (staff who may write an arena may read it). The record grants
+/// (an active record's owner and co-mods) are the caller's.
 pub fn may_edit(view: &mut dyn ZoneView, player: &str, arena: &str) -> bool {
     view.has_cap(player, None, CAP_ZONE)
+        || view.has_cap(player, None, super::arenas::CAP_ARENAS)
         || view.has_cap(player, Some(arena), CAP_ARENA)
         || view.has_cap(player, Some(arena), "arena_settings")
 }
