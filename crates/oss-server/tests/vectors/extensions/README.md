@@ -387,3 +387,14 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `tests/bots.rs` runs `fill` through `oss_proto::ext::bots::fill` and the
   fill cases that start with no fill bot through a real zone, and checks
   every file's case count (oss-server#519).
+- The zone-link 0.43.0 cases of `zone-link/answer.json`,
+  `arena-controls.json` and `staff-levels.json`, from commit
+  `54a80df` (subspace-extensions#454): the six new `answer.json` cases
+  for a player whose only right is `zonelink_arenas` (zone-wide, and in
+  one arena's group, which counts for nothing), put in after `files`;
+  `arena-controls.json`'s `list-staff`, now expecting `may_edit` true; and
+  `staff-levels.json`'s six read cases for a group with `zonelink_arenas`
+  alone, now allowed. Only those cases were put in place: the rest of each
+  file is as before, and so is its `spec_version`. `tests/zonelink_vectors.rs`
+  runs the first two files (checking `answer.json`'s case count) and
+  `tests/zonelink_staff_levels.rs` the third.
