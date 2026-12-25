@@ -2403,6 +2403,12 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
                 tracing::warn!(target: "npc", player = key, pack, "quest state not read, and kept as it is: {e}");
                 unreadable.insert(pack.clone());
             }
+            // a database whose quest tables can't be made (warned of) holds
+            // what it held: nothing is stored over it while they are read
+            // as empty
+            None if persist::with_db(zone, |_| ()).is_some() => {
+                unreadable.insert(pack.clone());
+            }
             None => read.push((pack.clone(), J::Null)),
         }
     }

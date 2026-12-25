@@ -376,8 +376,8 @@ pub fn quest_init(db: &Connection) -> rusqlite::Result<()> {
 /// Folds every `records` member of the quest state into `npc_records`
 /// (lowest winning, so folding twice changes nothing) and takes it out of
 /// that state; returns how many players had a time. A stored value that
-/// doesn't read, or a time that isn't a whole number from 0, is left as it
-/// is.
+/// isn't a JSON object is left as it is. A time that isn't a whole number
+/// from 0 is not folded, and goes with the rest of its `records` member.
 fn fold_records(db: &Connection) -> rusqlite::Result<usize> {
     let mut rows = Vec::new();
     {
@@ -761,22 +761,45 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_cut_short_and_run_again_changes_nothing() {
-        // as if a fold wrote the zone's times and stopped before the quest
-        // state was saved again (its transaction undoes that, but folding is
-        // lowest-wins all the same)
+    fn a_fold_cut_short_leaves_everything_as_it_was_and_runs_again() {
         let db = quest_db();
         let alpha = r#"{"records": {"time": 900}}"#;
         let beta = r#"{"records": {"time": 500}}"#;
         save_quest_state(&db, "dock-pilot", "alpha.npcs", alpha).expect("saved");
         save_quest_state(&db, "dock-pilot", "beta.npcs", beta).expect("saved");
-        save_record(&db, "dock-pilot", "time", 500).expect("saved");
-        assert_eq!(fold_records(&db).expect("folded"), 1);
-        assert_eq!(fold_records(&db).expect("folded"), 0);
+        // the quest state can't be written again: the fold stops after it
+        // wrote the first pack's time to the zone's
+        db.execute_batch(
+            "CREATE TRIGGER stop BEFORE UPDATE ON npc_quest_state \
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+        )
+        .expect("trigger");
+        assert!(quest_init(&db).is_err());
+        assert!(load_records(&db, "dock-pilot").expect("read").is_empty());
+        let marked: i64 = db
+            .query_row("SELECT COUNT(*) FROM npc_store", [], |r| r.get(0))
+            .expect("read");
+        assert_eq!(marked, 0);
+        assert_eq!(
+            state(&db, "dock-pilot", "alpha.npcs")["records"]["time"],
+            900
+        );
+        // run again, it folds all of it once
+        db.execute_batch("DROP TRIGGER stop").expect("dropped");
+        quest_init(&db).expect("folded");
+        quest_init(&db).expect("opened");
         assert_eq!(
             load_records(&db, "dock-pilot").expect("read"),
             BTreeMap::from([("time".into(), 500)])
         );
+        assert_eq!(
+            state(&db, "dock-pilot", "alpha.npcs")["records"],
+            serde_json::Value::Null
+        );
+        // folding is lowest-wins: a time already kept is not raised
+        save_quest_state(&db, "dock-pilot", "alpha.npcs", alpha).expect("saved");
+        assert_eq!(fold_records(&db).expect("folded"), 1);
+        assert_eq!(load_records(&db, "dock-pilot").expect("read")["time"], 500);
     }
 
     #[test]

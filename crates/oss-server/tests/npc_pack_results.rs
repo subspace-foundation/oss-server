@@ -593,14 +593,46 @@ fn seed(h: &H, name: &str, pack: &str, data: serde_json::Value) {
     .expect("saved");
 }
 
-/// `name`'s best time on each board, as the zone keeps it.
+/// `name`'s best time on each board, as the zone keeps it (the server has
+/// made the table).
 fn times(h: &H, name: &str) -> std::collections::BTreeMap<String, i64> {
+    persist::with_db(&h.zone, |db| store::load_records(db, name))
+        .expect("persist")
+        .expect("read")
+}
+
+#[test]
+fn quest_state_is_kept_as_it_is_while_the_quest_tables_can_t_be_made() {
+    let mut h = H::new();
     persist::with_db(&h.zone, |db| {
-        store::quest_init(db)?;
-        store::load_records(db, name)
+        db.execute_batch(
+            "CREATE TABLE npc_quest_state (player TEXT NOT NULL, pack TEXT NOT NULL, \
+             data TEXT NOT NULL, PRIMARY KEY (player, pack))",
+        )?;
+        store::save_quest_state(
+            db,
+            "dock-pilot",
+            BETA,
+            r#"{"quests": {"sprint": "done"}, "records": {"time": 500}}"#,
+        )?;
+        // the fold can't write the quest state again, so the tables aren't
+        // made when the player joins
+        db.execute_batch(
+            "CREATE TRIGGER stop BEFORE UPDATE ON npc_quest_state \
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+        )
     })
     .expect("persist")
-    .expect("read")
+    .expect("saved");
+    let p = h.join("dock-pilot", "duo");
+    persist::with_db(&h.zone, |db| db.execute_batch("DROP TRIGGER stop"))
+        .expect("persist")
+        .expect("dropped");
+    // leaving stores what is in play, once the tables can be made
+    h.go(p, "solo");
+    let beta = h.stored("dock-pilot", BETA);
+    assert_eq!(beta["quests"]["sprint"], "done", "{beta}");
+    assert_eq!(times(&h, "dock-pilot")["time"], 500);
 }
 
 #[test]
