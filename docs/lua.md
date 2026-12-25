@@ -561,6 +561,33 @@ or a stop is not made.
 or `rpg.set_flag` costs 1. Reads cost nothing. A call that refuses for its
 arguments raises a `runtime` error.
 
+## Owner scripts
+
+An arena owner's [script](arenaown.md#owner-scripts) runs in the same host
+as a module, with less. It has no `require`, `timer`, `settings`, `wallet`,
+`items`, `ledger`, `pstore`, `mm`, `npc`, `rpg`, `quest` or `grants`, no
+`server.send` or `server.send_large`, and no `player.level` or `player.has`.
+What it does have works as for a module, except:
+
+- `on("ext.data", fn)` is a `runtime` error, as for an unknown event, and
+  `chat.message` reaches it only for public chat, never team or frequency
+  messages.
+- `config.get(section, key)` and `config.int(section, key, default)` read
+  any setting of the arena, after its includes; the one-key form is a
+  `runtime` error. A section or key is 1–64 of `A–Z a–z 0–9 _ -`, in any
+  case.
+- `server.message` and `server.arena_message` return `true` when sent. An
+  arena's scripts send at most 5 messages a second together, counted in
+  whole seconds of host time; a message over that, or one to a player not
+  in the arena, returns `false` and sends nothing. An arena message's sound
+  plays only when no script message of the arena played one in the last
+  10 seconds; otherwise the message goes without it.
+- `score.add` returns `false` and adds nothing in an arena whose points
+  other arenas share: one whose points group, `General:ScoreGroup` or else
+  the arena's base name, another arena of the zone also has. That is the
+  group the server keeps points under, so a script's points never reach
+  past its arena.
+
 ## Example
 
 [`examples/lua/flag-announcer`](../examples/lua/flag-announcer/README.md)

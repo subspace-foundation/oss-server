@@ -604,6 +604,30 @@ struct ArenaView {
     /// The arena's NPCs and progress (0.10.0), when a module there is
     /// admitted to them.
     npc: Option<NpcArena>,
+    /// The arena's points reach other arenas ([`points_shared`]).
+    points_shared: bool,
+}
+
+/// Whether another arena of the zone has `arena`'s points group, which
+/// persist keys shared points by (its `fill_in_ag` rule):
+/// `General:ScoreGroup`, else the arena's base name. Points added there
+/// reach beyond the arena, so an owner script adds none (zone-link).
+pub fn points_shared(zone: &Zone, arena: ArenaId) -> bool {
+    let group = |a: &crate::arena::Arena| {
+        a.cfg
+            .get("General", "ScoreGroup")
+            .map_or_else(|| a.basename.clone(), str::to_owned)
+    };
+    let Some(here) = zone.arenas.get(arena) else {
+        return false;
+    };
+    let mine = group(here);
+    zone.arenas
+        .ids()
+        .into_iter()
+        .filter(|id| *id != arena)
+        .filter_map(|id| zone.arenas.get(id))
+        .any(|a| group(a) == mine)
 }
 
 /// `player`'s staff level in `arena` as a module there counts it, as
@@ -953,6 +977,7 @@ fn view_for(
         grant_view,
         // read by the callers that call into a module admitted to NPCs
         npc: None,
+        points_shared: points_shared(zone, arena),
     }
 }
 
@@ -1080,6 +1105,14 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
         Rc::new(all)
     };
     sh.module = name.to_owned();
+    sh.points_shared = v.points_shared;
+    if sh.owner_script {
+        sh.arena_settings = v
+            .cfg
+            .iter()
+            .map(|(sec, k, val)| ((sec.clone(), k.to_ascii_lowercase()), val.clone()))
+            .collect();
+    }
     sh.access = match v.grants.get(name) {
         Some(granted) => granted.clone(),
         None => access(&v.cfg, name),

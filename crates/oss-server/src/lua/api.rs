@@ -526,6 +526,52 @@ pub enum NpcAct {
     Despawn,
 }
 
+/// What an arena's owner scripts may send together (zone-link's owner
+/// scripts): at most [`OwnerLimits::MESSAGES_PER_SECOND`] messages a second
+/// of host time, counted in whole seconds as the action quota is, and a
+/// message sound at most once in [`OwnerLimits::SOUND_EVERY_MS`].
+#[derive(Debug, Default)]
+pub struct OwnerLimits {
+    /// Host second and the messages sent in it.
+    messages: (u64, u32),
+    /// When a message last played its sound.
+    sound_at: Option<u64>,
+}
+
+impl OwnerLimits {
+    pub const MESSAGES_PER_SECOND: u32 = 5;
+    pub const SOUND_EVERY_MS: u64 = 10_000;
+
+    /// Counts one message sent at `now_ms`: `false`, counting nothing, when
+    /// the second's messages are spent.
+    pub fn message(&mut self, now_ms: u64) -> bool {
+        let second = now_ms / 1000;
+        let sent = if self.messages.0 == second {
+            self.messages.1
+        } else {
+            0
+        };
+        if sent >= Self::MESSAGES_PER_SECOND {
+            return false;
+        }
+        self.messages = (second, sent + 1);
+        true
+    }
+
+    /// Whether a message sent at `now_ms` plays its sound: only when none
+    /// played one in the last [`Self::SOUND_EVERY_MS`].
+    pub fn sound(&mut self, now_ms: u64) -> bool {
+        if self
+            .sound_at
+            .is_some_and(|t| now_ms.saturating_sub(t) < Self::SOUND_EVERY_MS)
+        {
+            return false;
+        }
+        self.sound_at = Some(now_ms);
+        true
+    }
+}
+
 /// The module's data that outlives a version of its script: saved data, the
 /// send quota, and the arena as the host last described it.
 #[derive(Debug, Default)]
@@ -596,6 +642,18 @@ pub struct Shared {
     /// `player.level` nor `player.has`, and a command's level counts only
     /// the arena's record (0.12.0).
     pub owner_script: bool,
+    /// An owner script's share of its arena's limits (zone-link's owner
+    /// scripts): messages a second and the last message sound. One per
+    /// engine until the runtime runs owner scripts (#312), which shares one
+    /// between an arena's scripts.
+    pub owner_limits: Rc<RefCell<OwnerLimits>>,
+    /// The arena's points reach other arenas: another arena of the zone has
+    /// its points group, as persist keys points (`General:ScoreGroup`, else
+    /// the base name). An owner script's `score.add` does nothing there.
+    pub points_shared: bool,
+    /// The arena's settings as an owner script's `config` reads them, by
+    /// `(section, key)`, both lower-case.
+    pub arena_settings: BTreeMap<(String, String), String>,
     /// The zone's grant store as `grants` sees it (0.11.0), shared by the
     /// arena's modules for the call.
     pub grants: Rc<RefCell<super::grants::GrantView>>,
@@ -950,12 +1008,15 @@ impl Api for ServerApi {
         let handlers = lua.create_table()?;
         lua.set_named_registry_value(HANDLERS, handlers.clone())?;
 
-        let version = self.version.clone();
+        let (version, s) = (self.version.clone(), self.shared.clone());
         env.raw_set(
             "on",
             lua.create_function(move |lua, (event, f): (mlua::Value, mlua::Value)| {
                 let name = String::from_utf8_lossy(&string(&event, "the event")?).into_owned();
-                if is_request(&name).is_none() {
+                // zone-link: an owner script has every event but `ext.data`
+                let unknown =
+                    is_request(&name).is_none() || (name == "ext.data" && s.borrow().owner_script);
+                if unknown {
                     return Err(runtime(format!("unknown event '{name}'")));
                 }
                 let mlua::Value::Function(f) = f else {
@@ -1047,31 +1108,63 @@ impl Api for ServerApi {
                 true.into_lua_multi(lua)
             })?,
         )?;
-        let (v, h) = (self.version.clone(), host.clone());
+        let (v, h, s) = (self.version.clone(), host.clone(), self.shared.clone());
         server.raw_set(
             "message",
             lua.create_function(move |_, (pid, msg): (mlua::Value, mlua::Value)| {
                 let pid = integer(&pid, "the player id")?;
-                let to = u16::try_from(pid).map_err(|_| runtime("no such player id"))?;
+                if !s.borrow().owner_script {
+                    let to = u16::try_from(pid).map_err(|_| runtime("no such player id"))?;
+                    let text = text(&msg, "the message", MAX_MESSAGE)?;
+                    record(&v, &h, Out::Message { to, text });
+                    return Ok(mlua::Value::Nil);
+                }
+                // zone-link's owner scripts: the arguments, then the player,
+                // then the arena's message limit
                 let text = text(&msg, "the message", MAX_MESSAGE)?;
+                let here = u16::try_from(pid)
+                    .ok()
+                    .filter(|to| s.borrow().players.iter().any(|p| p.pid == *to));
+                let Some(to) = here else {
+                    return Ok(mlua::Value::Boolean(false));
+                };
+                let limits = s.borrow().owner_limits.clone();
+                if !limits.borrow_mut().message(h.now_ms()) {
+                    return Ok(mlua::Value::Boolean(false));
+                }
                 record(&v, &h, Out::Message { to, text });
-                Ok(())
+                Ok(mlua::Value::Boolean(true))
             })?,
         )?;
-        let (v, h) = (self.version.clone(), host.clone());
+        let (v, h, s) = (self.version.clone(), host.clone(), self.shared.clone());
         server.raw_set(
             "arena_message",
             lua.create_function(move |_, (msg, sound): (mlua::Value, mlua::Value)| {
                 let text = text(&msg, "the message", MAX_MESSAGE)?;
-                let sound = match sound {
+                let mut sound = match sound {
                     mlua::Value::Nil => 0,
-                    s => {
-                        let n = integer(&s, "the sound")?;
+                    n => {
+                        let n = integer(&n, "the sound")?;
                         u8::try_from(n).map_err(|_| runtime("the sound must be 0 to 255"))?
                     }
                 };
+                if !s.borrow().owner_script {
+                    record(&v, &h, Out::ArenaMessage { text, sound });
+                    return Ok(mlua::Value::Nil);
+                }
+                // zone-link's owner scripts: the arena's message limit, then
+                // its sound, which plays at most once in 10 s
+                let limits = s.borrow().owner_limits.clone();
+                let mut limits = limits.borrow_mut();
+                let now = h.now_ms();
+                if !limits.message(now) {
+                    return Ok(mlua::Value::Boolean(false));
+                }
+                if sound != 0 && !limits.sound(now) {
+                    sound = 0;
+                }
                 record(&v, &h, Out::ArenaMessage { text, sound });
-                Ok(())
+                Ok(mlua::Value::Boolean(true))
             })?,
         )?;
         let s = self.shared.clone();

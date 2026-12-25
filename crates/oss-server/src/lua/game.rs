@@ -304,6 +304,12 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
         lua.create_function(move |_, (pid, points): (LuaValue, LuaValue)| {
             let pid = pid_arg(&pid)?;
             let points = int_in(&points, "the points", -100_000, 100_000)? as i32;
+            // zone-link: an owner script adds no points where they reach
+            // beyond its arena (after the player check, before the quota)
+            let shared = s.borrow().owner_script && s.borrow().points_shared;
+            if shared && present(&s, pid).is_some() {
+                return Ok(false);
+            }
             Ok(act_on(&v, &s, &h, pid, |pid| Out::Score { pid, points }))
         })?,
     )?;
@@ -566,7 +572,71 @@ pub fn parse_int(s: &str) -> Option<i64> {
     t.parse().ok()
 }
 
+/// A section or key of an owner script's `config` call: 1–64 characters
+/// of zone-link's owner settings alphabet (`A`–`Z`, `a`–`z`, `0`–`9`, `_`,
+/// `-`), lower-cased, as settings are compared without regard to case.
+fn owner_setting_name(v: &LuaValue, what: &str) -> mlua::Result<String> {
+    let rule = || runtime(format!("{what} is 1 to 64 of A-Z, a-z, 0-9, _ and -"));
+    let LuaValue::String(s) = v else {
+        return Err(rule());
+    };
+    let b = s.as_bytes();
+    let fine = (1..=64).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
+    if !fine {
+        return Err(rule());
+    }
+    Ok(String::from_utf8_lossy(&b).to_ascii_lowercase())
+}
+
+/// An owner script's `config` (zone-link): `get(section, key)` and
+/// `int(section, key, default)` over the arena's settings; the one-key
+/// form of a module is a `runtime` error.
+fn install_owner_config(sh: &Sh, lua: &Lua, env: &Table) -> mlua::Result<()> {
+    let config = lua.create_table()?;
+    let s = sh.clone();
+    config.raw_set(
+        "get",
+        lua.create_function(move |_, (section, key): (LuaValue, LuaValue)| {
+            let section = owner_setting_name(&section, "the section")?;
+            let key = owner_setting_name(&key, "the key")?;
+            Ok(s.borrow().arena_settings.get(&(section, key)).cloned())
+        })?,
+    )?;
+    let s = sh.clone();
+    config.raw_set(
+        "int",
+        lua.create_function(
+            move |_, (section, key, default): (LuaValue, LuaValue, LuaValue)| {
+                let section = owner_setting_name(&section, "the section")?;
+                let key = owner_setting_name(&key, "the key")?;
+                let default = match default {
+                    LuaValue::Integer(i) => LuaValue::Integer(i),
+                    LuaValue::Number(n) => LuaValue::Number(n),
+                    _ => return Err(runtime("the default must be a number")),
+                };
+                let sh = s.borrow();
+                Ok(
+                    match sh
+                        .arena_settings
+                        .get(&(section, key))
+                        .and_then(|v| parse_int(v))
+                    {
+                        Some(n) => LuaValue::Integer(n),
+                        None => default,
+                    },
+                )
+            },
+        )?,
+    )?;
+    env.raw_set("config", config)
+}
+
 fn install_config(sh: &Sh, lua: &Lua, env: &Table) -> mlua::Result<()> {
+    if sh.borrow().owner_script {
+        return install_owner_config(sh, lua, env);
+    }
     let config = lua.create_table()?;
     let s = sh.clone();
     config.raw_set(
