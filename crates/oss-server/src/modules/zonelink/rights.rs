@@ -494,10 +494,12 @@ pub fn may_caps(
                 Verdict::Forbidden
             }
         }
+        // since 0.43.0 also `zonelink_arenas` zone-wide
         "get_settings" | "get_map" | "list_files" => Verdict::of(
             cap(r, "arena_settings", true)
                 || cap(r, CAP_ARENA, true)
-                || r.zone_has(player, CAP_ZONE),
+                || r.zone_has(player, CAP_ZONE)
+                || staff,
         ),
         "arena_content" | "list_arena_scripts" | "get_arena_script" | "arena_script_log"
         | "set_arena_settings" | "get_arena_timers" | "set_arena_timers" => {
