@@ -27,6 +27,7 @@
 
 pub mod bundle;
 pub mod conf;
+pub mod graphics;
 pub mod ops;
 pub mod sandbox;
 pub mod store;

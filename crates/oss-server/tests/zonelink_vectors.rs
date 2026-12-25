@@ -44,6 +44,7 @@ fn load(name: &str) -> Vec<Value> {
         "staff-levels" => include_str!("vectors/extensions/zone-link/staff-levels.json"),
         "owner-scripts" => include_str!("vectors/extensions/zone-link/owner-scripts.json"),
         "my-rights-staff" => include_str!("vectors/extensions/zone-link/my-rights-staff.json"),
+        "graphics" => include_str!("vectors/extensions/zone-link/graphics.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -1102,6 +1103,19 @@ fn arena_vectors() {
     let zone_arenas = load("zone-arenas");
     assert_eq!(zone_arenas.len(), 15);
     cases.extend(zone_arenas);
+    // zone-link 0.29.0, Feature graphics: the two owner-write cases (names
+    // beginning zlgfx- in add_arena_file and remove_arena_file); the rest
+    // run against a features store
+    let graphics: Vec<Value> = load("graphics")
+        .into_iter()
+        .filter(|c| c["input"].get("known").is_some())
+        .map(|mut c| {
+            not_yet_offered(&mut c["expect"]);
+            c
+        })
+        .collect();
+    assert_eq!(graphics.len(), 2);
+    cases.extend(graphics);
     let mut ran = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut check = |c: &Value, got: Result<Value, &str>| {
@@ -1220,7 +1234,7 @@ fn arena_vectors() {
     );
     assert_eq!(
         ran,
-        281 + 4 + 17 + 52 + 15 - 12 - 1 - 2,
+        281 + 4 + 17 + 52 + 15 + 2 - 12 - 1 - 2,
         "the owners' feature ops run elsewhere"
     );
 }

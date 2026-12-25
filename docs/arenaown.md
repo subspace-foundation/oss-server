@@ -614,6 +614,45 @@ Since zone-link 0.5.0, an owner's use of the old route (the feature ops of
 scope `features`) is refused with `owner_route_removed`. Staff use is
 unchanged.
 
+### Feature graphics
+
+A feature whose bundle declares graphics slots (feature-bundle 0.12.0)
+wears a picture for each slot in each arena it runs in: the arena's pick,
+else the slot's own stock picture, else none. The arena's owner picks with
+`set_arena_feature_graphics` (zone-link 0.29.0), with the same rights as
+`set_arena_feature_settings`. Each picture is fetched only from an origin
+on `[Arenas] Sources`, is at most 1 MiB, and is checked as the bundle's own
+stock pictures are: a readable PNG or BMP that fits its slot.
+
+The zone builds each feature's pictures in an arena into one level file,
+the arena's **graphics file**, `zlgfx-` and 16 hex digits `.lvz`, in that
+arena's folder. Players get it as they get any level file, listed after
+the arena's other level files. A `sheet` slot's picture replaces that stock
+sheet for everyone in the arena; an `object` slot's picture is a map object
+of the slot's number that the feature's module shows, hides and moves. The
+file is rebuilt with every change to the feature's pictures there and
+removed with the feature.
+
+- **It is the zone's, not the owner's.** It doesn't count towards
+  `FilesMax`, isn't in `arena_content`'s `files`, and `remove_arena_file`
+  doesn't find it. Names beginning `zlgfx-` are refused in
+  `add_arena_file`. `FileMaxBytes` limits only owner files: with it `0`, an
+  owner adds no level file, and graphics files are built all the same.
+- **An older owner file with such a name** stays an owner file, and the
+  owner may remove it. While it is there the zone builds no graphics file
+  of that name, says so in the log, and refuses picks for that feature in
+  that arena (`name_taken`).
+- **Size.** A graphics file is at most 8 MiB, and its pictures may add up
+  to at most 7 MiB. A pick or an install that would go over is refused with
+  `file_too_large`; one the zone would build by itself is not built, and the
+  log says so.
+- **Clashes.** Two features running in one arena may not use the same
+  object number or slots for the same stock sheet. An owner's install or
+  pick that would is refused (`slot_clash`); when a sysop's installs make
+  one anyway, the zone leaves that object or sheet out of both files until
+  one feature goes. The arena's other level files aren't checked: a feature
+  whose object number one of them also uses moves that object too.
+
 ## Owner scripts
 
 Since zone-link 0.27.0 the owner of an active arena, and staff, may keep up

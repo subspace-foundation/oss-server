@@ -2479,31 +2479,40 @@ fn check_graphics(feature: &Feature, files: &BTreeMap<String, Vec<u8>>) -> Resul
     for slot in &feature.graphics_slots {
         let Some(p) = &slot.stock else { continue };
         let data = files.get(p).map(Vec::as_slice).unwrap_or_default();
-        let Some((w, h)) = picture_size(p, data) else {
-            let t = if p.ends_with(".png") { "PNG" } else { "BMP" };
-            return Err(Problem::new(
-                "graphics_image",
-                Some(p),
-                format!("{p} is not a {t} image whose size can be read."),
-            ));
-        };
-        let (mw, mh, exact) = slot.fits();
-        let fits = if exact {
-            (w, h) == (mw, mh)
-        } else {
-            w <= mw && h <= mh
-        };
-        if !fits {
-            let d = if exact { "exactly" } else { "at most" };
-            return Err(Problem::new(
-                "graphics_size",
-                Some(p),
-                format!(
-                    "{p} is {w}\u{d7}{h}; graphics_slot \"{}\" takes {d} {mw}\u{d7}{mh}.",
-                    slot.id
-                ),
-            ));
-        }
+        check_slot_picture(slot, p, data)?;
+    }
+    Ok(())
+}
+
+/// Step 16's check of one picture for `slot`, read as the file `path`: its
+/// header (`graphics_image`), then whether it fits the slot
+/// (`graphics_size`). zone-link 0.29.0 checks an owner's pick the same way,
+/// as the file `graphics/<slot id>.<type>`.
+pub fn check_slot_picture(slot: &GraphicsSlot, path: &str, data: &[u8]) -> Result<(), Problem> {
+    let Some((w, h)) = picture_size(path, data) else {
+        let t = if path.ends_with(".png") { "PNG" } else { "BMP" };
+        return Err(Problem::new(
+            "graphics_image",
+            Some(path),
+            format!("{path} is not a {t} image whose size can be read."),
+        ));
+    };
+    let (mw, mh, exact) = slot.fits();
+    let fits = if exact {
+        (w, h) == (mw, mh)
+    } else {
+        w <= mw && h <= mh
+    };
+    if !fits {
+        let d = if exact { "exactly" } else { "at most" };
+        return Err(Problem::new(
+            "graphics_size",
+            Some(path),
+            format!(
+                "{path} is {w}\u{d7}{h}; graphics_slot \"{}\" takes {d} {mw}\u{d7}{mh}.",
+                slot.id
+            ),
+        ));
     }
     Ok(())
 }
