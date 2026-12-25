@@ -9,16 +9,26 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::s2c::ChatBody;
+use oss_proto::wire::FixedStr;
 use oss_sandbox::{Limits, Value};
-use oss_server::config::{ConfigFile, MemSource};
 use oss_server::lua::api::{Out, OwnerLimits, PlayerInfo, Shared};
 use oss_server::lua::engine::{Engine, Step};
 use oss_server::lua::grants::{GrantItem, GrantView};
-use oss_server::lua::host::points_shared;
+use oss_server::lua::host::{self, points_shared};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
 
 /// Every global zone-link says an owner script has not, with the members
 /// of `server` it leaves out.
@@ -468,17 +478,24 @@ fn an_arena_message_plays_a_sound_once_in_ten_seconds() {
     assert_eq!(sound(0), 3);
     assert_eq!(sound(9_999), 0, "sent without its sound");
     assert_eq!(sound(10_000), 3);
-    // a module that is not an owner script keeps every sound, and gets nil
+    // a module that is not an owner script keeps every sound, and its
+    // message calls return no value at all, as before
     let step = run(
-        "return server.arena_message('x', 3), server.arena_message('y', 3)",
+        "return select('#', server.arena_message('x', 3)), \
+         select('#', server.arena_message('y', 3)), select('#', server.message(1, 'z'))",
         Rc::new(RefCell::new(Shared::default())),
         0,
     );
-    assert_eq!(step.result.expect("sends"), [Value::Nil, Value::Nil]);
-    assert!(
+    assert_eq!(
+        step.result.expect("sends"),
+        [Value::Number(0.0), Value::Number(0.0), Value::Number(0.0)]
+    );
+    assert_eq!(
         step.effects
             .iter()
-            .all(|o| matches!(o, Out::ArenaMessage { sound: 3, .. }))
+            .filter(|o| matches!(o, Out::ArenaMessage { sound: 3, .. }))
+            .count(),
+        2
     );
 }
 
@@ -504,42 +521,214 @@ fn an_owner_script_adds_no_points_where_they_are_shared() {
     assert_eq!(booleans(&run(score, sh, 0)), [true, false]);
 }
 
-/// The host's rule for shared points, as persist keys them: an arena shares
-/// its points when another arena of the zone has its `General:ScoreGroup`,
-/// or, with none, its base name.
+/// An arena's points are shared when its `General:ScoreGroup` is set to
+/// anything but its own base name, whether or not another arena of that
+/// group is running; its numbered copies sharing the base name are not.
 #[test]
-fn points_are_shared_where_persist_keeps_them_together() {
-    let src = MemSource::new([
-        ("conf/global.conf", String::new()),
+fn points_are_shared_when_the_score_group_is_not_the_base_name() {
+    assert!(points_shared("ctf", Some("league")));
+    assert!(
+        points_shared("pub", Some("duel")),
+        "another arena's base name"
+    );
+    assert!(
+        points_shared("duel", Some("")),
+        "an empty group is still one"
+    );
+    assert!(!points_shared("duel", None), "no ScoreGroup");
+    assert!(
+        !points_shared("duel2", None),
+        "a numbered copy, no ScoreGroup"
+    );
+    assert!(!points_shared("race", Some("race")), "its own base name");
+    assert!(!points_shared("race3", Some("race")), "its own base name");
+}
+
+/// A `false` for shared points counts towards no quota: the arena's 100
+/// actions a second are all still there.
+#[test]
+fn shared_points_leave_the_action_quota_alone() {
+    let sh = owner_shared();
+    sh.borrow_mut().players = vec![here(1)];
+    sh.borrow_mut().points_shared = true;
+    let step = run(
+        "local shared, prizes = 0, 0 \
+         for i = 1, 150 do if not score.add(1, 1) then shared = shared + 1 end end \
+         for i = 1, 100 do if player.prize(1, 1, 1) then prizes = prizes + 1 end end \
+         return shared, prizes, player.prize(1, 1, 1)",
+        sh,
+        0,
+    );
+    assert_eq!(
+        step.result.expect("runs"),
+        [
+            Value::Number(150.0),
+            Value::Number(100.0),
+            Value::Bool(false)
+        ]
+    );
+}
+
+// ---- the host fills an owner script's shared points and settings ----
+
+/// On public chat, prints what `score.add` gives, a setting and the
+/// arena's `ScoreGroup`, as the owner script reads them.
+const PROBE: &str = "on('chat.message', function(p, kind, text)\n\
+  print(tostring(score.add(p.pid, 5)) .. ' ' .. tostring(config.get('Misc', 'Greeting'))\n\
+    .. ' ' .. tostring(config.get('General', 'ScoreGroup')))\n\
+end)\n";
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A zone whose default arena runs module `probe`, with `general` in its
+/// `[General]` section.
+fn probe_zone(general: &str) -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "oss-owner-script-{}-{nanos}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let arena = format!("[Lua]\nModules = probe\n[General]\n{general}\n[Misc]\nGreeting = hello\n");
+    let files: [(&str, &[u8]); 6] = [
+        ("conf/global.conf", b"[Chat]\nMessageReliable = 1\n"),
         (
             "conf/passwd.conf",
-            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_owned(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
         ),
-        ("conf/groupdef.conf", "[default]\n".to_owned()),
-        ("conf/staff.conf", String::new()),
-        ("arenas/(default)/arena.conf", String::new()),
-    ]);
-    let mut zone = ServerBuilder::with_source(src).build_zone().expect("zone");
-    let mut arena = |name: &str, group: Option<&str>| {
-        let id = zone.arenas.create(name);
-        let text = group.map_or_else(String::new, |g| format!("[General]\nScoreGroup = {g}\n"));
-        if let Some(a) = zone.arenas.get_mut(id) {
-            a.cfg = Arc::new(ConfigFile::from_text(&text));
+        ("conf/groupdef.conf", b"[default]\n"),
+        ("conf/staff.conf", b""),
+        ("arenas/(default)/arena.conf", arena.as_bytes()),
+        ("lua/probe/main.lua", b"-- reloaded as an owner script\n"),
+    ];
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+struct H {
+    zone: Zone,
+    t: u64,
+}
+
+impl H {
+    fn new(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "lua"]);
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        Self { zone, t: 0 }
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
         }
-        id
-    };
-    let duel = arena("duel", None);
-    let duel2 = arena("duel2", None);
-    let league_a = arena("ctf", Some("league"));
-    let league_b = arena("hockey", Some("league"));
-    let own = arena("race", Some("solo"));
-    let alone = arena("alone", None);
-    // a ScoreGroup that is another arena's base name shares with it
-    let by_name = arena("pub", Some("duel"));
-    let shared = |id| points_shared(&zone, id);
-    assert!(shared(duel) && shared(duel2), "same base name");
-    assert!(shared(league_a) && shared(league_b), "same ScoreGroup");
-    assert!(shared(by_name), "a ScoreGroup that is duel's base name");
-    assert!(!shared(own), "a ScoreGroup no other arena has");
-    assert!(!shared(alone), "a base name no other arena has");
+    }
+
+    /// A player logs in and enters the default arena, which starts its
+    /// modules.
+    fn join(&mut self, name: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -1,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        p
+    }
+
+    /// `p` says `text` in public chat.
+    fn say(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(3);
+    }
+}
+
+/// What the probe prints when its arena has `general` in `[General]` and
+/// the module runs as an owner script, the arena's only player saying hi.
+fn probe(general: &str) -> String {
+    let dir = probe_zone(general);
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot");
+    let arena = h
+        .zone
+        .players
+        .get(p)
+        .and_then(|x| x.arena)
+        .expect("in an arena");
+    assert!(
+        host::reload_as_owner_script(&mut h.zone, arena, "probe", PROBE),
+        "{:?}",
+        host::module_log(&h.zone, arena, "probe")
+    );
+    h.say(p, "hi");
+    let log = host::module_log(&h.zone, arena, "probe");
+    log.last().map(|l| l.text.clone()).unwrap_or_default()
+}
+
+/// The host fills an owner script's shared points from the arena's own
+/// `ScoreGroup`, with no other arena of the group running (the sibling
+/// closed), and its settings from the arena's configuration.
+#[test]
+fn the_host_fills_an_owner_script_s_points_and_settings() {
+    assert_eq!(probe("ScoreGroup = league"), "false hello league");
+    assert_eq!(probe("ScoreGroupX = 1"), "true hello nil");
 }

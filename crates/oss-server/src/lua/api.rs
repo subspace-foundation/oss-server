@@ -647,9 +647,10 @@ pub struct Shared {
     /// engine until the runtime runs owner scripts (#312), which shares one
     /// between an arena's scripts.
     pub owner_limits: Rc<RefCell<OwnerLimits>>,
-    /// The arena's points reach other arenas: another arena of the zone has
-    /// its points group, as persist keys points (`General:ScoreGroup`, else
-    /// the base name). An owner script's `score.add` does nothing there.
+    /// The arena's points reach other arenas: its `General:ScoreGroup` is
+    /// set to anything but its base name ([`super::host::points_shared`]).
+    /// An owner script's `score.add` does nothing there. Filled for owner
+    /// scripts only.
     pub points_shared: bool,
     /// The arena's settings as an owner script's `config` reads them, by
     /// `(section, key)`, both lower-case.
@@ -1111,13 +1112,14 @@ impl Api for ServerApi {
         let (v, h, s) = (self.version.clone(), host.clone(), self.shared.clone());
         server.raw_set(
             "message",
-            lua.create_function(move |_, (pid, msg): (mlua::Value, mlua::Value)| {
+            lua.create_function(move |lua, (pid, msg): (mlua::Value, mlua::Value)| {
                 let pid = integer(&pid, "the player id")?;
+                use mlua::IntoLuaMulti;
                 if !s.borrow().owner_script {
                     let to = u16::try_from(pid).map_err(|_| runtime("no such player id"))?;
                     let text = text(&msg, "the message", MAX_MESSAGE)?;
                     record(&v, &h, Out::Message { to, text });
-                    return Ok(mlua::Value::Nil);
+                    return Ok(mlua::MultiValue::new());
                 }
                 // zone-link's owner scripts: the arguments, then the player,
                 // then the arena's message limit
@@ -1126,20 +1128,21 @@ impl Api for ServerApi {
                     .ok()
                     .filter(|to| s.borrow().players.iter().any(|p| p.pid == *to));
                 let Some(to) = here else {
-                    return Ok(mlua::Value::Boolean(false));
+                    return false.into_lua_multi(lua);
                 };
                 let limits = s.borrow().owner_limits.clone();
                 if !limits.borrow_mut().message(h.now_ms()) {
-                    return Ok(mlua::Value::Boolean(false));
+                    return false.into_lua_multi(lua);
                 }
                 record(&v, &h, Out::Message { to, text });
-                Ok(mlua::Value::Boolean(true))
+                true.into_lua_multi(lua)
             })?,
         )?;
         let (v, h, s) = (self.version.clone(), host.clone(), self.shared.clone());
         server.raw_set(
             "arena_message",
-            lua.create_function(move |_, (msg, sound): (mlua::Value, mlua::Value)| {
+            lua.create_function(move |lua, (msg, sound): (mlua::Value, mlua::Value)| {
+                use mlua::IntoLuaMulti;
                 let text = text(&msg, "the message", MAX_MESSAGE)?;
                 let mut sound = match sound {
                     mlua::Value::Nil => 0,
@@ -1150,7 +1153,7 @@ impl Api for ServerApi {
                 };
                 if !s.borrow().owner_script {
                     record(&v, &h, Out::ArenaMessage { text, sound });
-                    return Ok(mlua::Value::Nil);
+                    return Ok(mlua::MultiValue::new());
                 }
                 // zone-link's owner scripts: the arena's message limit, then
                 // its sound, which plays at most once in 10 s
@@ -1158,13 +1161,13 @@ impl Api for ServerApi {
                 let mut limits = limits.borrow_mut();
                 let now = h.now_ms();
                 if !limits.message(now) {
-                    return Ok(mlua::Value::Boolean(false));
+                    return false.into_lua_multi(lua);
                 }
                 if sound != 0 && !limits.sound(now) {
                     sound = 0;
                 }
                 record(&v, &h, Out::ArenaMessage { text, sound });
-                Ok(mlua::Value::Boolean(true))
+                true.into_lua_multi(lua)
             })?,
         )?;
         let s = self.shared.clone();

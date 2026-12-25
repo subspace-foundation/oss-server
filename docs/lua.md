@@ -575,7 +575,9 @@ What it does have works as for a module, except:
 - `config.get(section, key)` and `config.int(section, key, default)` read
   any setting of the arena, after its includes; the one-key form is a
   `runtime` error. A section or key is 1–64 of `A–Z a–z 0–9 _ -`, in any
-  case.
+  case. zone-link's locked settings, password, secret and token keys
+  included, are still readable until the runtime runs owner scripts
+  (#312), which hides them.
 - `server.message` and `server.arena_message` return `true` when sent. An
   arena's scripts send at most 5 messages a second together, counted in
   whole seconds of host time; a message over that, or one to a player not
@@ -583,10 +585,13 @@ What it does have works as for a module, except:
   plays only when no script message of the arena played one in the last
   10 seconds; otherwise the message goes without it.
 - `score.add` returns `false` and adds nothing in an arena whose points
-  other arenas share: one whose points group, `General:ScoreGroup` or else
-  the arena's base name, another arena of the zone also has. That is the
-  group the server keeps points under, so a script's points never reach
-  past its arena.
+  other arenas share: one whose `General:ScoreGroup` is set to anything but
+  its own base name (`duel` for `duel2`), whether or not another arena of
+  that group is running. The server keeps shared points under that group,
+  so a script's points never reach past its arena. Without a
+  `ScoreGroup`, an arena shares points only with its numbered copies
+  (`duel`, `duel2`), which are the same arena and owner, so a script adds
+  them there.
 
 ## Example
 
