@@ -90,7 +90,10 @@ ones.
 `zonelink_zone`, `zonelink_link`, `zonelink_features` and `zonelink_arenas`
 count **only in the zone-wide group**: a staff list line for one arena never
 gives them. Zone-wide `zonelink_arenas` still allows every owner op in every
-arena, and `zonelink_features` the owner feature ops. The operator's
+arena, and since zone-link 0.43.0 the read ops (`get_settings`, `get_map`,
+`list_files`) in every arena too, and `list_arenas` reports `may_edit`
+for it on every arena: staff who may write an arena may read it.
+`zonelink_features` allows the owner feature ops. The operator's
 switches (`OwnerWrites`, `OwnerControls`, `[Features] OwnerMay` and
 `OwnerList`) still apply as before, to staff too; `set_bots` skips
 `OwnerWrites` for a player whose zone-wide group has `arena_bots` or
@@ -448,8 +451,9 @@ rights:
 | The player's group has | They may open |
 |---|---|
 | `zonelink_zone` (globally) | every arena |
+| `zonelink_arenas` (globally, zone-link 0.43.0) | every arena |
 | `zonelink_arena` (in that arena) | that arena |
-| neither | the arena list only |
+| none of these | the arena list only |
 
 Taking someone out of a group takes effect on their next request.
 

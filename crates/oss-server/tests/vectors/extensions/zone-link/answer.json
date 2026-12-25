@@ -2995,6 +2995,1106 @@
       }
     },
     {
+      "id": "list-arenas-zone-arenas",
+      "description": "zonelink_arenas zone-wide may edit every arena: staff who may write an arena may read it.",
+      "section": "list_arenas",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player",
+          "b_staff": "Arena Staff",
+          "b_duelstaff": "Duel Staff"
+        },
+        "groups": {
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena"
+              ]
+            }
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_arena",
+              "zonelink_link"
+            ],
+            "arenas": {}
+          },
+          "some player": {
+            "global": [],
+            "arenas": {}
+          },
+          "arena staff": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "duel staff": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "request": {
+          "type": "req",
+          "id": "28",
+          "op": "list_arenas",
+          "binding": "b_staff",
+          "args": {}
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "28",
+          "ok": {
+            "arenas": [
+              {
+                "name": "base",
+                "live": true,
+                "players": 3,
+                "may_edit": true,
+                "map": null,
+                "record": false
+              },
+              {
+                "name": "duel",
+                "live": true,
+                "players": 2,
+                "may_edit": true,
+                "map": {
+                  "name": "duel.lvl",
+                  "size": 12,
+                  "sha256": "5fa3da38021f88600e3356db67795008f78b0c1aa4546541f1ba6e472d6deb6e"
+                },
+                "record": false
+              },
+              {
+                "name": "pub",
+                "live": false,
+                "players": 0,
+                "may_edit": true,
+                "map": null,
+                "record": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "list-arenas-zone-arenas-in-arena",
+      "description": "zonelink_arenas given in one arena's group counts for nothing there, so may_edit stays false.",
+      "section": "list_arenas",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player",
+          "b_staff": "Arena Staff",
+          "b_duelstaff": "Duel Staff"
+        },
+        "groups": {
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena"
+              ]
+            }
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_arena",
+              "zonelink_link"
+            ],
+            "arenas": {}
+          },
+          "some player": {
+            "global": [],
+            "arenas": {}
+          },
+          "arena staff": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "duel staff": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "request": {
+          "type": "req",
+          "id": "29",
+          "op": "list_arenas",
+          "binding": "b_duelstaff",
+          "args": {}
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "29",
+          "ok": {
+            "arenas": [
+              {
+                "name": "base",
+                "live": true,
+                "players": 3,
+                "may_edit": false,
+                "map": null,
+                "record": false
+              },
+              {
+                "name": "duel",
+                "live": true,
+                "players": 2,
+                "may_edit": false,
+                "map": {
+                  "name": "duel.lvl",
+                  "size": 12,
+                  "sha256": "5fa3da38021f88600e3356db67795008f78b0c1aa4546541f1ba6e472d6deb6e"
+                },
+                "record": false
+              },
+              {
+                "name": "pub",
+                "live": false,
+                "players": 0,
+                "may_edit": false,
+                "map": null,
+                "record": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "settings-zone-arenas",
+      "description": "get_settings is allowed to zonelink_arenas zone-wide, in any arena.",
+      "section": "who-may-use-each-op",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player",
+          "b_staff": "Arena Staff",
+          "b_duelstaff": "Duel Staff"
+        },
+        "groups": {
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena"
+              ]
+            }
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_arena",
+              "zonelink_link"
+            ],
+            "arenas": {}
+          },
+          "some player": {
+            "global": [],
+            "arenas": {}
+          },
+          "arena staff": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "duel staff": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "request": {
+          "type": "req",
+          "id": "30",
+          "op": "get_settings",
+          "binding": "b_staff",
+          "args": {
+            "arena": "pub"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "30",
+          "ok": {
+            "arena": "pub",
+            "settings": [
+              {
+                "section": "Misc",
+                "key": "GreetMessage",
+                "value": "Hi"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "map-zone-arenas",
+      "description": "get_map is allowed to zonelink_arenas zone-wide.",
+      "section": "who-may-use-each-op",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player",
+          "b_staff": "Arena Staff",
+          "b_duelstaff": "Duel Staff"
+        },
+        "groups": {
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena"
+              ]
+            }
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_arena",
+              "zonelink_link"
+            ],
+            "arenas": {}
+          },
+          "some player": {
+            "global": [],
+            "arenas": {}
+          },
+          "arena staff": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "duel staff": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "request": {
+          "type": "req",
+          "id": "31",
+          "op": "get_map",
+          "binding": "b_staff",
+          "args": {
+            "arena": "duel"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "31",
+          "ok": {
+            "arena": "duel",
+            "map": {
+              "name": "duel.lvl",
+              "size": 12,
+              "sha256": "5fa3da38021f88600e3356db67795008f78b0c1aa4546541f1ba6e472d6deb6e",
+              "data": "AAAAAAEAEAQCABEE"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "files-zone-arenas",
+      "description": "list_files is allowed to zonelink_arenas zone-wide.",
+      "section": "who-may-use-each-op",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player",
+          "b_staff": "Arena Staff",
+          "b_duelstaff": "Duel Staff"
+        },
+        "groups": {
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena"
+              ]
+            }
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_arena",
+              "zonelink_link"
+            ],
+            "arenas": {}
+          },
+          "some player": {
+            "global": [],
+            "arenas": {}
+          },
+          "arena staff": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "duel staff": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "request": {
+          "type": "req",
+          "id": "32",
+          "op": "list_files",
+          "binding": "b_staff",
+          "args": {
+            "arena": "duel"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "32",
+          "ok": {
+            "arena": "duel",
+            "files": [
+              {
+                "name": "duel.lvz",
+                "size": 23,
+                "sha256": "89142056871b145f2c0c84efe791f1cda2a6283f01c614e344e0846ffd0b8d93"
+              },
+              {
+                "name": "gone.lvz",
+                "size": null,
+                "sha256": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "map-zone-arenas-in-arena",
+      "description": "zonelink_arenas in the arena's own group does not allow get_map: it counts only zone-wide.",
+      "section": "who-may-use-each-op",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player",
+          "b_staff": "Arena Staff",
+          "b_duelstaff": "Duel Staff"
+        },
+        "groups": {
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena"
+              ]
+            }
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_arena",
+              "zonelink_link"
+            ],
+            "arenas": {}
+          },
+          "some player": {
+            "global": [],
+            "arenas": {}
+          },
+          "arena staff": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "duel staff": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "request": {
+          "type": "req",
+          "id": "33",
+          "op": "get_map",
+          "binding": "b_duelstaff",
+          "args": {
+            "arena": "duel"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "33",
+          "error": {
+            "code": "forbidden",
+            "message": ""
+          }
+        }
+      }
+    },
+    {
       "id": "unknown-op",
       "description": "An op the zone does not implement.",
       "section": "authorizing-a-request",
