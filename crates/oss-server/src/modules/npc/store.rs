@@ -171,7 +171,12 @@ fn merge_xp(db: &Connection) -> rusqlite::Result<usize> {
         }
     }
     for (player, sum) in &sums {
-        let had = load_xp(db, player).unwrap_or(0);
+        // a total already there that doesn't read is left as it is, as
+        // everywhere else: nothing is written over it
+        let Ok(had) = load_xp(db, player) else {
+            tracing::warn!(target: "npc", player, "per-pack experience not added: the stored total doesn't read");
+            continue;
+        };
         save_xp(db, player, had.saturating_add(*sum).min(MAX_XP))?;
     }
     Ok(sums.len())
@@ -550,6 +555,27 @@ mod tests {
         save_xp(&db, "lamp-pilot", 210).expect("a later gain");
         init(&db).expect("opened again");
         assert_eq!(load_xp(&db, "lamp-pilot"), Ok(210));
+    }
+
+    #[test]
+    fn the_merge_leaves_a_total_that_does_not_read_as_it_is() {
+        let db = Connection::open_in_memory().expect("an in-memory database");
+        db.execute_batch(SCHEMA).expect("the old table");
+        db.execute_batch(XP_SCHEMA).expect("the total's table");
+        put(&db, "lamp-pilot", ZONE, "lantern-run", 120);
+        put(&db, "dock-pilot", ZONE, "lantern-run", 30);
+        db.execute("INSERT INTO npc_xp VALUES ('lamp-pilot', 'lots')", [])
+            .expect("inserted");
+        init(&db).expect("opened");
+        let kept: String = db
+            .query_row(
+                "SELECT xp FROM npc_xp WHERE player = 'lamp-pilot'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the row");
+        assert_eq!(kept, "lots");
+        assert_eq!(load_xp(&db, "dock-pilot"), Ok(30), "the others are added");
     }
 
     #[test]
