@@ -10,6 +10,7 @@ use oss_server::modules::zonelink::ops::{self, ArenaSummary, FileData, MapFile, 
 use oss_server::modules::zonelink::proto::{self, ErrorObj, Frame, Software};
 use oss_server::modules::zonelink::rights::{self, Level, Rights};
 use oss_server::modules::zonelink::scripts::{LogLine, Script, Scripts};
+use oss_server::modules::zonelink::timers::Timer;
 use oss_server::modules::zonelink::writes::{
     self, Begun, Change, Content, FileInfo, OwnerPolicy, OwnerWorld, PackInfo,
 };
@@ -26,6 +27,10 @@ fn load(name: &str) -> Vec<Value> {
         "bots" => include_str!("vectors/extensions/zone-link/bots.json"),
         "comods" => include_str!("vectors/extensions/zone-link/comods.json"),
         "owner-settings" => include_str!("vectors/extensions/zone-link/owner-settings.json"),
+        "arena-timers" => include_str!("vectors/extensions/zone-link/arena-timers.json"),
+        "arena-timers-blank" => {
+            include_str!("vectors/extensions/zone-link/arena-timers-blank.json")
+        }
         "owner-settings-keys" => {
             include_str!("vectors/extensions/zone-link/owner-settings-keys.json")
         }
@@ -62,6 +67,8 @@ fn unhex(s: &str) -> Vec<u8> {
 /// the owner scripts (zone-link 0.27.0), so the seven script ops are left
 /// out of `ops` too, and `owner_scripts` and `script_store_max_bytes` out
 /// of `arenas` (`zone_info_reports_the_script_policy` checks those).
+/// Likewise the owner timer ops and `timers_max` (zone-link 0.32.0;
+/// `zone_info_reports_the_timer_policy` checks those).
 fn before_my_rights(v: &Value) -> Value {
     match v {
         Value::Object(o) => {
@@ -77,7 +84,9 @@ fn before_my_rights(v: &Value) -> Value {
                                     .filter(|op| {
                                         op.as_str() != Some("my_rights")
                                             && !op.as_str().is_some_and(|o| {
-                                                writes::OPS.contains(&o) && o.contains("script")
+                                                writes::OPS.contains(&o)
+                                                    && (o.contains("script")
+                                                        || o.contains("timers"))
                                             })
                                     })
                                     .cloned()
@@ -88,6 +97,7 @@ fn before_my_rights(v: &Value) -> Value {
                             if let Some(o) = a.as_object_mut() {
                                 o.remove("owner_scripts");
                                 o.remove("script_store_max_bytes");
+                                o.remove("timers_max");
                             }
                             a
                         } else {
@@ -220,6 +230,8 @@ fn owner_policy(i: &Value) -> OwnerPolicy {
         // zone-link 0.27.0, owner scripts
         "OwnerScripts" => get("owner_scripts"),
         "ScriptStoreMaxBytes" => get("script_store_max_bytes"),
+        // zone-link 0.32.0, owner timers
+        "TimersMax" => get("timers_max"),
         _ => None,
     });
     // zone-link 0.14.0: the [OwnerSettingText] section's keys and values
@@ -478,6 +490,8 @@ struct OwnerModel<'a> {
     begun: BTreeMap<String, Vec<u64>>,
     /// zone-link 0.27.0: each arena's owner scripts.
     scripts: BTreeMap<String, Scripts>,
+    /// zone-link 0.32.0: each arena's owner timers.
+    timers: BTreeMap<String, Vec<Timer>>,
 }
 
 /// An arena's `scripts`, `script_data` and `script_log` (zone-link 0.27.0).
@@ -506,9 +520,14 @@ impl<'a> OwnerModel<'a> {
     fn new(i: &'a Value) -> Self {
         let mut content = BTreeMap::new();
         let mut scripts = BTreeMap::new();
+        let mut timers = BTreeMap::new();
         for a in i["zone"]["arenas"].as_array().expect("arenas") {
             let name = a["name"].as_str().expect("name").to_ascii_lowercase();
             scripts.insert(name.clone(), arena_scripts(a));
+            let list: Vec<Timer> =
+                serde_json::from_value(a.get("timers").cloned().unwrap_or(json!([])))
+                    .expect("timers");
+            timers.insert(name.clone(), list);
             let list = |k: &str| a[k].as_array().cloned().unwrap_or_default();
             content.insert(
                 name,
@@ -559,6 +578,7 @@ impl<'a> OwnerModel<'a> {
             content,
             begun,
             scripts,
+            timers,
         }
     }
 
@@ -631,6 +651,9 @@ impl OwnerWorld for OwnerModel<'_> {
     fn runs_scripts(&mut self) -> bool {
         true
     }
+    fn timers(&mut self, arena: &str) -> Result<Vec<Timer>, String> {
+        Ok(self.timers.get(arena).cloned().unwrap_or_default())
+    }
     fn served_pack(&mut self, archive: &str) -> Option<String> {
         self.m.0["served_packs"][archive]
             .as_str()
@@ -679,6 +702,9 @@ impl OwnerWorld for OwnerModel<'_> {
             Change::Scripts(s) => {
                 self.scripts.insert(arena.to_owned(), s.clone());
             }
+            Change::Timers(t) => {
+                self.timers.insert(arena.to_owned(), t.clone());
+            }
         }
         Ok(())
     }
@@ -686,7 +712,8 @@ impl OwnerWorld for OwnerModel<'_> {
 
 /// An owner write or `arena_content`, as the harness runs it:
 /// `{"frames", "after": {"records", "events", "content"}}`; a script op
-/// (zone-link 0.27.0) has `scripts` in `after` in place of `content`.
+/// (zone-link 0.27.0) has `scripts` in `after` in place of `content`, and a
+/// timer op (0.32.0) `timers`, what `get_arena_timers` would answer.
 fn owner_answer(i: &Value) -> Value {
     let (id, op, binding, args) = req(i);
     let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
@@ -725,10 +752,14 @@ fn owner_answer(i: &Value) -> Value {
             .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
     );
     let script_op = op.contains("script");
+    let timer_op = op.contains("timers");
     let content = match args.get("name").and_then(Value::as_str) {
         Some(n) if !early => {
             let n = n.to_ascii_lowercase();
-            if script_op {
+            if timer_op {
+                let list = OwnerWorld::timers(&mut w, &n).expect("timers");
+                writes::timers_json(&n, &list)
+            } else if script_op {
                 writes::scripts_json(&b, &mut w, &policy, &n).expect("scripts")
             } else {
                 let c = w.content(&n);
@@ -738,7 +769,13 @@ fn owner_answer(i: &Value) -> Value {
         _ => Value::Null,
     };
     let records: Vec<&Record> = b.records.values().collect();
-    let key = if script_op { "scripts" } else { "content" };
+    let key = if timer_op {
+        "timers"
+    } else if script_op {
+        "scripts"
+    } else {
+        "content"
+    };
     json!({
         "frames": frames,
         "after": { "records": records, "events": events, key: content },
@@ -833,6 +870,49 @@ fn zone_info_reports_the_script_policy() {
             "{o}"
         );
     }
+}
+
+/// zone-link 0.32.0: `zone_info` reports `timers_max` and `timers` on
+/// `owner_writes`, and offers the two timer ops right after
+/// `remove_arena_feature`.
+#[test]
+fn zone_info_reports_the_timer_policy() {
+    let cases = load("arena-timers");
+    let c = cases
+        .iter()
+        .find(|c| c["id"] == "timers-zone-info")
+        .expect("timers-zone-info");
+    let i = &c["input"];
+    let (id, op, binding, args) = req(i);
+    let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+    let software: Software =
+        serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+    let res = ops::answer(
+        &mut Model(i),
+        &software,
+        &scopes,
+        0,
+        &id,
+        &op,
+        &binding,
+        &args,
+    );
+    let got = serde_json::to_value(res).expect("value");
+    let want = &c["expect"]["ok"]["ok"];
+    for k in ["owner_writes", "timers_max"] {
+        assert_eq!(got["ok"]["arenas"][k], want["arenas"][k], "{k}");
+    }
+    let after = |ops: &Value| {
+        let ops = ops.as_array().expect("ops");
+        let at = ops
+            .iter()
+            .position(|o| o == "remove_arena_feature")
+            .expect("remove_arena_feature");
+        ops[at + 1..at + 3].to_vec()
+    };
+    let timer_ops = vec![json!("get_arena_timers"), json!("set_arena_timers")];
+    assert_eq!(after(&got["ok"]["ops"]), timer_ops);
+    assert_eq!(after(&want["ops"]), timer_ops);
 }
 
 /// zone-link 0.27.0: a script is `running` only while its arena is running
@@ -1514,8 +1594,8 @@ fn owner_settings_keys_vectors() {
 /// `arena_content`'s `npc_pack` and the `set_arena_npc_pack` op (NPC
 /// packs over the link), `zone_info`'s `owner_settings_all` (`OwnerSettings
 /// = all`, 0.27.0), `owner_look_text` and `set_arena_feature_graphics`
-/// (owner looks and feature graphics), and `timers_max` with the timer ops
-/// (owner timers, 0.32.0).
+/// (owner looks and feature graphics), and `arena_zone_packs` with
+/// `set_arena_zone_pack` (a zone pack's look for an owned arena, 0.41.0).
 fn not_yet_offered(v: &mut Value) {
     match v {
         Value::Object(o) => {
@@ -1523,7 +1603,7 @@ fn not_yet_offered(v: &mut Value) {
                 o.remove("npc_pack");
             }
             if o.contains_key("features_max") {
-                for k in ["owner_settings_all", "owner_look_text", "timers_max"] {
+                for k in ["owner_settings_all", "owner_look_text"] {
                     o.remove(k);
                 }
             }
@@ -1536,8 +1616,8 @@ fn not_yet_offered(v: &mut Value) {
                         Some(
                             "set_arena_npc_pack"
                                 | "set_arena_feature_graphics"
-                                | "get_arena_timers"
-                                | "set_arena_timers"
+                                | "arena_zone_packs"
+                                | "set_arena_zone_pack"
                         )
                     )
                 });
@@ -1547,6 +1627,22 @@ fn not_yet_offered(v: &mut Value) {
         Value::Array(a) => a.iter_mut().for_each(not_yet_offered),
         _ => {}
     }
+}
+
+/// Owner timers (zone-link 0.32.0): both ops, who may use them,
+/// `TimersMax`, every rule of a timer, and `zone_info`'s `timers_max` and
+/// ops; and (0.36.0) the white-space rule for a label and an action's text.
+#[test]
+fn arena_timer_vectors() {
+    let mut cases = load("arena-timers");
+    for c in &mut cases {
+        // this file is newer than 0.28.0: its zone_info lists my_rights and
+        // the script policy, which the runner leaves out of what it got
+        not_yet_offered(&mut c["expect"]);
+        c["expect"] = before_my_rights(&c["expect"]);
+    }
+    owner_settings_cases(cases, 56);
+    owner_settings_cases(load("arena-timers-blank"), 5);
 }
 
 /// Runs owner settings `cases`, `count` of them.

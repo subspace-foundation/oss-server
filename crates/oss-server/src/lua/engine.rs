@@ -12,6 +12,23 @@ use oss_sandbox::{ErrorClass, Failure, Limits, Outcome, Script, Value};
 use super::api::{self, Out, ServerApi, Shared};
 use super::settings::{self, Manifest, SettingsError};
 
+/// The wall-clock backstop for a module's main chunk, when it is loaded or
+/// reloaded, in place of the 50 ms a call has
+/// (oss-server#553). A load does one-off setup a handler doesn't, and the
+/// zone loads a module whenever an arena starts it, busy or not: a light
+/// main chunk in a debug build on a starved CPU passed 50 ms and left the
+/// module disabled. The instruction budget still bounds a load's work.
+pub const LOAD_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The limits a zone runs a module under: the sandbox's defaults, with
+/// [`LOAD_TIME`] for its loads.
+pub fn zone_limits() -> Limits {
+    Limits {
+        load_time: Some(LOAD_TIME),
+        ..Limits::default()
+    }
+}
+
 /// What one step did: the values or failure, and the effects in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
@@ -167,6 +184,11 @@ impl Engine {
     /// Why the module is not running, if it is not.
     pub fn disabled(&self) -> Option<&Failure> {
         self.script.disabled()
+    }
+
+    /// Whether the running module has a timer due at `now_ms`.
+    pub fn timer_due(&self, now_ms: u64) -> bool {
+        self.is_running() && self.script.timer_due(now_ms)
     }
 
     /// Whether the running module has a handler for `event`.
@@ -337,7 +359,12 @@ impl Engine {
         if first.result.is_err() {
             return first;
         }
+        // the old version's handlers answer from its own NPC view, not the
+        // new version's (whose handles they would read and change)
+        let old = self.shared.borrow().npc_old.clone();
+        let new = std::mem::replace(&mut self.shared.borrow_mut().npc, old);
         let unload = self.fire("module.unload", &[], now_ms);
+        self.shared.borrow_mut().npc = new;
         first.effects.extend(without_hud(unload.effects));
         self.script = script;
         first.effects.extend(self.end_all_matches());
@@ -398,10 +425,14 @@ fn read_settings(
 /// An unloading version's effects without `hud.state`, `hud.marker` and
 /// `hud.track`: the version that would own them is going, so they would
 /// outlive their module.
+/// `module.unload`'s effects, less those that outlive the version: its HUD
+/// state, and its NPC spawns and handle actions (0.10.0), whose handles
+/// are the version's own and gone with it (a reload's new version numbers
+/// its own from 1).
 fn without_hud(effects: Vec<Out>) -> Vec<Out> {
     effects
         .into_iter()
-        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }))
+        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }) && !o.is_npc_change())
         .collect()
 }
 
@@ -426,5 +457,46 @@ pub fn chat_kind(kind: &str) -> Option<&'static str> {
         "team" => Some("team"),
         "freq" => Some("freq"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A main chunk well past the 256 interrupts where the sandbox first
+    /// checks the wall clock.
+    const HEAVY_LOAD: &[u8] = b"local s = 0 for i = 1, 5000 do s = s + i end";
+
+    fn load(limits: Limits) -> Step {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        Engine::load(HEAVY_LOAD, BTreeMap::new(), shared, limits, 0).1
+    }
+
+    /// oss-server#553: a zone loads a module under [`LOAD_TIME`], not the
+    /// 50 ms a call has. A call backstop of zero, which no call stays under,
+    /// shows which one a load is held to without depending on how fast the
+    /// machine is.
+    #[test]
+    fn a_zone_load_has_its_own_backstop() {
+        let none_stays_under = Some(Duration::ZERO);
+        let step = load(Limits {
+            call_time: none_stays_under,
+            ..Limits::default()
+        });
+        assert_eq!(
+            step.result.err().map(|f| f.class),
+            Some(ErrorClass::Budget),
+            "the sandbox's default load is held to the call's backstop"
+        );
+        let step = load(Limits {
+            call_time: none_stays_under,
+            ..zone_limits()
+        });
+        assert!(step.result.is_ok(), "a zone load: {step:?}");
+        assert_eq!(zone_limits().load_time, Some(LOAD_TIME));
+        assert!(LOAD_TIME >= Duration::from_secs(1));
     }
 }

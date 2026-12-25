@@ -143,7 +143,8 @@ fn before_my_rights(v: &Value) -> Value {
                                             && !op.as_str().is_some_and(|o| {
                                                 oss_server::modules::zonelink::writes::OPS
                                                     .contains(&o)
-                                                    && o.contains("script")
+                                                    && (o.contains("script")
+                                                        || o.contains("timers"))
                                             })
                                     })
                                     .cloned()
@@ -154,6 +155,7 @@ fn before_my_rights(v: &Value) -> Value {
                             if let Some(o) = a.as_object_mut() {
                                 o.remove("owner_scripts");
                                 o.remove("script_store_max_bytes");
+                                o.remove("timers_max");
                             }
                             a
                         } else {

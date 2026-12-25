@@ -1,7 +1,10 @@
 //! The quest host and the zone's balls (npc 0.19.0): a ball its carrier
 //! loses (to a death, a ship or team change, or leaving the arena) is no
 //! `ball_drop`, a thrown ball is one, and switching to spectating ends a
-//! carry. Every name, pack and map here is invented for the test.
+//! carry. A carry ends however the zone takes the ball (oss-server#517): a
+//! throw with no quest running, a game's end, a lower ball count, a ball
+//! placed anew, and a loss while the engines are out for their step. Every
+//! name, pack and map here is invented for the test.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,10 +38,11 @@ text = "Wait."
 goals = [ { id = "never", on = "signal", name = "never" } ]
 "#;
 
-/// Any ball carried into the goal box.
+/// Any ball carried into the goal box; it can be taken again once done.
 const RUN: &str = r#"format = 1
 id = "run"
 name = "Run"
+repeat = "always"
 start = { on = "signal", name = "run" }
 [[stage]]
 id = "go"
@@ -264,6 +268,23 @@ impl H {
         self.tick(5);
         assert_eq!(balls::balls(&self.zone, a)[0].state, BallState::Carried);
     }
+
+    /// `p` throws ball 0 from where it is, as its client does.
+    fn throw(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::ShootBall {
+            ball_id: 0,
+            x: 8200,
+            y: 8200,
+            x_speed: 0,
+            y_speed: 0,
+            pid: i16::try_from(p.0).expect("a pid"),
+            time: u32::try_from(self.t).expect("a time"),
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
 }
 
 fn core_new(zone: &mut Zone) -> PlayerId {
@@ -340,19 +361,7 @@ fn a_thrown_ball_is_a_ball_drop() {
     h.start(a, w, "watch");
     h.carry(p);
     let before = h.status(a).fed;
-    let mut buf = Vec::new();
-    c2s::ShootBall {
-        ball_id: 0,
-        x: 8200,
-        y: 8200,
-        x_speed: 0,
-        y_speed: 0,
-        pid: i16::try_from(p.0).expect("a pid"),
-        time: u32::try_from(h.t).expect("a time"),
-    }
-    .encode(&mut buf);
-    h.send(p, &buf);
-    h.tick(5);
+    h.throw(p);
     assert_eq!(
         h.status(a).fed,
         before + 1,
@@ -380,4 +389,218 @@ fn switching_to_spectating_ends_a_carry() {
             "spectating {spectate}: the goal is met only while they carry it"
         );
     }
+}
+
+#[test]
+fn a_ball_thrown_with_no_quest_running_still_ends_a_carry_an_attempt_saw() {
+    // oss-server#517: the ball is taken during an attempt, which then ends;
+    // the throw comes with nothing running, and a later quest must not
+    // count the ball
+    let mut h = H::new();
+    let p = h.join("forward");
+    let a = h.arena_of(p);
+    h.start(a, p, "run");
+    h.carry(p);
+    h.at(p, BOX);
+    h.tick(5);
+    assert_eq!(h.status(a).running, 0, "the first attempt");
+    h.at(p, START);
+    h.throw(p);
+    assert_ne!(
+        balls::balls(&h.zone, a)[0].state,
+        BallState::Carried,
+        "the zone took the throw"
+    );
+    h.start(a, p, "run");
+    assert_eq!(h.status(a).running, 1, "the second attempt");
+    h.at(p, BOX);
+    h.tick(5);
+    assert_eq!(h.status(a).running, 1, "the ball was thrown before");
+    // and a ball taken again is carried again
+    h.at(p, START);
+    h.carry(p);
+    h.at(p, BOX);
+    h.tick(5);
+    assert_eq!(h.status(a).running, 0, "carried again");
+}
+
+/// The ways the zone takes a ball from its carrier with no throw.
+const TAKINGS: [&str; 3] = ["game end", "lower ball count", "placed anew"];
+
+#[test]
+fn a_ball_the_zone_takes_from_its_carrier_ends_the_carry() {
+    // oss-server#517: each way, checked before any is asserted, so a
+    // failure names them all
+    let mut still_carried = Vec::new();
+    let mut fed_as_drop = Vec::new();
+    for how in TAKINGS {
+        let mut h = H::new();
+        let p = h.join("forward");
+        let a = h.arena_of(p);
+        h.start(a, p, "run");
+        h.carry(p);
+        let before = h.status(a).fed;
+        match how {
+            "game end" => balls::end_game(&mut h.zone, a),
+            "lower ball count" => balls::set_ball_count(&mut h.zone, a, 0),
+            _ => balls::place_ball(
+                &mut h.zone,
+                a,
+                0,
+                Ball {
+                    state: BallState::OnMap,
+                    x: START.0,
+                    y: START.1,
+                    ..Ball::default()
+                },
+            ),
+        }
+        h.tick(5);
+        assert!(
+            balls::balls(&h.zone, a)
+                .first()
+                .is_none_or(|b| b.state != BallState::Carried),
+            "{how}: the zone took the ball"
+        );
+        if h.status(a).fed != before {
+            fed_as_drop.push(how);
+        }
+        h.at(p, BOX);
+        h.tick(5);
+        if h.status(a).running == 0 {
+            still_carried.push(how);
+        }
+    }
+    assert!(
+        still_carried.is_empty(),
+        "still carried for the quest: {still_carried:?}"
+    );
+    assert!(
+        fed_as_drop.is_empty(),
+        "fed as a ball_drop: {fed_as_drop:?}"
+    );
+}
+
+#[test]
+fn a_ball_lost_while_the_engines_are_out_is_no_ball_drop() {
+    // oss-server#517: the carrier dies while the engines are out for their
+    // step, as a handler run during the quest tick sees them
+    let mut h = H::new();
+    let p = h.join("forward");
+    let w = h.join("watcher");
+    let a = h.arena_of(p);
+    h.start(a, w, "watch");
+    h.carry(p);
+    let before = h.status(a).fed;
+    let engines = quest::take_engines(&mut h.zone).expect("the npc module is loaded");
+    h.zone.fire(&Kill {
+        arena: a,
+        killer: w,
+        killed: p,
+        bounty: 0,
+        flags: 0,
+        points: std::cell::Cell::new(0),
+        green: std::cell::Cell::new(0),
+    });
+    quest::put_engines(&mut h.zone, engines);
+    assert_ne!(
+        balls::balls(&h.zone, a)[0].state,
+        BallState::Carried,
+        "the zone took the ball off them"
+    );
+    h.tick(5);
+    assert_eq!(h.status(a).fed, before, "the loss is no ball_drop");
+}
+
+#[test]
+fn a_ball_handed_straight_to_another_carrier_is_theirs_to_throw() {
+    // oss-server#595: the zone places a carried ball on someone else, with
+    // no pickup; the new carrier's throw is still a ball_drop
+    let mut h = H::new();
+    let p = h.join("forward");
+    let q = h.join("winger");
+    let a = h.arena_of(p);
+    h.start(a, q, "watch");
+    h.carry(p);
+    let at = h.zone.players.get(q).map_or((0, 0), |x| (x.pos.x, x.pos.y));
+    balls::place_ball(
+        &mut h.zone,
+        a,
+        0,
+        Ball {
+            state: BallState::Carried,
+            x: at.0,
+            y: at.1,
+            carrier: Some(q),
+            ..Ball::default()
+        },
+    );
+    h.tick(5);
+    let (carried, lost) = quest::ball_record(&h.zone, a).expect("a record");
+    assert_eq!(carried.get(&0), Some(&q), "the new carrier has it");
+    assert!(lost.is_empty(), "no lost mark: {lost:?}");
+    let before = h.status(a).fed;
+    h.throw(q);
+    assert_eq!(h.status(a).fed, before + 1, "their throw is a ball_drop");
+}
+
+#[test]
+fn a_ball_handed_to_a_player_in_the_box_is_carried_there() {
+    // oss-server#595: the handover is a ball_carry by the new carrier, so a
+    // `run` player handed the ball inside the box meets the goal
+    let mut h = H::new();
+    let p = h.join("forward");
+    let q = h.join("winger");
+    h.ship(q, 0);
+    let a = h.arena_of(p);
+    h.start(a, q, "run");
+    h.at(q, BOX);
+    h.carry(p);
+    assert_eq!(h.status(a).running, 1, "not met by someone else's carry");
+    balls::place_ball(
+        &mut h.zone,
+        a,
+        0,
+        Ball {
+            state: BallState::Carried,
+            x: BOX.0,
+            y: BOX.1,
+            carrier: Some(q),
+            ..Ball::default()
+        },
+    );
+    h.tick(5);
+    h.at(q, BOX);
+    h.tick(5);
+    assert_eq!(
+        h.status(a).running,
+        0,
+        "the handed ball, carried in the box"
+    );
+}
+
+#[test]
+fn the_ball_record_goes_with_its_arena() {
+    // oss-server#595: an arena's record is dropped when the arena is
+    let mut h = H::new();
+    let p = h.join("forward");
+    let a = h.arena_of(p);
+    h.carry(p);
+    assert!(quest::ball_record(&h.zone, a).is_some(), "a record");
+    h.send(p, &[c2s::kind::LEAVE_ARENA]);
+    h.tick(500);
+    assert!(h.zone.arenas.get(a).is_none(), "the empty arena is gone");
+    assert_eq!(quest::ball_record(&h.zone, a), None);
+}
+
+#[test]
+fn the_ball_record_goes_when_the_npc_module_is_unloaded() {
+    // oss-server#595
+    let mut h = H::new();
+    let p = h.join("forward");
+    let a = h.arena_of(p);
+    h.carry(p);
+    assert!(quest::ball_record(&h.zone, a).is_some(), "a record");
+    oss_server::module::unload(&mut h.zone, "npc").expect("unload");
+    assert_eq!(quest::ball_record(&h.zone, a), None);
 }

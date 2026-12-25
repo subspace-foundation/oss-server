@@ -185,7 +185,15 @@
 //!   is a `flag_lost` (npc 0.26.0): a flag game's reset or victory, for
 //!   each flag still carried that no module holds, and any other take-back
 //!   (`Cleanup::Other`), such as a standalone reset or a quest flag taken
-//!   back when its attempt ends.
+//!   back when its attempt ends. A ball taken from its carrier with no
+//!   throw is a `ball_lost` (npc 0.27.0), quest running or not: a death, a
+//!   ship or team change or leaving the arena (whose drop is no
+//!   `ball_drop`), and a ball the zone places anew or takes off the map
+//!   (a game's end, a lower ball count, a quest ball taken back). So is a
+//!   throw while nothing wants a `ball_drop`, which ends a carry an
+//!   earlier attempt saw begin (oss-server#517). The carries and the
+//!   losses are kept apart from the arena's engine, so a loss during the
+//!   engine's own step is still no `ball_drop`.
 //! - **Other world actions.** `prize` gives each
 //!   participant in a ship the prize, as a purchase does; `warp` sends them
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
@@ -613,9 +621,6 @@ pub struct ArenaQuests {
     /// The place each dropped flag was put, by the carrier's pid, used as
     /// their position for the `flag_drop` trigger's `at`.
     drop_at: BTreeMap<i64, (i64, i64)>,
-    /// Zone balls whose carrier just lost them, from `BallLost`: the next
-    /// `BallFire` for each is no `ball_drop`.
-    lost: BTreeSet<usize>,
     /// The quests that read hits, by name: while the watchdamage module
     /// isn't loaded, the arena's staff are told on entering.
     no_hit: Vec<String>,
@@ -717,6 +722,7 @@ fn kind(t: &Trigger) -> &'static str {
         Trigger::FlagPickup { .. } => "flag_pickup",
         Trigger::FlagDrop { .. } => "flag_drop",
         Trigger::FlagLost { .. } => "flag_lost",
+        Trigger::BallLost { .. } => "ball_lost",
         Trigger::Prize { .. } => "prize",
         Trigger::Attach { .. } => "attach",
         Trigger::HitTaken { .. } => "hit_taken",
@@ -731,10 +737,16 @@ fn kind(t: &Trigger) -> &'static str {
 pub fn fire(zone: &mut Zone, arena: ArenaId, t: Trigger) {
     let k = kind(&t);
     // a freq_change is no quest's trigger, but what parties match on
-    // (npc 0.17.0), so it always goes; so does a flag_lost (npc 0.26.0),
-    // which only ends a carry: with no quest running it ends one an earlier
-    // attempt saw begin, which a later quest would otherwise still count
-    if k == "start_quest" || k == "freq_change" || k == "flag_lost" || wants(zone, arena, k) {
+    // (npc 0.17.0), so it always goes; so do a flag_lost (npc 0.26.0) and a
+    // ball_lost (npc 0.27.0), which only end a carry: with no quest running
+    // they end one an earlier attempt saw begin, which a later quest would
+    // otherwise still count
+    if k == "start_quest"
+        || k == "freq_change"
+        || k == "flag_lost"
+        || k == "ball_lost"
+        || wants(zone, arena, k)
+    {
         push(zone, In::Fire(arena, t));
     }
 }
@@ -837,40 +849,103 @@ fn flag_index(zone: &Zone, arena: ArenaId, fid: usize) -> usize {
     .unwrap_or(ARENA_FLAG.saturating_add(fid))
 }
 
-/// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`.
+/// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`. The
+/// carry is kept, with the engine's index for the ball, so a ball later
+/// taken from its carrier ends the carry under the index it began with.
 pub fn on_ball_pickup(zone: &mut Zone, ev: &balls::BallPickup) {
+    let ball = ball_index(zone, ev.arena, ev.ball);
+    let mine = zone
+        .res
+        .get_or_default::<BallCarries>()
+        .0
+        .entry(ev.arena)
+        .or_default();
+    mine.carried.insert(ev.ball, (ev.player, ball));
+    mine.lost.remove(&ev.ball);
     fire(
         zone,
         ev.arena,
         Trigger::BallCarry {
             pid: i64::from(ev.player.0),
-            ball: ball_index(zone, ev.arena, ev.ball),
+            ball,
         },
     );
 }
 
-/// `BallLost`: the zone's ball `ev.ball` left a carrier who died, changed
-/// ship or team, or left: the [`balls::BallFire`] that follows is no
-/// `ball_drop` (npc 0.19.0, as for `flag_drop`). The engine ends that carry
-/// on the `death`, `ship_change`, `freq_change` or `leave_arena` it is fed.
+/// `BallLost`: the zone's ball `ev.ball` was taken from its carrier without
+/// a throw: a `ball_lost` (npc 0.27.0), which ends the carry and meets no
+/// goal. The carrier died, changed ship or team, or left, and the
+/// [`balls::BallFire`] that follows is no `ball_drop` (npc 0.19.0, as for
+/// `flag_drop`); or the zone placed the ball anew or took it off the map
+/// (a game's end, a lower ball count), with no throw to follow
+/// (oss-server#517). Fed quest running or not. A ball the zone placed
+/// straight on another carrier is theirs from then on, as a flag a kill
+/// hands over is: after the `ball_lost`, a `ball_carry` by the new carrier
+/// under the same index, and no lost mark, so their throw is a `ball_drop`
+/// (oss-server#595).
 pub fn on_ball_lost(zone: &mut Zone, ev: &balls::BallLost) {
-    super::with(zone, |n| {
-        if let Some(q) = n.quests.get_mut(&ev.arena) {
-            q.lost.insert(ev.ball);
+    let taker = balls::balls(zone, ev.arena)
+        .get(ev.ball)
+        .filter(|b| b.state == balls::BallState::Carried)
+        .and_then(|b| b.carrier)
+        .filter(|&c| c != ev.player);
+    let carried = zone
+        .res
+        .get_or_default::<BallCarries>()
+        .0
+        .entry(ev.arena)
+        .or_default()
+        .carried
+        .remove(&ev.ball);
+    let ball = carried.map_or_else(|| ball_index(zone, ev.arena, ev.ball), |(_, b)| b);
+    {
+        let mine = zone
+            .res
+            .get_or_default::<BallCarries>()
+            .0
+            .entry(ev.arena)
+            .or_default();
+        if let Some(c) = taker {
+            mine.carried.insert(ev.ball, (c, ball));
+            mine.lost.remove(&ev.ball);
+        } else {
+            mine.lost.insert(ev.ball);
         }
-    });
+    }
+    lose_ball(zone, ev.arena, ev.player, ball);
+    // after the loss, so the engine ends the old carry before the new one
+    if let Some(c) = taker {
+        fire(
+            zone,
+            ev.arena,
+            Trigger::BallCarry {
+                pid: i64::from(c.0),
+                ball,
+            },
+        );
+    }
 }
 
 /// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`,
-/// unless its carrier lost it ([`on_ball_lost`]).
+/// unless its carrier lost it ([`on_ball_lost`]). While the arena's engine
+/// wants no `ball_drop` (no quest running, and none starting on one) it is
+/// a `ball_lost`: it ends a carry an earlier attempt saw begin, which a
+/// later quest would otherwise still count, and meets no goal
+/// (oss-server#517).
 pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
-    let lost = super::with(zone, |n| {
-        n.quests
-            .get_mut(&ev.arena)
-            .is_some_and(|q| q.lost.remove(&ev.ball))
-    })
-    .unwrap_or(false);
+    let (carried, lost) = zone
+        .res
+        .get_mut::<BallCarries>()
+        .and_then(|c| c.0.get_mut(&ev.arena))
+        .map_or((None, false), |mine| {
+            (mine.carried.remove(&ev.ball), mine.lost.remove(&ev.ball))
+        });
     if lost {
+        return;
+    }
+    if !wants(zone, ev.arena, "ball_drop") {
+        let ball = carried.map_or_else(|| ball_index(zone, ev.arena, ev.ball), |(_, b)| b);
+        lose_ball(zone, ev.arena, ev.player, ball);
         return;
     }
     fire(
@@ -881,6 +956,47 @@ pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
             ball: ball_index(zone, ev.arena, ev.ball),
         },
     );
+}
+
+/// Feeds `arena`'s engine a `ball_lost` by `player` of the ball the engine
+/// knows as `ball`.
+fn lose_ball(zone: &mut Zone, arena: ArenaId, player: PlayerId, ball: usize) {
+    let pid = i64::from(player.0);
+    tracing::debug!(target: "npc", arena = arena.0, pid, ball, "ball_lost");
+    fire(zone, arena, Trigger::BallLost { pid, ball });
+}
+
+/// Each arena's zone balls as the quest host last heard of them, kept out
+/// of the arena's engine (`ArenaQuests`), so an event that comes while the
+/// engines are out for a step still finds them (oss-server#517).
+#[derive(Default)]
+struct BallCarries(HashMap<ArenaId, ArenaBallCarries>);
+
+/// One arena's part of [`BallCarries`].
+#[derive(Default)]
+struct ArenaBallCarries {
+    /// Carried balls by id, from `BallPickup`: the carrier and the engine's
+    /// index for the ball at its pickup.
+    carried: BTreeMap<usize, (PlayerId, usize)>,
+    /// Balls whose carrier just lost them, from `BallLost`: the next
+    /// `BallFire` for each is no `ball_drop`. A pickup clears the mark of a
+    /// ball taken with no throw to follow.
+    lost: BTreeSet<usize>,
+}
+
+/// What the quest host holds of `arena`'s zone balls: the carried balls by
+/// id, with their carriers, and the balls marked lost. `None` while it
+/// holds nothing for the arena.
+///
+/// Public for the integration tests only (oss-server#595).
+#[doc(hidden)]
+pub fn ball_record(
+    zone: &Zone,
+    arena: ArenaId,
+) -> Option<(BTreeMap<usize, PlayerId>, BTreeSet<usize>)> {
+    let mine = zone.res.get::<BallCarries>()?.0.get(&arena)?;
+    let carried = mine.carried.iter().map(|(&b, &(p, _))| (b, p)).collect();
+    Some((carried, mine.lost.clone()))
 }
 
 /// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`, at the pixel
@@ -1785,7 +1901,6 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         flag_warned: false,
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
-        lost: BTreeSet::new(),
         no_hit,
         pack,
     };
@@ -1861,6 +1976,9 @@ pub fn register(zone: &mut Zone, me: Owner) {
             if let Some(c) = z.res.get_mut::<FlagCarriers>() {
                 c.0.remove(&ev.arena);
             }
+            if let Some(c) = z.res.get_mut::<BallCarries>() {
+                c.0.remove(&ev.arena);
+            }
         }
     });
 }
@@ -1876,6 +1994,7 @@ pub fn unregister(zone: &mut Zone) {
     zone.res.remove::<Inbox>();
     zone.res.remove::<KeptFlags>();
     zone.res.remove::<FlagCarriers>();
+    zone.res.remove::<BallCarries>();
 }
 
 // ---- players

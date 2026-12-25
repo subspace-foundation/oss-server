@@ -24,7 +24,9 @@ use serde_json::{Map, Value, json};
 use super::arenas::{self, ArenaWorld, Book, Event, Kind, SCOPE, State};
 use super::proto::{ErrorObj, Frame};
 
-/// The owner writes and `arena_content`, in the order of the spec's headings.
+/// The owner writes and `arena_content`, in the order of the spec's
+/// headings, with the timer ops (zone-link 0.32.0) last: `zone_info` lists
+/// those after the owner feature ops ([`super::ops::all_ops`]).
 pub const OPS: &[&str] = &[
     "set_arena_settings",
     "set_arena_map",
@@ -39,6 +41,8 @@ pub const OPS: &[&str] = &[
     "set_arena_script_enabled",
     "arena_script_log",
     "wipe_arena_script_data",
+    "get_arena_timers",
+    "set_arena_timers",
 ];
 
 /// The script ops (zone-link 0.27.0) that only read.
@@ -57,7 +61,9 @@ pub const FEATURE_OPS: &[&str] = &[
 ];
 
 /// The kinds of owner write, in the order `zone_info` lists them.
-pub const KINDS: &[&str] = &["settings", "map", "files", "pack", "bots", "scripts"];
+pub const KINDS: &[&str] = &[
+    "settings", "map", "files", "pack", "bots", "scripts", "timers",
+];
 
 /// The whole fetch of an owner's file, redirects included.
 pub const FETCH_SECONDS: u64 = 30;
@@ -322,6 +328,8 @@ pub struct OwnerPolicy {
     pub owner_scripts: bool,
     /// `ScriptStoreMaxBytes` (0.27.0).
     pub script_store_max_bytes: u64,
+    /// `TimersMax` (0.32.0): the most timers one arena may have.
+    pub timers_max: u32,
 }
 
 impl OwnerPolicy {
@@ -339,7 +347,7 @@ impl OwnerPolicy {
             match KINDS.iter().find(|k| k.eq_ignore_ascii_case(e)) {
                 Some(k) => writes.push(*k),
                 None => warn.push(format!(
-                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files, pack, bots or scripts: ignored"
+                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files, pack, bots, scripts or timers: ignored"
                 )),
             }
         }
@@ -386,6 +394,11 @@ impl OwnerPolicy {
         let files_max = num("FilesMax", 10, 65535) as u32;
         let file_max_bytes = num("FileMaxBytes", 5_242_880, 8_388_608);
         let features_max = num("FeaturesMax", 5, 64) as u32;
+        let timers_max = num(
+            "TimersMax",
+            super::timers::TIMERS_MAX_DEFAULT,
+            super::timers::MAX_TIMERS as u64,
+        ) as u32;
         let script_store_max_bytes = num(
             "ScriptStoreMaxBytes",
             super::scripts::STORE_MAX_DEFAULT,
@@ -422,6 +435,7 @@ impl OwnerPolicy {
                 features_max,
                 owner_scripts,
                 script_store_max_bytes,
+                timers_max,
             },
             warn,
         )
@@ -483,6 +497,7 @@ impl OwnerPolicy {
         into["features_max"] = self.features_max.into();
         into["owner_scripts"] = if self.scripts_on() { "on" } else { "off" }.into();
         into["script_store_max_bytes"] = self.script_store_max_bytes.into();
+        into["timers_max"] = self.timers_max.into();
     }
 
     /// Owner scripts are on (0.27.0): `OwnerScripts` is `on` and
@@ -688,6 +703,8 @@ pub enum Change {
     /// The arena's scripts, their data and log as they are from now on
     /// (0.27.0).
     Scripts(super::scripts::Scripts),
+    /// The arena's timers as they are from now on (0.32.0).
+    Timers(Vec<super::timers::Timer>),
 }
 
 /// What owner writes need from the zone, besides [`ArenaWorld`].
@@ -717,6 +734,11 @@ pub trait OwnerWorld: ArenaWorld {
     /// script of it is ever `running`.
     fn runs_scripts(&mut self) -> bool {
         false
+    }
+    /// The arena's owner timers (0.32.0); an error when they can't be read
+    /// now.
+    fn timers(&mut self, _arena: &str) -> Result<Vec<super::timers::Timer>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -800,6 +822,8 @@ enum What {
     RemoveScript(String),
     EnableScript(String, bool),
     WipeScriptData,
+    /// The arena's new timers (0.32.0).
+    Timers(Vec<super::timers::Timer>),
 }
 
 /// The bytes of a fetch, checked; or the error to answer with.
@@ -855,6 +879,8 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         "set_arena_script_enabled" => &[("name", true), ("script", true), ("enabled", true)],
         "arena_script_log" => &[("name", true), ("script", false)],
         "wipe_arena_script_data" => &[("name", true), ("confirm", true)],
+        "get_arena_timers" => &[("name", true)],
+        "set_arena_timers" => &[("name", true), ("timers", true)],
         _ => &[],
     }
 }
@@ -879,6 +905,8 @@ struct Args {
     source: Option<String>,
     enabled: Option<bool>,
     confirm: Option<String>,
+    /// `set_arena_timers`' timers, in the shape of a timer list (0.32.0).
+    timers: Vec<Map<String, Value>>,
 }
 
 fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
@@ -980,6 +1008,10 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
         None => None,
         Some(v) => Some(v.as_bool()?),
     };
+    let timers = match args.get("timers") {
+        None => Vec::new(),
+        Some(v) => super::timers::parse(v)?,
+    };
     Some(Args {
         name,
         changes,
@@ -992,6 +1024,7 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
         source,
         enabled,
         confirm,
+        timers,
     })
 }
 
@@ -1076,6 +1109,7 @@ fn kind_of(op: &str) -> Option<&'static str> {
         "set_arena_map" => Some("map"),
         "add_arena_file" | "remove_arena_file" => Some("files"),
         "set_arena_pack" => Some("pack"),
+        "set_arena_timers" => Some("timers"),
         _ => None,
     }
 }
@@ -1147,6 +1181,23 @@ pub fn begin(
         return Begun::Done(Frame::Res {
             id: id.to_owned(),
             ok: ok.as_object().cloned(),
+            error: None,
+        });
+    }
+    if op == "get_arena_timers" {
+        // a record in any state, as arena_content (0.32.0)
+        let timers = match world.timers(&a.name) {
+            Ok(t) => t,
+            Err(e) => {
+                return done(err(
+                    "internal",
+                    &format!("The arena's timers couldn't be read: {e}"),
+                ));
+            }
+        };
+        return Begun::Done(Frame::Res {
+            id: id.to_owned(),
+            ok: timers_json(&a.name, &timers).as_object().cloned(),
             error: None,
         });
     }
@@ -1273,6 +1324,26 @@ pub fn begin(
                 None => (None, What::RemoveScript(script)),
             }
         }
+        "set_arena_timers" => {
+            // 1. TimersMax, 2. each timer's rules (0.32.0)
+            if a.timers.len() > policy.timers_max as usize {
+                let mut e = err(
+                    "limit_reached",
+                    "That is more timers than the arena may have.",
+                );
+                e.extra.insert("limit".into(), "timers".into());
+                return done(e);
+            }
+            match super::timers::check(&a.timers) {
+                Ok(t) => (None, What::Timers(t)),
+                Err(b) => {
+                    let mut e = err("bad_timer", "A timer breaks the rules of timers.");
+                    e.extra.insert("index".into(), b.index.into());
+                    e.extra.insert("field".into(), b.field.into());
+                    return done(e);
+                }
+            }
+        }
         "wipe_arena_script_data" => {
             let confirm = a.confirm.clone().unwrap_or_default();
             if !confirm.eq_ignore_ascii_case(&a.name) {
@@ -1303,6 +1374,12 @@ pub fn begin(
         binding: binding.to_owned(),
         scripts_on: policy.scripts_on(),
     }))
+}
+
+/// `get_arena_timers`' and `set_arena_timers`' answer: the arena's timers
+/// in order, each with all eleven members.
+pub fn timers_json(name: &str, timers: &[super::timers::Timer]) -> Value {
+    json!({"arena": name, "timers": timers})
 }
 
 fn no_such_script() -> ErrorObj {
@@ -1956,6 +2033,11 @@ pub fn finish(
             Change::Pack(None),
             json!({"arena": name, "pack": null}),
             json!({"what": "pack", "pack": null}),
+        ),
+        What::Timers(list) => (
+            Change::Timers(list.clone()),
+            timers_json(&name, list),
+            json!({"what": "timers", "timers": list.len()}),
         ),
     };
     if let Err(e) = world.apply(&name, &change) {

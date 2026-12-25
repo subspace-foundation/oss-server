@@ -99,9 +99,12 @@ impl Event for BallFire {
     }
 }
 
-/// A carrier lost ball `ball` without throwing it: they died, changed ship
-/// or team, or left the arena. Fired just before the [`BallFire`] that
-/// drops it, so a listener can tell that drop from a throw.
+/// A carrier lost ball `ball` without throwing it. When they died, changed
+/// ship or team, or left the arena, it is fired just before the
+/// [`BallFire`] that drops it, so a listener can tell that drop from a
+/// throw. When the zone took the ball from them by placing it anew
+/// ([`place_ball`]) or taking it off the map ([`end_game`], a lower
+/// [`set_ball_count`]), no [`BallFire`] follows.
 #[derive(Debug, Clone, Copy)]
 pub struct BallLost {
     /// Arena.
@@ -185,30 +188,55 @@ fn send_ball(zone: &mut Zone, a: ArenaId, bid: usize) {
     zone.send_to_arena(a, None, &buf, SendFlags::UNRELIABLE);
 }
 
-/// ASSS `PlaceBall`.
+/// ASSS `PlaceBall`. A ball placed over one still carried takes it from its
+/// carrier: [`BallLost`], with no [`BallFire`] (oss-server#517).
 pub fn place_ball(zone: &mut Zone, a: ArenaId, bid: usize, ball: Ball) {
     let Some(d) = data(zone, a) else { return };
     let Some(slot) = d.balls.get_mut(bid) else {
         return;
     };
-    *slot = ball;
+    let was = std::mem::replace(slot, ball);
     send_ball(zone, a, bid);
     tracing::debug!(target: "balls", arena = a.0, bid, x = ball.x, y = ball.y, "ball placed");
+    taken_from_carrier(zone, a, bid, was, Some(ball));
 }
 
 /// Makes a ball unpickupable for clients that saw it (ASSS `phase_ball`).
+/// A ball still carried is taken from its carrier: [`BallLost`], with no
+/// [`BallFire`] (oss-server#517).
 fn phase_ball(zone: &mut Zone, a: ArenaId, bid: usize) {
     let Some(b) = data(zone, a).and_then(|d| d.balls.get_mut(bid)) else {
         return;
     };
-    *b = Ball {
-        state: BallState::OnMap,
-        x: 30000,
-        y: 30000,
-        time: 0,
-        ..Ball::default()
-    };
+    let was = std::mem::replace(
+        b,
+        Ball {
+            state: BallState::OnMap,
+            x: 30000,
+            y: 30000,
+            time: 0,
+            ..Ball::default()
+        },
+    );
     send_ball(zone, a, bid);
+    taken_from_carrier(zone, a, bid, was, None);
+}
+
+/// Fires [`BallLost`] when ball `bid`, which was `was`, was carried and is
+/// now not carried by the same player (`now`, or gone from the map).
+fn taken_from_carrier(zone: &mut Zone, a: ArenaId, bid: usize, was: Ball, now: Option<Ball>) {
+    if was.state != BallState::Carried {
+        return;
+    }
+    let Some(player) = was.carrier else { return };
+    if now.is_some_and(|b| b.state == BallState::Carried && b.carrier == Some(player)) {
+        return;
+    }
+    zone.fire(&BallLost {
+        arena: a,
+        player,
+        ball: bid,
+    });
 }
 
 /// ASSS `SpawnBall`.

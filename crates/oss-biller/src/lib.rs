@@ -28,6 +28,15 @@
 //!   password or key with another connected zone, is not trusted while it
 //!   does. From any other zone it is a login with an empty password.
 //!
+//! The biller reads a zone's key and trust only when the zone connects, and
+//! [`BillerConfig::trusted_zones`] is fixed once it runs. So an embedder
+//! withdraws a zone's trust (or changes its password) in this order: first
+//! its [`ZonePasswords::zone_for`] gives that zone's password a key not in
+//! `trusted_zones` (or refuses it), then [`BillerHandle::drop_zone`] (or
+//! [`Biller::drop_zone`]) drops the zone by its old key. The zone
+//! reconnects by itself and is checked again then; dropped before
+//! `zone_for` changed, it would come back trusted.
+//!
 //! It is meant for private and test zones on a LAN or localhost. The engine
 //! ([`Biller`]) does no I/O itself; [`run`] drives it on a UDP socket.
 
@@ -37,6 +46,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oss_net::{Config, Event, Server, VieAcceptor};
@@ -356,6 +366,28 @@ impl<S: UserStore> Biller<S> {
     /// Number of players online in all zones.
     pub fn players_online(&self) -> usize {
         self.zones.values().map(|z| z.players.len()).sum()
+    }
+
+    /// Drops the connection of every zone that connected with the key
+    /// `key` ([`ZonePasswords::zone_for`]), as if it had disconnected: its
+    /// players' sessions end (their play time is kept). The zone reconnects
+    /// as it would after any lost biller connection, and its password, key
+    /// and trust are read again then. For an embedder that withdrew the
+    /// zone's trust or changed its password. Returns how many connections
+    /// were dropped.
+    pub fn drop_zone(&mut self, key: &str) -> usize {
+        let addrs: Vec<SocketAddr> = self
+            .zones
+            .iter()
+            .filter(|(_, z)| z.key.as_deref() == Some(key))
+            .map(|(a, _)| *a)
+            .collect();
+        for addr in &addrs {
+            tracing::info!(target: "biller", %addr, zone = key, "zone dropped by the embedder");
+            self.zone_gone(*addr);
+            self.server.disconnect(addr);
+        }
+        addrs.len()
     }
 
     fn now(&self) -> u64 {
@@ -1126,9 +1158,24 @@ impl<S: UserStore> Biller<S> {
 
 /// Runs a biller on `socket` until `stop` is set.
 pub fn run<S: UserStore>(
+    biller: Biller<S>,
+    socket: &UdpSocket,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
+    run_with(biller, socket, stop, None)
+}
+
+/// A request from a [`BillerHandle`] to its biller's thread.
+enum Request {
+    /// [`Biller::drop_zone`], answering the count.
+    DropZone(String, mpsc::Sender<usize>),
+}
+
+fn run_with<S: UserStore>(
     mut biller: Biller<S>,
     socket: &UdpSocket,
     stop: &AtomicBool,
+    requests: Option<&mpsc::Receiver<Request>>,
 ) -> std::io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(10)))?;
     let mut buf = vec![0u8; 2048];
@@ -1137,6 +1184,13 @@ pub fn run<S: UserStore>(
         // zone that went away
         if let Ok((n, from)) = socket.recv_from(&mut buf) {
             biller.handle_datagram(from, &buf[..n]);
+        }
+        while let Some(Ok(req)) = requests.map(mpsc::Receiver::try_recv) {
+            match req {
+                Request::DropZone(key, answer) => {
+                    let _ = answer.send(biller.drop_zone(&key));
+                }
+            }
         }
         biller.tick();
         while let Some((to, d)) = biller.poll_transmit() {
@@ -1152,6 +1206,7 @@ pub fn run<S: UserStore>(
 pub struct BillerHandle {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
+    requests: mpsc::Sender<Request>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1165,18 +1220,37 @@ impl BillerHandle {
         let addr = socket.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
+        let (requests, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("biller".into())
             .spawn(move || {
-                if let Err(e) = run(biller, &socket, &s) {
+                if let Err(e) = run_with(biller, &socket, &s, Some(&rx)) {
                     tracing::error!(target: "biller", "biller stopped: {e}");
                 }
             })?;
         Ok(Self {
             addr,
             stop,
+            requests,
             thread: Some(thread),
         })
+    }
+
+    /// [`Biller::drop_zone`] on the running biller: drops every connected
+    /// zone whose key is `key`, so it reconnects and is checked again (see
+    /// the crate docs for the order: change `zone_for` first).
+    ///
+    /// `Some(n)`: `n` connections were dropped (0: no zone had that key).
+    /// `None`: the biller has stopped, or didn't answer within a second, and
+    /// the zone may still be connected; a request that timed out may still
+    /// be carried out later. It blocks the calling thread for up to that
+    /// second: from async code, call it in `spawn_blocking`.
+    pub fn drop_zone(&self, key: &str) -> Option<usize> {
+        let (answer, rx) = mpsc::channel();
+        self.requests
+            .send(Request::DropZone(key.to_owned(), answer))
+            .ok()?;
+        rx.recv_timeout(Duration::from_secs(1)).ok()
     }
 
     /// The address it listens on.
@@ -1337,6 +1411,77 @@ mod tests {
             trust_password_zone: true,
             ..BillerConfig::default()
         }
+    }
+
+    /// Zone passwords the test can change while zones are connected.
+    struct Live(std::sync::Mutex<Vec<(String, String)>>);
+
+    impl ZonePasswords for Arc<Live> {
+        fn zone_for(&self, password: &str) -> Option<String> {
+            let keys = self.0.lock().expect("keys");
+            keys.iter()
+                .find(|(p, _)| p == password)
+                .map(|(_, k)| k.clone())
+        }
+    }
+
+    #[test]
+    fn a_dropped_zone_loses_its_sessions_and_trust_until_it_reconnects() {
+        let live = Arc::new(Live(std::sync::Mutex::new(vec![
+            ("pw_a".to_owned(), "z_a".to_owned()),
+            ("pw_b".to_owned(), "z_b".to_owned()),
+        ])));
+        // the trusted list is fixed while the biller runs
+        let mut b = biller(BillerConfig {
+            zones: Some(ZoneCheck(Arc::new(live.clone()))),
+            trusted_zones: ["z_a".to_owned(), "z_b".to_owned()].into(),
+            ..BillerConfig::default()
+        });
+        connect(&mut b, addr(1), "pw_a");
+        connect(&mut b, addr(2), "pw_b");
+        marked_login(&mut b, addr(1), "Nova", 7);
+        assert!(session(&b, addr(1), 7).is_some_and(|o| o.trusted));
+        // the site withdraws z_a's trust: its password now gives a key not
+        // on the trusted list
+        live.0.lock().expect("keys")[0].1 = "z_a_untrusted".to_owned();
+        // five seconds on: the session's play time is kept when it ends
+        b.start = b.start.checked_sub(Duration::from_secs(5)).expect("clock");
+        assert_eq!(b.drop_zone("z_x"), 0, "no such zone");
+        assert_eq!(b.drop_zone("z_a"), 1);
+        let nova = b.store().user("Nova").expect("db").expect("nova");
+        assert!(nova.seconds >= 5, "played {}", nova.seconds);
+        assert_eq!(b.zones(), 1, "z_b stays");
+        assert!(session(&b, addr(1), 7).is_none(), "the session ended");
+        assert_eq!(b.players_online(), 0);
+        // back with the same password, under the key zone_for gives now
+        connect(&mut b, addr(1), "pw_a");
+        assert_eq!(b.zones(), 2);
+        assert!(!b.zone_trusted(addr(1)), "no longer trusted");
+        assert!(b.zone_trusted(addr(2)));
+        marked_login(&mut b, addr(1), "Nova", 8);
+        assert!(
+            !session(&b, addr(1), 8).is_some_and(|o| o.trusted),
+            "a marked login is not a trusted one"
+        );
+        // a revoked password is refused when the zone comes back
+        live.0.lock().expect("keys").remove(0);
+        assert_eq!(b.drop_zone("z_a_untrusted"), 1);
+        connect(&mut b, addr(1), "pw_a");
+        assert_eq!(b.zones(), 1, "refused");
+    }
+
+    #[test]
+    fn a_handle_drops_a_zone_on_its_running_biller() {
+        let h = BillerHandle::spawn(([127, 0, 0, 1], 0).into(), biller(BillerConfig::default()))
+            .expect("spawn");
+        // an answer, not a timeout (a zone is dropped through a handle in
+        // oss-server's billing_flow)
+        assert_eq!(
+            h.drop_zone("z_a"),
+            Some(0),
+            "answers, with nothing connected"
+        );
+        h.stop();
     }
 
     #[test]
