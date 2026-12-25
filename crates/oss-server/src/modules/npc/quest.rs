@@ -142,13 +142,15 @@
 //!   by NPC id is met by any NPC of the id. When a quest's attempt ends with
 //!   none of its players left (the last one left), the NPCs it spawned are
 //!   despawned; an event's stay, since it goes on with nobody in it.
-//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
-//!   the id; a `despawn` also drops the spawn it names still waiting for
-//!   room, or by id the attempt's waiting spawns of that id (while one by
-//!   id leaves the quest's own spawns already made: oss-server#556). `message` goes to the participants or the arena as an arena
-//!   message, `banner` to the HUD (and as a message to players without a
-//!   game HUD), and `sound` as the sound byte of an empty arena message, at
-//!   most [`TEXTS_PER_SECOND`] of the three each second to each audience:
+//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of the
+//!   id. A `despawn` by `@ref` also drops the spawn it names still waiting for
+//!   room. One by NPC id despawns no quest NPC (npc.md, "A quest's NPCs"), so
+//!   it leaves the quest's own spawns of the id alone, those made and those
+//!   still waiting for room alike. `message` goes to the participants or the
+//!   arena as an arena message, `banner` to the HUD (and as a message to
+//!   players without a game HUD), and `sound` as the sound byte of an empty
+//!   arena message, at most [`TEXTS_PER_SECOND`] of the three each second to
+//!   each audience:
 //!   an attempt's participants, or the arena. One busy rule uses up only
 //!   its own audience's, so another attempt's texts still go.
 //!   `bricks` are kept along a path until the attempt's `clear_bricks` or
@@ -3349,15 +3351,14 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
         }
         Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, (i, None), &npc, &at, &index),
         Do::Despawn { npc, index } => {
-            // one still waiting for room is never spawned: by `@ref` the
-            // spawn it names, by NPC id the attempt's waiting spawns of
-            // that id. Not the same as for spawns already made: `targets`
-            // by id leaves the quest's own NPCs alone, so whether a quest
-            // spawn outlives a despawn by id depends on whether the room let
-            // it in. To be made one rule: oss-server#556
-            match index {
-                Some(n) => q.waiting.retain(|w| w.index != n),
-                None => q.waiting.retain(|w| Some(w.inst) != i || w.npc != npc),
+            // by `@ref`, the spawn it names, made or still waiting for room
+            // (then it is never made). By NPC id it despawns no quest NPC
+            // (npc.md, "A quest's NPCs"): `targets` takes only the id's
+            // living NPCs no quest spawned, and the quest's waiting spawns of
+            // the id stay queued, as its made ones stay, whether or not the
+            // room let them in
+            if let Some(n) = index {
+                q.waiting.retain(|w| w.index != n);
             }
             let ns = targets(zone, arena, &npc, index);
             on_world(zone, arena, |zone, st| {

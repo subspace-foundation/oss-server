@@ -359,6 +359,43 @@ fn a_player_standing_in_the_line_of_fire_is_estimated_hit() {
     assert_eq!(h.estimated(), vec![i64::from(p.0)]);
 }
 
+/// A player who leaves the arena takes nothing of theirs with them in its
+/// NPC state (#594): no count of estimated hits and no strike waiting, so a
+/// pid used again starts with none. Another player keeps the arena going.
+#[test]
+fn a_player_who_leaves_keeps_no_estimates() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let stays = h.join("Moss");
+    let at = h.in_line(p);
+    let mut waited = false;
+    for _ in 0..300 {
+        h.at(p, at, (0, 0), 0);
+        h.at(stays, (100, 100), (0, 0), 0);
+        h.tick(1);
+        h.shots(p);
+        waited |= h.waiting();
+        if waited && !h.estimated().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(h.estimated(), vec![i64::from(p.0)], "estimated hit");
+    // stand in line until a strike waits again
+    for _ in 0..300 {
+        if h.waiting() {
+            break;
+        }
+        h.at(p, at, (0, 0), 0);
+        h.tick(1);
+        h.shots(p);
+    }
+    assert!(h.waiting(), "a strike waits on them");
+    h.send(p, &[c2s::kind::LEAVE_ARENA]);
+    h.tick(2);
+    assert!(h.estimated().is_empty(), "{:?}", h.estimated());
+    assert!(!h.waiting(), "no strike waits on them");
+}
+
 /// One who keeps flying across the line of fire, gone from where each
 /// aimed shot was aimed by the time it arrives, is not.
 #[test]

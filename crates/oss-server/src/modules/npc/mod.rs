@@ -496,6 +496,14 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
         if st.players.remove(&pid) {
             st.world.remove_player(pid);
         }
+        // nothing of theirs is kept, so a pid used again inherits no
+        // waiting estimate, report time, position history or count, nor
+        // damage dealt (a kill's credit or a share of its loot) (#594)
+        st.estimates.forget(pid);
+        st.estimated.remove(&pid);
+        for by in st.damage.values_mut() {
+            by.remove(&pid);
+        }
     }
 }
 
