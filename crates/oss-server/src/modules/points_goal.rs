@@ -8,7 +8,10 @@
 //! on the goals (oss-server#572); the bare `GOAL_*` names are also taken,
 //! though a client reads a name as 0, every goal, so a name is warned. It
 //! is read again when the arena's config changes, as the client settings
-//! are sent again. With positive `Soccer:CapturePoints`
+//! are sent again, which ASSS does not do. The scores are held through
+//! `GOAL_ALL`, and start again when the next mode that keeps them has a
+//! different number of teams, two or four (oss-server#598). With positive
+//! `Soccer:CapturePoints`
 //! each team starts with that many points and goals steal them; with a
 //! negative value teams count goals up to `-CapturePoints` (and must lead by
 //! `Soccer:WinBy`). The winners get `Soccer:Reward` (negative = flat points,
@@ -99,11 +102,24 @@ impl GoalMode {
     fn two_team(self) -> bool {
         matches!(self, Self::All | Self::LeftRight | Self::TopBottom)
     }
+
+    /// How many teams the mode keeps scores for: none for `All`, whose
+    /// goals add to no score, else two or four.
+    fn teams(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::LeftRight | Self::TopBottom => 2,
+            _ => 4,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct Scores {
     mode: GoalMode,
+    /// How many teams the scores belong to: the last mode's that keeps
+    /// scores ([`GoalMode::teams`]), held through `All`; 0 until one has.
+    teams: usize,
     steal: i32,
     capture: i32,
     reward: i32,
@@ -469,7 +485,24 @@ fn read_mode(cfg: &crate::config::ConfigFile, arena: ArenaId) -> GoalMode {
 
 /// The arena's config changed: `Soccer:Mode` is read again, as the client
 /// settings are sent again, so scoring keeps to the goals the clients see.
-/// The scores and the other settings are left as they are.
+///
+/// ASSS reads it only when the arena is created, and its source leaves the
+/// config change as still to do, so this is a departure (oss-server#598).
+/// It is kept because the clients are sent the new mode: scoring on the
+/// old one would count goals for teams the clients no longer draw.
+///
+/// The scores belong to the number of teams of the last mode that keeps
+/// them. `All` keeps none, so they are held through it as they are. When
+/// a mode with a different number of teams (two or four) takes over, the
+/// scores start again, and the arena is told; the balls stay in play,
+/// unlike at `?resetgame`. Scores kept across it belong to a different set
+/// of teams. With capture points a two-team goal takes a point from the
+/// other of freqs 0 and 1, so a team the four-team game had taken to 0
+/// would go below it, and a game with negative scores never ends on its
+/// own; freqs 2 and 3's old scores could also still win it. Clamping at 0
+/// would still carry a lead from a game between other teams. A mode with
+/// the same number of teams leaves the scores as they are, and so do the
+/// other settings.
 fn on_conf_changed(zone: &mut Zone, ev: &ArenaAction) {
     if ev.action != ArenaActionKind::ConfChanged {
         return;
@@ -478,9 +511,26 @@ fn on_conf_changed(zone: &mut Zone, ev: &ArenaAction) {
         return;
     };
     let mode = read_mode(&cfg, ev.arena);
-    if let Some(s) = scores(zone, ev.arena) {
-        s.mode = mode;
+    let Some(s) = scores(zone, ev.arena) else {
+        return;
+    };
+    s.mode = mode;
+    let (was, now) = (s.teams, mode.teams());
+    if now == 0 {
+        return;
     }
+    s.teams = now;
+    if was == 0 || was == now {
+        return;
+    }
+    s.score = [s.steal; MAX_FREQ];
+    say_arena(
+        zone,
+        ev.arena,
+        SOUND_DING,
+        &format!("Soccer mode changed to {now} teams: scores reset."),
+    );
+    score_msg(zone, ev.arena, None);
 }
 
 impl Module for PointsGoalModule {
@@ -494,8 +544,10 @@ impl Module for PointsGoalModule {
         };
         let capture = cfg.get_int("Soccer", "CapturePoints", 1);
         let steal = capture.max(0);
+        let mode = read_mode(&cfg, arena);
         let s = Scores {
-            mode: read_mode(&cfg, arena),
+            mode,
+            teams: mode.teams(),
             steal,
             capture,
             reward: cfg.get_int("Soccer", "Reward", 0),
