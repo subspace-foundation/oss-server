@@ -65,11 +65,12 @@ fn other_walls() -> Vec<(u16, u16)> {
     (290..=310).map(|x| (x, 300)).collect()
 }
 
-/// The arena's config, on map `map`, with `extra` lines after it.
-fn arena_conf(map: &str, extra: &str) -> String {
+/// The arena's config, on map `map`, with `Brick:CountBricksAsWalls` set to
+/// `walls` and `extra` lines after it.
+fn arena_conf(map: &str, walls: u8, extra: &str) -> String {
     format!(
         "[General]\nMap = {map}\n[Brick]\nBrickMode = BRICK_CAGE\nBrickSpan = 5\n\
-         BrickTime = {BRICK_TIME}\nCountBricksAsWalls = 1\n{extra}"
+         BrickTime = {BRICK_TIME}\nCountBricksAsWalls = {walls}\n{extra}"
     )
 }
 
@@ -86,7 +87,7 @@ fn zone() -> TempDir {
     ));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    let arena = arena_conf("bricks.lvl", "");
+    let arena = arena_conf("bricks.lvl", 1, "");
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("conf/global.conf", Vec::new()),
         (
@@ -195,11 +196,11 @@ impl H {
         self.zone.arenas.ids().into_iter().next().expect("an arena")
     }
 
-    /// Rewrites the arena's config as [`arena_conf`]`(map, extra)` and has
-    /// the zone read it again, as `?reloadconf` does.
-    fn reconfigure(&mut self, map: &str, extra: &str) {
+    /// Rewrites the arena's config as [`arena_conf`]`(map, walls, extra)` and
+    /// has the zone read it again, as `?reloadconf` does.
+    fn reconfigure(&mut self, map: &str, walls: u8, extra: &str) {
         let p = self.dir.0.join("arenas/(default)/arena.conf");
-        std::fs::write(p, arena_conf(map, extra)).expect("write");
+        std::fs::write(p, arena_conf(map, walls, extra)).expect("write");
         assert!(oss_server::modules::arenaman::reload_config(&mut self.zone) > 0);
         self.lo.collect(&mut self.zone);
     }
@@ -298,7 +299,7 @@ fn a_config_change_keeps_the_walls_of_live_bricks() {
     h.tick(5);
     h.brick(p, (300, 300));
     assert!(LEFT.1.clone().all(|y| h.solid(LEFT.0, y)));
-    h.reconfigure("bricks.lvl", "[Misc]\nGreetMessage = changed\n");
+    h.reconfigure("bricks.lvl", 1, "[Misc]\nGreetMessage = changed\n");
     assert!(
         LEFT.1.clone().all(|y| h.solid(LEFT.0, y)),
         "the cage is still a wall on the server's map after the config change"
@@ -312,7 +313,7 @@ fn a_config_change_naming_another_map_keeps_the_map_the_arena_was_made_with() {
     h.join("Cage Dropper");
     // players downloaded bricks.lvl when they entered; the server keeps it
     // until the arena is made again
-    h.reconfigure("other.lvl", "");
+    h.reconfigure("other.lvl", 1, "");
     assert_eq!(h.tile(300, 300), 0, "other.lvl's walls aren't loaded");
     assert_eq!(h.tile(WALL.0.into(), WALL.1.into()), 1, "bricks.lvl's wall");
 }
@@ -339,4 +340,47 @@ fn a_module_brick_across_a_map_wall_leaves_the_wall_when_it_expires() {
         (0, 0, 0),
         "the brick's own tiles are open again"
     );
+}
+
+#[test]
+fn bricks_stop_being_walls_when_count_bricks_as_walls_is_turned_off() {
+    let mut h = H::new();
+    let p = h.join("Cage Dropper");
+    h.tick(5);
+    h.brick(p, (300, 300));
+    assert!(LEFT.1.clone().all(|y| h.solid(LEFT.0, y)));
+    h.reconfigure("bricks.lvl", 0, "");
+    assert!(
+        LEFT.1.clone().all(|y| !h.solid(LEFT.0, y)),
+        "the live cage is no longer a wall on the server's map"
+    );
+    // and stays open once it expires
+    h.tick(BRICK_TIME + 20);
+    h.brick(p, (700, 700));
+    assert!(LEFT.1.clone().all(|y| !h.solid(LEFT.0, y)));
+    assert!(TOP.0.clone().all(|x| !h.solid(x, TOP.1)));
+    assert!(
+        !h.solid(700, 700),
+        "a brick dropped now isn't a wall either"
+    );
+}
+
+#[test]
+fn bricks_become_walls_when_count_bricks_as_walls_is_turned_on() {
+    let mut h = H::new();
+    let p = h.join("Cage Dropper");
+    h.reconfigure("bricks.lvl", 0, "");
+    h.tick(5);
+    h.brick(p, (300, 300));
+    assert!(LEFT.1.clone().all(|y| !h.solid(LEFT.0, y)));
+    h.reconfigure("bricks.lvl", 1, "");
+    assert!(
+        LEFT.1.clone().all(|y| h.solid(LEFT.0, y)),
+        "the live cage is a wall on the server's map"
+    );
+    // and its walls go when it expires
+    h.tick(BRICK_TIME + 20);
+    h.brick(p, (700, 700));
+    assert!(LEFT.1.clone().all(|y| !h.solid(LEFT.0, y)));
+    assert!(TOP.0.clone().all(|x| !h.solid(x, TOP.1)));
 }
