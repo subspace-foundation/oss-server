@@ -182,7 +182,8 @@ pub struct Strike {
 ///
 /// Its tile map follows the arena's: bricks are drawn into and out of the
 /// arena's grid (`Brick:CountBricksAsWalls`), and [`Tap::sync`] brings them
-/// into the copy before each step, where its projectiles move.
+/// into the copy wherever its projectiles move: before each step, and in
+/// [`Tap::fire`], which flies a player's shot over the packet's age at once.
 pub struct Tap {
     sim: oss_sim::World,
     /// The arena's grid the copy's tile map was made from. Holding it keeps
@@ -231,21 +232,22 @@ impl Tap {
         if Arc::ptr_eq(&self.grid, grid) {
             return;
         }
-        let (old, new) = (self.grid.cells(), grid.cells());
-        if old.len() == new.len() {
-            // a row at a time, so the rows a brick missed cost a memcmp
-            for (y, (a, b)) in old.chunks(1024).zip(new.chunks(1024)).enumerate() {
-                if a == b {
-                    continue;
-                }
-                for (x, (&was, &is)) in a.iter().zip(b).enumerate() {
-                    if was != is {
-                        self.sim.map.set(x as i32, y as i32, is);
-                    }
+        // Both are 1024x1024. A row at a time, so the rows a brick missed
+        // cost a memcmp.
+        let rows = self
+            .grid
+            .cells()
+            .chunks(1024)
+            .zip(grid.cells().chunks(1024));
+        for (y, (a, b)) in rows.enumerate() {
+            if a == b {
+                continue;
+            }
+            for (x, (&was, &is)) in a.iter().zip(b).enumerate() {
+                if was != is {
+                    self.sim.map.set(x as i32, y as i32, is);
                 }
             }
-        } else {
-            self.sim.map = TileMap::from_cells(new);
         }
         self.grid = Arc::clone(grid);
     }
@@ -255,7 +257,8 @@ impl Tap {
     /// players, not NPCs.
     pub fn fire_npc(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition) {
         let before: BTreeSet<u32> = self.sim.projectiles.iter().map(|p| p.id).collect();
-        self.fire(p, ship, freq, pos, 0);
+        // no age: nothing flies until the next step, which syncs first
+        self.fire_at(p, ship, freq, pos, 0);
         let new: Vec<u32> = self
             .sim
             .projectiles
@@ -280,8 +283,24 @@ impl Tap {
     }
 
     /// Recreates the shot `pos` fired by player `p` in `ship` (0–7) on
-    /// `freq`, `age` ticks ago (the packet's age: see the module docs).
-    pub fn fire(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition, age: u32) {
+    /// `freq`, `age` ticks ago (the packet's age: see the module docs), in
+    /// the arena whose grid is now `grid`. The shot flies its age at once,
+    /// so the copy takes the arena's bricks in first.
+    pub fn fire(
+        &mut self,
+        grid: &Arc<TileGrid>,
+        p: PlayerId,
+        ship: u8,
+        freq: u16,
+        pos: &C2SPosition,
+        age: u32,
+    ) {
+        self.sync(grid);
+        self.fire_at(p, ship, freq, pos, age);
+    }
+
+    /// [`Tap::fire`] against the copy's walls as they are.
+    fn fire_at(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition, age: u32) {
         let Some(w) = remote_weapon(pos) else {
             return;
         };
@@ -859,13 +878,16 @@ fn take_shot(
             None => return false,
         }
     };
+    let Some(grid) = arena_grid(zone, arena) else {
+        return false;
+    };
     super::with(zone, |n| {
         if let Some(st) = n.arenas.get_mut(&arena) {
             if let Some(t) = new {
                 st.tap.get_or_insert(t);
             }
             if let Some(t) = st.tap.as_mut() {
-                t.fire(p, ship, freq, pos, age);
+                t.fire(&grid, p, ship, freq, pos, age);
             }
         }
     });
@@ -1069,6 +1091,45 @@ mod tests {
         assert_eq!(struck_east(&mut tap), vec![1], "lifted");
     }
 
+    /// Whether a player's shot due east from (1000, 1000), `age` ticks old,
+    /// hits the NPC at (1100, 1000), fired in the arena whose grid is
+    /// `grid`. Nothing syncs the copy but [`Tap::fire`].
+    fn player_hits_east(tap: &mut Tap, grid: &Arc<TileGrid>, age: u32) -> bool {
+        tap.fire(grid, PlayerId(7), 0, 0, &shot(1000, 1000, 10), age);
+        let targets = vec![target(0, (1100, 1000), vec![])];
+        let mut hits = Vec::new();
+        for _ in 0..200 {
+            if tap.in_flight() == 0 {
+                break;
+            }
+            // the step's own sync is the caller's, in `step_world`
+            hits.extend(tap.step(&targets, &[]).hits);
+        }
+        !hits.is_empty()
+    }
+
+    /// A player's shot, flown over its packet's age as it is fired, meets
+    /// the arena's bricks as they are, though nothing was in flight when
+    /// they changed: a new brick stops it, a lifted one doesn't.
+    #[test]
+    fn an_aged_shot_meets_the_arenas_bricks_as_they_are() {
+        use super::super::super::mapdata::ArenaMap;
+        let mut m = ArenaMap::from_bytes(&[]);
+        let mut tap = Tap::of_grid(m.grid.clone(), ArenaSettings::default());
+        assert!(player_hits_east(&mut tap, &m.grid, 30), "open");
+        // the brick is 40 px out: a 30-tick-old shot has passed it
+        m.do_brick(true, 65, 60, 65, 65);
+        assert!(
+            !player_hits_east(&mut tap, &m.grid, 30),
+            "a new brick stops it"
+        );
+        m.do_brick(false, 65, 60, 65, 65);
+        assert!(
+            player_hits_east(&mut tap, &m.grid, 30),
+            "a lifted brick doesn't"
+        );
+    }
+
     fn shot(x: i16, y: i16, rotation: i8) -> C2SPosition {
         let mut weapon = oss_proto::position::WeaponInfo(0);
         weapon.set_kind(weapon_type::BULLET);
@@ -1100,7 +1161,7 @@ mod tests {
         }
         assert_eq!(struck.iter().map(|s| s.pid).collect::<Vec<_>>(), vec![1]);
         // the fake is freed and a real player gets pid 5
-        tap.fire(pid, 0, 0, &shot(1000, 1200, 10), 0);
+        tap.fire_at(pid, 0, 0, &shot(1000, 1200, 10), 0);
         let victims = vec![victim(1, (1100, 1200), 1)];
         let targets = vec![target(0, (1100, 1200), vec![])];
         let (mut struck, mut hits) = (Vec::new(), Vec::new());
