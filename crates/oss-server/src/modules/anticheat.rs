@@ -159,13 +159,16 @@
 //! what an open client can still fake.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use oss_formats::lvl::TileGrid;
 use oss_proto::Packet;
 use oss_proto::c2s;
+use oss_proto::common::Brick;
 use oss_proto::position::{C2SPosition, weapon_type};
 use oss_sim::{
     ClientClock, Context, Finding, Fired, Limits, MotionMap, MotionVerdict, Sample, TileMap,
-    Tolerance,
+    Tolerance, Wormholes,
 };
 
 use crate::arena::ArenaId;
@@ -657,25 +660,132 @@ fn use_item(zone: &mut Zone, p: PlayerId, arena: ArenaId, cfg: &AcConfig, item: 
     }
 }
 
-/// Maps for the motion checks, by map checksum. A [`MotionMap`] borrows its
-/// tile map and finds the wormholes once; each distinct map is kept for the
-/// life of the process (about a megabyte each).
+/// Each map's wormholes, by map checksum, scanned once: bricks never make or
+/// take away a wormhole, so one scan serves every arena on the map, bricks
+/// or not (a few hundred bytes a map).
 #[derive(Default)]
-struct MotionMaps(HashMap<u32, MotionMap<'static>>);
+struct WormholeScans(HashMap<u32, Wormholes>);
 
-fn motion_map(zone: &mut Zone, arena: ArenaId) -> Option<MotionMap<'static>> {
+/// An arena's tile maps for the motion checks, following its bricks.
+///
+/// Bricks are drawn into the arena's grid (`Brick:CountBricksAsWalls`), but
+/// a brick is solid only to other teams: clients let a ship through its own
+/// team's bricks. So a team with live bricks is judged against a copy of the
+/// grid with those bricks taken out, and every other team against one shared
+/// copy of the grid as it is.
+///
+/// The copies are made from [`ArenaMap::grid`](super::mapdata::ArenaMap)
+/// when a team is first checked and kept until the grid changes. Holding the
+/// grid's `Arc` makes the next brick copy it (`ArenaMap::set_tile` writes
+/// copy-on-write), so a pointer compare tells a change: a brick costs one
+/// copy per team being checked, never one per check. The copies go with the
+/// arena.
+#[derive(Default)]
+struct ArenaMotion {
+    /// The grid the copies were made from.
+    grid: Option<Arc<TileGrid>>,
+    /// The map's wormholes, from [`WormholeScans`]; set with `grid`.
+    holes: Option<Wormholes>,
+    /// By team: `None` for the shared copy, `Some(freq)` for a team with live
+    /// bricks of its own.
+    copies: HashMap<Option<i16>, Arc<TileMap>>,
+}
+
+/// Copies kept at most per arena; past this (teams coming and going) they
+/// are all made again as needed.
+const MOTION_COPIES: usize = 16;
+
+/// The tile map and wormholes `freq`'s ships are judged against in `arena`.
+///
+/// Runs on every position packet, so an unchanged grid costs a pointer
+/// compare and a lookup: the grid's `Arc` is cloned, the wormholes fetched
+/// and copies made only after a change.
+fn motion_tiles(zone: &mut Zone, arena: ArenaId, freq: u16) -> Option<(Arc<TileMap>, Wormholes)> {
+    let freq = freq as i16;
+    let grid_now = Arc::as_ptr(&super::mapdata::arena_map(zone, arena)?.grid);
+    let own = super::bricks::live_bricks(zone, arena)
+        .iter()
+        .any(|b| b.freq == freq);
+    let key = own.then_some(freq);
+    let unchanged = {
+        let st = zone
+            .arenas
+            .get_mut(arena)?
+            .ext
+            .get_or_default::<ArenaMotion>();
+        if st.grid.as_ref().is_some_and(|g| Arc::as_ptr(g) == grid_now) {
+            if let Some(t) = st.copies.get(&key) {
+                return Some((t.clone(), st.holes.clone()?));
+            }
+            true
+        } else {
+            false
+        }
+    };
     let (crc, grid) = {
         let m = super::mapdata::arena_map(zone, arena)?;
         (m.crc, m.grid.clone())
     };
-    let maps = zone.res.get_or_default::<MotionMaps>();
-    if let Some(m) = maps.0.get(&crc) {
-        return Some(m.clone());
+    let mut tiles = TileMap::from_cells(grid.cells());
+    let holes = if unchanged {
+        None
+    } else {
+        let scans = zone.res.get_or_default::<WormholeScans>();
+        Some(
+            scans
+                .0
+                .entry(crc)
+                .or_insert_with(|| Wormholes::scan(&tiles))
+                .clone(),
+        )
+    };
+    if own {
+        lift_own_bricks(&mut tiles, super::bricks::live_bricks(zone, arena), freq);
     }
-    let tiles: &'static TileMap = Box::leak(Box::new(TileMap::from_cells(grid.cells())));
-    let m = MotionMap::new(tiles);
-    maps.0.insert(crc, m.clone());
-    Some(m)
+    let tiles = Arc::new(tiles);
+    let st = zone
+        .arenas
+        .get_mut(arena)?
+        .ext
+        .get_or_default::<ArenaMotion>();
+    if let Some(holes) = holes {
+        st.grid = Some(grid);
+        st.holes = Some(holes);
+        st.copies.clear();
+    }
+    if st.copies.len() >= MOTION_COPIES {
+        st.copies.clear();
+    }
+    st.copies.insert(key, tiles.clone());
+    Some((tiles, st.holes.clone()?))
+}
+
+/// Takes `freq`'s bricks out of `tiles`, leaving a tile another team's live
+/// brick also covers, and any tile that holds no brick (with
+/// `Brick:CountBricksAsWalls` off, bricks are never drawn in).
+fn lift_own_bricks(tiles: &mut TileMap, live: &[Brick], freq: i16) {
+    let cells = |b: &Brick| {
+        let (x1, y1, x2, y2) = (
+            i32::from(b.x1),
+            i32::from(b.y1),
+            i32::from(b.x2),
+            i32::from(b.y2),
+        );
+        let (xs, ys) = (x1.min(x2)..=x1.max(x2), y1.min(y2)..=y1.max(y2));
+        xs.flat_map(move |x| ys.clone().map(move |y| (x, y)))
+    };
+    let others: std::collections::HashSet<(i32, i32)> = live
+        .iter()
+        .filter(|b| b.freq != freq)
+        .flat_map(cells)
+        .collect();
+    for b in live.iter().filter(|b| b.freq == freq) {
+        for (x, y) in cells(b) {
+            if tiles.get(x, y) == oss_sim::tile::BRICK && !others.contains(&(x, y)) {
+                tiles.set(x, y, 0);
+            }
+        }
+    }
 }
 
 fn exempt(zone: &mut Zone, p: PlayerId) -> bool {
@@ -1209,9 +1319,10 @@ fn motion_checks(
         a.refilled = false;
     }
     let repelled = repelled_near(zone, arena, lim, freq, [(prev.x, prev.y), (next.x, next.y)]);
-    let Some(map) = motion_map(zone, arena) else {
+    let Some((tiles, holes)) = motion_tiles(zone, arena, freq) else {
         return;
     };
+    let map = MotionMap::with_wormholes(&tiles, &holes);
     let context = Context {
         jumped,
         repelled,
