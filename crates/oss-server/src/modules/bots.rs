@@ -1610,6 +1610,28 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         result(zone, player, pack_id, req, room.add, None);
         return;
     }
+    if !ask.name.is_empty() {
+        if spec::check_name(&ask.name).is_err() {
+            result(zone, player, pack_id, req, code::BAD_NAME, None);
+            return;
+        }
+        if name_taken(zone, &ask.name) {
+            result(zone, player, pack_id, req, code::NAME_TAKEN, None);
+            return;
+        }
+    }
+    // oss-bot trims the region it is given; judge and keep the same name.
+    let region = ask.region.map(|r| r.trim().to_owned());
+    if let Some(region) = &region {
+        let known = super::mapdata::arena_map(zone, arena)
+            .is_some_and(|m| m.regions.iter().any(|r| r.name == *region));
+        if !known {
+            result(zone, player, pack_id, req, code::NO_SUCH_REGION, None);
+            return;
+        }
+    }
+    // Every check that can refuse comes first: taking a fill bot's name
+    // removes that bot, so a request refused after it would lose it.
     let mut gave_name: Option<ArenaId> = None;
     let name = if ask.name.is_empty() {
         let free = NAMES
@@ -1630,26 +1652,8 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
             }
         }
     } else {
-        if spec::check_name(&ask.name).is_err() {
-            result(zone, player, pack_id, req, code::BAD_NAME, None);
-            return;
-        }
-        if name_taken(zone, &ask.name) {
-            result(zone, player, pack_id, req, code::NAME_TAKEN, None);
-            return;
-        }
         ask.name
     };
-    // oss-bot trims the region it is given; judge and keep the same name.
-    let region = ask.region.map(|r| r.trim().to_owned());
-    if let Some(region) = &region {
-        let known = super::mapdata::arena_map(zone, arena)
-            .is_some_and(|m| m.regions.iter().any(|r| r.name == *region));
-        if !known {
-            result(zone, player, pack_id, req, code::NO_SUCH_REGION, None);
-            return;
-        }
-    }
     let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
         return;
     };

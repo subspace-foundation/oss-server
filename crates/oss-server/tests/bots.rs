@@ -3390,6 +3390,36 @@ fn an_unnamed_bot_takes_a_fill_bots_name_when_none_is_free() {
     assert_eq!(list.len(), 16, "within Max");
 }
 
+/// The same, refused for its region: the request is checked before a fill
+/// bot gives its name, so the fill bot stays.
+#[test]
+fn an_unnamed_bot_refused_for_its_region_takes_no_fill_bots_name() {
+    let (_dir, mut h, staff) = fill_zone("Max = 16", 8);
+    h.request(staff, &BotsMessage::MatchReq { team: 2, size: 9 });
+    let before = fill_bots(&mut h, staff);
+    assert_eq!(before.len(), 16, "7 and 9");
+    h.take(staff);
+    h.request(
+        staff,
+        &BotsMessage::AddReq {
+            ship: 1,
+            behaviour: Behaviour::Guard,
+            team: 3,
+            priority: 5,
+            name: String::new(),
+            route: None,
+            region: Some("Nowhere".into()),
+            skill: None,
+            senses: None,
+        },
+    );
+    assert_eq!(
+        h.take(staff),
+        vec![result(kind::ADD_REQ, code::NO_SUCH_REGION)]
+    );
+    assert_eq!(fill_bots(&mut h, staff), before, "every fill bot stays");
+}
+
 /// A pending join the arena no longer wants by the time it comes due never
 /// starts: a second pilot takes one of the two seats first.
 #[test]
@@ -4085,7 +4115,10 @@ fn the_zone_link_leaves_fill_bots_alone() {
 /// A `set_bots` add where another arena's fill bots fill the zone: one of
 /// them gives way, and that arena is filled again only once the site's bot
 /// is in, so the zone stays within `MaxTotal` and no name is used twice,
-/// even when the site's bot has the name the refill would take.
+/// even when the site's bot has the name the refill would take. A player
+/// holds "Kestrel" while duel fills, so its fill bots are Sparrow and
+/// Heron; they leave, and the site adds "Kestrel": Heron gives way, and a
+/// refill made before the site's bot is in would take "Kestrel" again.
 #[test]
 fn a_site_bot_taking_a_fill_bots_place_keeps_the_zone_within_its_limit() {
     let (dir, mut h, owner) = link_zone();
@@ -4097,6 +4130,8 @@ fn a_site_bot_taking_a_fill_bots_place_keeps_the_zone_within_its_limit() {
     )
     .expect("write");
     arenaman::reload_config(&mut h.zone);
+    // a player holds the first name while duel fills
+    let holder = h.join("Kestrel", false);
     // duel fills team 1 to 3 around its owner: two fill bots, the zone full
     h.fly(owner, 0, 1);
     let (res, _) = ask(
@@ -4109,10 +4144,13 @@ fn a_site_bot_taking_a_fill_bots_place_keeps_the_zone_within_its_limit() {
     assert_eq!(
         fill_bots(&mut h, owner),
         [
-            ("Kestrel".into(), State::Joining),
-            ("Sparrow".into(), State::Joining)
+            ("Sparrow".into(), State::Joining),
+            ("Heron".into(), State::Joining)
         ]
     );
+    // the player leaves, so "Kestrel" is free again
+    core_mod::kick(&mut h.zone, holder);
+    h.tick(5);
 
     // another owner's arena, with a player in it so it runs
     let (res, _) = ask(
@@ -4124,14 +4162,14 @@ fn a_site_bot_taking_a_fill_bots_place_keeps_the_zone_within_its_limit() {
     assert!(res["error"].is_null(), "{res}");
     let other = h.join("other-pilot", true);
     h.go(other, 8, "rally");
-    // the site adds "Heron", the name a refill of duel would take next
-    // after the freed one; and "Sparrow" is freed by the giving way
+    // the site adds "Kestrel", the first free name, which a refill of duel
+    // made before the site's bot is in would take; Heron gives way
     let (res, _) = ask(
         &mut h,
         "set_bots",
         "b_other",
         serde_json::json!({"name": "rally", "changes": [
-            {"do": "add", "bot": "Heron", "ship": 2, "behaviour": "idle", "team": 0, "priority": 4},
+            {"do": "add", "bot": "Kestrel", "ship": 2, "behaviour": "idle", "team": 0, "priority": 4},
         ]}),
     );
     assert!(res["error"].is_null(), "{res}");
@@ -4146,7 +4184,7 @@ fn a_site_bot_taking_a_fill_bots_place_keeps_the_zone_within_its_limit() {
     assert_eq!(names.len(), 2, "within MaxTotal: {names:?}");
     names.sort();
     names.dedup();
-    assert_eq!(names, ["Heron", "Kestrel"], "each name once");
+    assert_eq!(names, ["Kestrel", "Sparrow"], "each name once");
 }
 
 /// A bot whose program fails to start is answered as it is, `waiting`, not
