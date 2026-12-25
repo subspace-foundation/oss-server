@@ -846,37 +846,111 @@ fn a_zone_pack_shares_progress_between_arena_groups() {
 }
 
 #[test]
-fn an_arena_pack_keeps_progress_per_arena_group() {
+fn an_arena_pack_keeps_flags_per_arena_group_and_experience_zone_wide() {
     let mut h = H::new(&["turf1", "turf2", "dock1"], Some("progress = \"arena\"\n"));
     let p = h.join("lamp-pilot", true, "turf1");
+    let prog = h.prog();
     h.give(p, 150);
+    prog.set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
     assert_eq!(h.level(p), 2);
     // turf2 is turf1's group
     h.go(p, "turf2");
     assert_eq!(h.level(p), 2);
+    assert!(prog.flags(&h.zone, p, "dock.npcs").contains("lamp"));
     assert_eq!(
         h.progress(p).last(),
         Some(&shown(2, 50, 120, 0, Reason::None, false))
     );
-    // dock1 is a group of its own
+    // dock1 is a group of its own: its flags are its own, the experience
+    // is the same total
     h.go(p, "dock1");
-    assert_eq!(h.level(p), 1);
+    assert!(prog.flags(&h.zone, p, "dock.npcs").is_empty());
+    assert_eq!(h.level(p), 2);
     assert_eq!(
         h.progress(p).last(),
-        Some(&shown(1, 0, 100, 0, Reason::None, false))
+        Some(&shown(2, 50, 120, 0, Reason::None, false))
     );
     h.give(p, 30);
     h.go(p, "turf1");
     assert_eq!(
         h.progress(p).last(),
-        Some(&shown(2, 50, 120, 0, Reason::None, false))
+        Some(&shown(2, 80, 120, 0, Reason::None, false))
     );
     // and so across a restart
     let mut h = h.restart();
     let p = h.join("lamp-pilot", true, "dock1");
     assert_eq!(
         h.progress(p),
-        vec![shown(1, 30, 100, 0, Reason::None, false)]
+        vec![shown(2, 80, 120, 0, Reason::None, false)]
+    );
+}
+
+#[test]
+fn two_packs_add_to_one_total() {
+    let mut h = H::new(&["rpg1"], None);
+    std::fs::create_dir_all(h.dir.0.join("arenas/pier")).expect("mkdir");
+    std::fs::write(
+        h.dir.0.join("arenas/pier/arena.conf"),
+        arena_conf("packs/quay.npcs"),
+    )
+    .expect("write");
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.give(p, 70);
+    assert_eq!(h.level(p), 1);
+    h.go(p, "pier1");
+    h.got(p);
+    h.give(p, 50);
+    // 70 from dock.npcs and 50 from quay.npcs pass level 2's 100, on the
+    // track of the arena's pack
+    assert_eq!(h.level(p), 2);
+    assert_eq!(
+        h.progress(p),
+        vec![Progress {
+            track: b"quay.npcs".to_vec(),
+            ..shown(2, 20, 120, 50, Reason::Dialogue, true)
+        }]
+    );
+    h.go(p, "rpg1");
+    assert_eq!(h.level(p), 2);
+    // one row in the zone's table, none per pack
+    let (xp, records): (i64, i64) = persist::with_db(&h.zone, |db| {
+        Ok::<_, rusqlite::Error>((
+            db.query_row("SELECT xp FROM npc_xp", [], |r| r.get(0))?,
+            db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))?,
+        ))
+    })
+    .expect("persist")
+    .expect("read");
+    assert_eq!((xp, records), (120, 0));
+}
+
+#[test]
+fn per_pack_experience_kept_before_is_added_once() {
+    let h = H::new(&["rpg1"], None);
+    // as a zone that kept experience per pack left it: two packs' records,
+    // and the store not yet told the experience was added
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch(
+            "INSERT INTO npc_progress VALUES ('lamp-pilot', 'dock.npcs', 'zone', '{\"xp\":70,\"flags\":[\"lamp\"]}');
+             INSERT INTO npc_progress VALUES ('lamp-pilot', 'quay.npcs', 'arena:pier', '{\"xp\":50}');
+             DELETE FROM npc_store;",
+        )
+    })
+    .expect("persist")
+    .expect("written");
+    let mut h = h.restart();
+    let p = h.join("lamp-pilot", true, "rpg1");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(2, 20, 120, 0, Reason::None, false)]
+    );
+    assert!(h.prog().flags(&h.zone, p, "dock.npcs").contains("lamp"));
+    // opening it again adds nothing
+    let mut h = h.restart();
+    let p = h.join("lamp-pilot", true, "rpg1");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(2, 20, 120, 0, Reason::None, false)]
     );
 }
 
@@ -892,7 +966,11 @@ fn fake_players_earn_nothing() {
     assert!(prog.flags(&h.zone, keeper, "dock.npcs").is_empty());
     // nothing was stored for the name either
     let rows: i64 = oss_server::modules::persist::with_db(&h.zone, |db| {
-        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+        db.query_row(
+            "SELECT (SELECT COUNT(*) FROM npc_progress) + (SELECT COUNT(*) FROM npc_xp)",
+            [],
+            |r| r.get(0),
+        )
     })
     .expect("persist")
     .expect("counted");
@@ -937,10 +1015,11 @@ fn a_record_stops_at_four_kibibytes() {
         full + 12 <= MAX_RECORD && full + 12 > MAX_RECORD - 4,
         "{full}"
     );
-    // so experience still counts on a full record, past its last bytes
+    // experience is kept apart from the record, so it counts on a full one
+    // and leaves the record as it was
     h.give(p, 10_000_000);
     assert_eq!(h.level(p), 10);
-    assert_eq!(len(&h), full + 7);
+    assert_eq!(len(&h), full);
     let mut h = h.restart();
     let p = h.join("lamp-pilot", true, "rpg1");
     assert_eq!(h.prog().flags(&h.zone, p, "dock.npcs"), kept);
@@ -1020,7 +1099,11 @@ fn a_bot_earns_nothing() {
     assert_eq!(h.level(p), 1);
     assert_eq!(h.progress(p), vec![]);
     let rows: i64 = persist::with_db(&h.zone, |db| {
-        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+        db.query_row(
+            "SELECT (SELECT COUNT(*) FROM npc_progress) + (SELECT COUNT(*) FROM npc_xp)",
+            [],
+            |r| r.get(0),
+        )
     })
     .expect("persist")
     .expect("counted");
@@ -1087,7 +1170,8 @@ fn a_stored_record_that_does_not_read_is_left_as_it_is() {
     h.give(p, 150);
     let prog = h.prog();
     prog.set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
-    assert_eq!(h.level(p), 1);
+    // the experience is kept apart, so it still counts
+    assert_eq!(h.level(p), 2);
     assert!(prog.flags(&h.zone, p, "dock.npcs").is_empty());
     let data: String = persist::with_db(&h.zone, |db| {
         db.query_row("SELECT data FROM npc_progress", [], |r| r.get(0))
@@ -1095,6 +1179,32 @@ fn a_stored_record_that_does_not_read_is_left_as_it_is() {
     .expect("persist")
     .expect("the one row");
     assert_eq!(data, "{\"xp\": -4}");
+}
+
+#[test]
+fn stored_experience_that_does_not_read_is_left_as_it_is() {
+    let dir = zone(&["rpg1"], None);
+    let mut h = H::open(dir);
+    persist::with_db(&h.zone, |db| {
+        db.execute("INSERT INTO npc_xp VALUES ('lamp-pilot', 'lots')", [])
+    })
+    .expect("persist")
+    .expect("inserted");
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.got(p);
+    h.give(p, 150);
+    assert_eq!(h.level(p), 1);
+    assert_eq!(h.progress(p), vec![]);
+    // flags are kept as usual
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
+    assert!(prog.flags(&h.zone, p, "dock.npcs").contains("lamp"));
+    let xp: String = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT xp FROM npc_xp", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("the one row");
+    assert_eq!(xp, "lots");
 }
 
 fn row(kind: LootKind, amount: u32, item: Option<&str>) -> LootRow {
@@ -1320,12 +1430,13 @@ fn players_see_the_new_track_when_their_arena_changes_pack() {
     .expect("write");
     arenaman::reload_config(&mut h.zone);
     h.tick(1);
+    // the new pack's track, with the same total
     let shown = h.progress(p);
     assert_eq!(
         shown,
         vec![Progress {
             track: b"quay.npcs".to_vec(),
-            ..shown_at(1, 0, 100)
+            ..shown_at(2, 50, 120)
         }]
     );
     // the same pack again is not news
@@ -1360,9 +1471,9 @@ fn experience_the_store_refuses_is_not_shown_as_loot() {
     let mut h = H::new(&["rpg1"], None);
     let p = h.join("dock-pilot", false, "rpg1");
     h.give(p, 1);
-    // the stored record is made unreadable, so nothing is kept for it
+    // the stored experience is made unreadable, so nothing is kept for it
     persist::with_db(&h.zone, |db| {
-        db.execute_batch("UPDATE npc_progress SET data = 'not json'")
+        db.execute_batch("UPDATE npc_xp SET xp = 'lots'")
     })
     .expect("persist")
     .expect("updated");
@@ -1414,7 +1525,11 @@ fn a_progression_provided_after_the_layer_gets_the_kill_experience() {
     assert_eq!(*other.0.lock().expect("lock"), vec![60]);
     // the layer kept none of it
     let rows: i64 = persist::with_db(&h.zone, |db| {
-        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+        db.query_row(
+            "SELECT (SELECT COUNT(*) FROM npc_progress) + (SELECT COUNT(*) FROM npc_xp)",
+            [],
+            |r| r.get(0),
+        )
     })
     .expect("persist")
     .expect("counted");
@@ -1423,7 +1538,7 @@ fn a_progression_provided_after_the_layer_gets_the_kill_experience() {
 }
 
 #[test]
-fn staff_reset_a_pack_s_progress_after_a_confirm() {
+fn staff_reset_a_pack_s_flags_after_a_confirm_and_experience_stays() {
     let mut h = H::new(&["rpg1"], None);
     let p = h.join("lamp-pilot", true, "rpg1");
     let staff = h.join("harbour-master", false, "rpg1");
@@ -1449,24 +1564,25 @@ fn staff_reset_a_pack_s_progress_after_a_confirm() {
     );
     assert_eq!(h.records(), 0);
     assert!(h.prog().flags(&h.zone, p, "dock.npcs").is_empty());
-    // the player is shown where they now stand
-    assert_eq!(h.progress(p), vec![shown_at(1, 0, 100)]);
+    // the player is shown where they now stand: the experience is the
+    // zone's, not the pack's, so it stays
+    assert_eq!(h.progress(p), vec![shown_at(1, 60, 100)]);
     h.kill(p, "drone");
     assert_eq!(
         h.progress(p),
-        vec![shown(1, 60, 100, 60, Reason::Kill, false)]
+        vec![shown(2, 20, 120, 60, Reason::Kill, true)]
     );
     // and it lasts
     let mut h = h.restart();
     let p = h.join("lamp-pilot", true, "rpg1");
-    assert_eq!(h.progress(p), vec![shown_at(1, 60, 100)]);
+    assert_eq!(h.progress(p), vec![shown_at(2, 20, 120)]);
 }
 
 #[test]
 fn only_staff_may_reset_progress() {
     let mut h = H::new(&["rpg1"], None);
     let p = h.join("lamp-pilot", true, "rpg1");
-    h.kill(p, "drone");
+    h.prog().set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
     let said = h.npc_cmd(p, "resetprogress dock.npcs zone confirm");
     assert!(said.iter().any(|l| l.contains("managenpcs")), "{said:?}");
     assert_eq!(h.records(), 1);
@@ -1480,6 +1596,9 @@ fn an_arena_reset_clears_only_that_arena_group() {
     let staff = h.join("harbour-master", false, "turf1");
     h.give(a, 150);
     h.give(b, 150);
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, a, "dock.npcs", "lamp", true);
+    prog.set_flag(&mut h.zone, b, "dock.npcs", "lamp", true);
     assert_eq!(h.records(), 2);
     let said = h.npc_cmd(staff, "resetprogress dock.npcs");
     assert_eq!(
@@ -1491,7 +1610,10 @@ fn an_arena_reset_clears_only_that_arena_group() {
         ]
     );
     h.npc_cmd(staff, "resetprogress dock.npcs arena confirm");
-    assert_eq!((h.level(a), h.level(b)), (1, 2));
+    assert!(prog.flags(&h.zone, a, "dock.npcs").is_empty());
+    assert!(prog.flags(&h.zone, b, "dock.npcs").contains("lamp"));
+    // experience is nobody's pack's: both keep it
+    assert_eq!((h.level(a), h.level(b)), (2, 2));
     assert_eq!(h.records(), 1);
 }
 
@@ -1657,7 +1779,7 @@ fn a_reset_confirms_only_with_its_scope_named() {
     let mut h = H::new(&["rpg1"], None);
     let p = h.join("lamp-pilot", true, "rpg1");
     let staff = h.join("harbour-master", false, "rpg1");
-    h.kill(p, "drone");
+    h.prog().set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
     for args in [
         "resetprogress dock.npcs confirm",
         "resetprogress dock.npcs zone confirm now",

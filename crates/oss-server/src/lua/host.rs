@@ -606,6 +606,17 @@ struct ArenaView {
     npc: Option<NpcArena>,
 }
 
+/// Whether arena `name`'s points reach other arenas, so an owner script adds
+/// none (zone-link): its `General:ScoreGroup` (`score_group`) is set to
+/// anything but its own base name. persist keys shared points by that group
+/// (its `fill_in_ag` rule), whether or not another arena of the group is
+/// running. Without one, the group is the base name, which only the
+/// arena's numbered copies (`foo`, `foo2`) have: the same arena and owner,
+/// so not shared.
+pub fn points_shared(name: &str, score_group: Option<&str>) -> bool {
+    score_group.is_some_and(|g| g != crate::arena::basename(name))
+}
+
 /// `player`'s staff level in `arena` as a module there counts it, as
 /// capman has it ([`capman::level_now`](crate::modules::capman::level_now)),
 /// `default` when they are not in it.
@@ -1080,6 +1091,19 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
         Rc::new(all)
     };
     sh.module = name.to_owned();
+    if sh.owner_script {
+        let group = v
+            .cfg
+            .iter()
+            .find(|(sec, k, _)| sec == "general" && k.eq_ignore_ascii_case("ScoreGroup"))
+            .map(|(_, _, g)| g.as_str());
+        sh.points_shared = points_shared(&v.name, group);
+        sh.arena_settings = v
+            .cfg
+            .iter()
+            .map(|(sec, k, val)| ((sec.clone(), k.to_ascii_lowercase()), val.clone()))
+            .collect();
+    }
     sh.access = match v.grants.get(name) {
         Some(granted) => granted.clone(),
         None => access(&v.cfg, name),
@@ -2713,6 +2737,26 @@ fn fire_drop(zone: &mut Zone, arena: ArenaId, carrier: PlayerId, fid: usize, rea
 pub const LEDGER_CAPABILITY: &str = "ledger";
 /// See [`LEDGER_CAPABILITY`].
 pub const LEDGER_VERSION: u32 = 1;
+
+/// Reloads module `name` in `arena` from `source` as an arena owner's
+/// script (zone-link), so the host fills and calls it as one; `false` when
+/// it is not running there. For tests, until the runtime runs owner
+/// scripts from records (#312).
+#[doc(hidden)]
+pub fn reload_as_owner_script(zone: &mut Zone, arena: ArenaId, name: &str, source: &str) -> bool {
+    let now = now_ms(zone);
+    with_zone(zone, |zl| {
+        let Some(r) = zl.arenas.get_mut(&arena).and_then(|m| m.get_mut(name)) else {
+            return false;
+        };
+        r.engine.shared().borrow_mut().owner_script = true;
+        r.engine
+            .reload(source.as_bytes(), BTreeMap::new(), now)
+            .result
+            .is_ok()
+    })
+    .unwrap_or(false)
+}
 
 /// Modules held stopped by [`hold_module`], by name.
 #[derive(Default)]

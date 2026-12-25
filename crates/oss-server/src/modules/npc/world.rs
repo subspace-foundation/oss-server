@@ -798,6 +798,9 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
     feed_players(zone, arena, st);
     if st.tap.as_ref().is_some_and(|t| t.in_flight() > 0) {
         let tracking = Instant::now();
+        if let (Some(t), Some(g)) = (st.tap.as_mut(), super::combat::arena_grid(zone, arena)) {
+            t.sync(&g);
+        }
         let targets = targets(st);
         let victims = st
             .tap
