@@ -3770,7 +3770,8 @@ fn gfx_writes(
 
 /// The graphics files the zone builds in the arena `name` (a running
 /// arena's name), in listing order: by the order their features were first
-/// installed there. Those not on disk are left out.
+/// installed there. Those not on disk are left out. Each path has the file
+/// name after its last `/`.
 pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
     // a zone without the features module has none
     if zone.res.get::<Store>().is_none() {
@@ -3784,8 +3785,10 @@ pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
     gfx_plan(zone, &p, &records, None)
         .into_iter()
         .filter(|f| f.built() && crate::modules::arenaown::owner::base_of(&f.arena) == base)
-        .map(|f| f.path())
-        .filter(|path| path.is_file())
+        .filter(|f| f.path().is_file())
+        // joined with '/', as a level file on the search path is: a download
+        // is named after the last '/' alone (ASSS), on every platform
+        .map(|f| PathBuf::from(format!("{}/{}", f.dir.display(), f.name)))
         .collect()
 }
 

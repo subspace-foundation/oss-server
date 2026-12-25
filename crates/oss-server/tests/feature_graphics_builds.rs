@@ -234,6 +234,10 @@ fn an_arena_made_after_the_install_gets_its_graphics_file() {
         "the same feature's file, built in the new arena"
     );
     let listed = ops::graphics_files(&h.zone, "later");
-    assert_eq!(listed, vec![later.join(turf.keys().next().expect("name"))]);
+    let name = turf.keys().next().expect("name");
+    assert_eq!(listed, vec![later.join(name)]);
+    // a download is named after the path's last '/', on every platform
+    let text = listed[0].to_string_lossy();
+    assert_eq!(text.rsplit_once('/').map(|(_, n)| n), Some(name.as_str()));
     assert!(!dir.0.join("data/features/journal.json").exists());
 }
