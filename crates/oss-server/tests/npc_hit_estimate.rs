@@ -225,7 +225,19 @@ impl H {
 
     /// Tells the zone `p` is at (`x`, `y`) moving at (`vx`, `vy`) pixels
     /// per 10 s, with status bits `st`.
-    fn at(&mut self, p: PlayerId, (x, y): (i16, i16), (vx, vy): (i16, i16), st: u8) {
+    fn at(&mut self, p: PlayerId, at: (i16, i16), v: (i16, i16), st: u8) {
+        self.at_late(p, at, v, st, 0);
+    }
+
+    /// [`H::at`] in a packet stamped `late` ticks ago.
+    fn at_late(
+        &mut self,
+        p: PlayerId,
+        (x, y): (i16, i16),
+        (vx, vy): (i16, i16),
+        st: u8,
+        late: u64,
+    ) {
         let mut buf = Vec::new();
         C2SPosition {
             x,
@@ -233,7 +245,7 @@ impl H {
             x_speed: vx,
             y_speed: vy,
             status: st,
-            time: self.t as u32,
+            time: self.t.saturating_sub(late) as u32,
             energy: 1000,
             ..Default::default()
         }
@@ -366,6 +378,32 @@ fn a_player_flying_across_the_line_of_fire_is_not_estimated_hit() {
     assert!(h.estimated().is_empty(), "{:?}", h.estimated());
 }
 
+/// One weaving just north of the line of fire, never nearer it than 15 px,
+/// whose packets all arrive 150 ms late, isn't hit: moved on by its
+/// velocity, a stale packet puts them in the line at each turn, but the
+/// packets that arrive for that moment show they had turned.
+#[test]
+fn a_late_dodger_turning_short_of_the_line_of_fire_is_not_estimated_hit() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let (x, y) = h.in_line(p);
+    let mut shots = 0;
+    // between 15 and 55 px north of the line, at 300 px/s
+    let (mut off, mut v) = (55i32, -3000i32);
+    for _ in 0..400 {
+        h.at_late(p, (x, (i32::from(y) - off) as i16), (0, (-v) as i16), 0, 15);
+        h.tick(1);
+        shots += h.shots(p);
+        off += v / 1000;
+        if !(15..=55).contains(&off) {
+            v = -v;
+            off = off.clamp(15, 55);
+        }
+    }
+    assert!(shots > 0, "it fired");
+    assert!(h.estimated().is_empty(), "{:?}", h.estimated());
+}
+
 /// One in a safe zone takes no damage, so isn't estimated hit.
 #[test]
 fn a_player_in_a_safe_zone_is_not_estimated_hit() {
@@ -447,9 +485,9 @@ fn a_reported_hit_is_counted_once() {
         }
     }
     assert!(struck, "a shot struck");
-    // then out of the line, across it
+    // then away north out of the line, at 600 px/s
     for i in 0..300i32 {
-        h.at(p, (x, (i32::from(y) + 300 + i * 6) as i16), (0, 6000), 0);
+        h.at(p, (x, (i32::from(y) - i * 6) as i16), (0, -6000), 0);
         h.tick(1);
     }
     assert!(h.estimated().is_empty(), "{:?}", h.estimated());

@@ -705,6 +705,13 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
         }
         let pid = i64::from(p.id.0);
         now.insert(pid);
+        // what a waiting estimate is checked against
+        st.estimates.seen(
+            pid,
+            p.pos.time,
+            (i64::from(p.pos.x), i64::from(p.pos.y)),
+            (i64::from(p.pos.xspeed), i64::from(p.pos.yspeed)),
+        );
         st.world.set_player(
             pid,
             PlayerState {
@@ -802,9 +809,9 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
             .as_mut()
             .map(|t| t.step(&targets, &victims))
             .unwrap_or_default();
-        let now = zone.now().0;
-        for pid in stepped.struck {
-            st.estimates.struck(pid, now);
+        let (now, wire) = (zone.now().0, zone.now().wire());
+        for s in stepped.struck {
+            st.estimates.struck(s, now, wire);
         }
         for h in stepped.hits {
             st.world
