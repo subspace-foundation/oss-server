@@ -168,9 +168,14 @@ notes on GitHub cover what is listed under its version here.
 - **Quests see a player go into spectator mode** (oss-server#574, npc
   0.27.0). Going into spectator mode is now a `ship_change` to ship 9, the
   spectator ship, so it ends the player's quest carries even when they keep
-  their frequency, and a condition such as `ship >= 9` holds while they
-  spectate. Before, it was not reported to quests at all. Ships 1–8 are
-  unchanged.
+  their frequency. A player who enters an arena already spectating, or is
+  spectating when its quest engine is built, is added as on a ship and
+  then changes to ship 9 at the engine's next step (oss-server#633), so a
+  condition such as `ship >= 9` holds for every spectator, however they
+  came to spectate. The NPC world sees a spectator as ship 9 too, for a
+  dialogue condition on `ship`, where before it saw ship 8, the Shark.
+  Before, going into spectator mode was not reported to quests at all.
+  Ships 1–8 are unchanged.
 - **NPC hit estimates see the arena's bricks as they stand**
   (oss-server#621). With `Brick:CountBricksAsWalls`, an NPC's shots in the
   estimate are now stopped by the arena's live bricks, and no longer by

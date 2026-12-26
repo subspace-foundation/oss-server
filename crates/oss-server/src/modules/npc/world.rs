@@ -529,6 +529,16 @@ fn spawners_retry(values: &BTreeMap<String, Value>) -> bool {
 }
 
 #[test]
+fn a_spectator_has_ship_nine_in_the_world() {
+    use crate::player::Ship;
+    // ships 1-8 are one more than the game's 0-7
+    assert_eq!(world_ship(Ship(0)), 1);
+    assert_eq!(world_ship(Ship(7)), 8);
+    // a spectator is 9, not the Shark
+    assert_eq!(world_ship(Ship(8)), 9);
+}
+
+#[test]
 fn spawners_retry_uses_engine_ppm() {
     for (value, retry) in [
         (Value::Int(0), false),
@@ -823,6 +833,20 @@ pub fn params(pairs: &[(String, String)]) -> BTreeMap<String, Value> {
     pairs.iter().map(|(k, v)| (k.clone(), param(v))).collect()
 }
 
+/// A player's ship as the world takes it: 1–8, one more than the game's
+/// 0–7, and 9 for a spectator, the spectator ship, as the quest engine
+/// reads it (npc 0.27.0). The engine stores it as given and reads it only
+/// for the `ship` condition, so a condition such as `ship >= 9` holds for a
+/// spectator in dialogue as in quests; a spectator is not alive in the
+/// world either, so no NPC targets them.
+pub(crate) fn world_ship(ship: crate::player::Ship) -> i64 {
+    if ship.is_spec() {
+        9
+    } else {
+        i64::from(ship.0.min(7)) + 1
+    }
+}
+
 /// Passes the arena's players to the world: real players present in it,
 /// alive when in a ship and not dead ([`super::is_dead`]). Players gone
 /// since the last step are removed.
@@ -848,7 +872,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
                 name: p.name.clone(),
                 x: i64::from(p.pos.x),
                 y: i64::from(p.pos.y),
-                ship: i64::from(p.ship.0.min(7)) + 1,
+                ship: world_ship(p.ship),
                 freq: i64::from(p.freq),
                 level: dialogue::level_with(prog.as_deref(), zone, p.id),
                 alive: !p.ship.is_spec() && !super::is_dead(zone, p.id),
