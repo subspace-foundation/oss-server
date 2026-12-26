@@ -331,8 +331,11 @@ pub fn pack_settings(
     let read = settings::read(&m, &scalar, regions)
         .map_err(|e| BuildError::Pack(vec![format!("{MANIFEST}: {e}")]))?;
     let mut warnings = read.warnings.clone();
+    // a value not valid for its setting; a second spelling of a key (unknown)
+    // leaves the first spelling's value standing
     let bad: BTreeSet<String> = warnings
         .iter()
+        .filter(|(_, problem)| *problem == "invalid")
         .map(|(k, _)| k.to_ascii_lowercase())
         .collect();
     // only what the arena sets: a reference's own default stands for the rest
@@ -353,7 +356,7 @@ pub fn pack_settings(
         }
     }
     for (key, problem) in &warnings {
-        tracing::warn!(target: "npc", key = %key, problem, "pack setting not used: its default applies");
+        tracing::warn!(target: "npc", key = %key, problem, "{}", warning_text(problem));
     }
     Ok(PackSettings {
         decls,
@@ -362,12 +365,23 @@ pub fn pack_settings(
     })
 }
 
+/// What a settings warning means, for the log. An `invalid` value is not
+/// used: a scalar reference takes its own default, a map-bound setting its
+/// default if it has one, else none.
+fn warning_text(problem: &str) -> &'static str {
+    match problem {
+        "invalid" => "pack setting value not valid for its setting or the map: not used",
+        _ => "pack setting key not used: no setting has it, or another spelling of it is read",
+    }
+}
+
 /// The value of the map-bound setting `s` that a place field may refer to
 /// (`region`, `point`, `path`): the arena's, if valid for it and the map,
 /// else its own default; `None` with neither, and for any other kind. What
 /// of the section it could not use is added to `warnings`: an `invalid`
-/// value, and a second spelling of its key as `unknown` (the first, in
-/// bytewise order, is the one read, as the module API reads it).
+/// value, under the setting's declared key as every `invalid` warning is,
+/// and a second spelling of its key as `unknown`, under that spelling (the
+/// first, in bytewise order, is the one read, as the module API reads it).
 fn map_value(
     s: &Setting,
     section: &BTreeMap<String, String>,
@@ -406,11 +420,8 @@ fn map_value(
                 tracing::debug!(target: "npc", key = %s.key, "pack setting has no value and no default: references to it are as if not given");
             } else {
                 // its first spelling is the one read; any other is unknown
-                let mut keys = mine.keys();
-                if let Some(first) = keys.next() {
-                    warnings.push((first.clone(), "invalid"));
-                }
-                warnings.extend(keys.map(|k| (k.clone(), "unknown")));
+                warnings.push((s.key.clone(), "invalid"));
+                warnings.extend(mine.keys().skip(1).map(|k| (k.clone(), "unknown")));
             }
             None
         }
@@ -515,6 +526,16 @@ fn spawners_retry(values: &BTreeMap<String, Value>) -> bool {
     !values.iter().any(|(key, value)| {
         key.eq_ignore_ascii_case("RespawnScale") && oss_npc::engine::ppm(value) == 0
     })
+}
+
+#[test]
+fn a_spectator_has_ship_nine_in_the_world() {
+    use crate::player::Ship;
+    // ships 1-8 are one more than the game's 0-7
+    assert_eq!(world_ship(Ship(0)), 1);
+    assert_eq!(world_ship(Ship(7)), 8);
+    // a spectator is 9, not the Shark
+    assert_eq!(world_ship(Ship(8)), 9);
 }
 
 #[test]
@@ -812,6 +833,20 @@ pub fn params(pairs: &[(String, String)]) -> BTreeMap<String, Value> {
     pairs.iter().map(|(k, v)| (k.clone(), param(v))).collect()
 }
 
+/// A player's ship as the world takes it: 1–8, one more than the game's
+/// 0–7, and 9 for a spectator, the spectator ship, as the quest engine
+/// reads it (npc 0.27.0). The engine stores it as given and reads it only
+/// for the `ship` condition, so a condition such as `ship >= 9` holds for a
+/// spectator in dialogue as in quests; a spectator is not alive in the
+/// world either, so no NPC targets them.
+pub(crate) fn world_ship(ship: crate::player::Ship) -> i64 {
+    if ship.is_spec() {
+        9
+    } else {
+        i64::from(ship.0.min(7)) + 1
+    }
+}
+
 /// Passes the arena's players to the world: real players present in it,
 /// alive when in a ship and not dead ([`super::is_dead`]). Players gone
 /// since the last step are removed.
@@ -837,7 +872,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
                 name: p.name.clone(),
                 x: i64::from(p.pos.x),
                 y: i64::from(p.pos.y),
-                ship: i64::from(p.ship.0.min(7)) + 1,
+                ship: world_ship(p.ship),
                 freq: i64::from(p.freq),
                 level: dialogue::level_with(prog.as_deref(), zone, p.id),
                 alive: !p.ship.is_spec() && !super::is_dead(zone, p.id),
@@ -1374,6 +1409,34 @@ label = "Zones"
             end_of_patrol(&lap, "Lap = 10,10;20,10\nlap = 1,1;2,2"),
             (328, 168)
         );
+        // an invalid value is named by the declared key, with a default or
+        // without one, however the arena spells it
+        assert_eq!(warnings("route = 10,10"), [("Route".to_owned(), "invalid")]);
+        assert_eq!(warnings("lap = 10,10"), [("Lap".to_owned(), "invalid")]);
+    }
+
+    #[test]
+    fn a_scalar_key_spelled_twice_keeps_the_first_spelling_s_value() {
+        let (files, regions) = pack(&npc("[[0, 0], [16, 0]]"));
+        let names = regions.keys().cloned().collect();
+        // HpScale sorts before hpScale and hpscale: it is the one read
+        let ps = pack_settings(&files, &section("HpScale = 2\nhpscale = 3"), &names).expect("read");
+        assert_eq!(ps.values.get("HpScale"), Some(&Value::Int(2)));
+        assert_eq!(ps.warnings, [("hpscale".to_owned(), "unknown")]);
+        // an invalid first spelling still drops the value
+        let ps =
+            pack_settings(&files, &section("HpScale = lots\nhpscale = 3"), &names).expect("read");
+        assert_eq!(ps.values.get("HpScale"), None);
+    }
+
+    #[test]
+    fn the_log_says_what_was_not_used() {
+        // neither promises a default: a map-bound setting may have none
+        for p in ["invalid", "unknown"] {
+            assert!(!warning_text(p).contains("default"), "{p}");
+        }
+        assert!(warning_text("invalid").contains("not valid"));
+        assert!(warning_text("unknown").contains("spelling"));
     }
 
     #[test]
