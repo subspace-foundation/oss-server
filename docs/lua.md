@@ -526,13 +526,18 @@ own pack, or `<pack_id>/<id>` in any pack the module may use.
   `group_size` (1 to 16, default 1), each `respawn_s` seconds (0 to
   86400) after one dies. It returns a handle whose `stop()` ends it; its
   NPCs stay until they die. A region that is a point, or no area, is `nil,
-  "unknown"`, a spawn parameter left out `nil, "missing_param"`, and with
-  32 spawners running in the arena (of all its modules) `nil, "limit"`. A
-  spawner that can't spawn for lack of room waits in the zone's spawn
-  queue (`?npcstatus` shows it as a module spawner). A module that stops
-  or is reloaded has its spawners stopped, and an NPC world dropped or
-  built anew has none, so the module's spawners are gone with it. It
-  costs 10.
+  "unknown"`, and so is a rectangle the arena's owner gave the module (a
+  region setting's `rect:` value), which is the module's alone and no area
+  of the world. A spawn parameter left out is `nil, "missing_param"`, and
+  with 32 spawners running in the arena (of all its modules) `nil,
+  "limit"`. A spawner that can't spawn for lack of room waits in the
+  zone's spawn queue (`?npcstatus` shows it as a module spawner), and
+  leaves it when stopped. A module that stops or is reloaded has its
+  spawners stopped; `stop()` works in `module.unload` too. A reload's new
+  version can start as many as the old one had, since the old one's stop
+  before the new one's start. An NPC world dropped or built anew has
+  none, so the module's spawners are gone with it. It costs 10. A stop is
+  made even if the call that asked for it then fails.
 - `npc.find({ id, alive, group })` returns the module's own NPCs that match,
   in the order they spawned.
 - A handle reads `h:id()` (also after death), `h:alive()`, `h:pending()`

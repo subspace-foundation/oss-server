@@ -1551,6 +1551,13 @@ fn npc_later(zone: &mut Zone) {
                     if let Some(st) = npcs.arenas.get_mut(&l.arena) {
                         let _ = st.world.spawner_stop(u64::from(number));
                     }
+                    // its waiting spawn goes with it: the engine lists it no
+                    // more, and one refused once has no period to miss
+                    let from = m::limits::Asker::Engine(oss_npc::engine::SpawnFrom::ModuleSpawner(
+                        u64::from(number),
+                    ));
+                    npcs.queue
+                        .retain(|q| !(q.arena == l.arena && q.from == from));
                     m::put(zone, npcs);
                 }
                 tracing::info!(target: "lua", arena = %arena_name, module = %l.module, number, "npc spawner stopped");
@@ -3069,12 +3076,21 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             // the old version's `module.unload` answers from its own NPC
             // view: brought up to date first, as before any call (#594)
             refresh(name, r, &v);
-            {
+            let leaving = {
                 let sh = r.engine.shared();
                 let mut sh = sh.borrow_mut();
+                // the old version's spawners don't hold numbers or count
+                // against the limit while the new one loads: they stop first
+                // if it loads
+                let leaving = sh
+                    .npc
+                    .as_ref()
+                    .map(|o| o.borrow_mut().leave_spawners())
+                    .unwrap_or_default();
                 let was = std::mem::replace(&mut sh.npc, admitted);
                 sh.npc_old = was;
-            }
+                leaving
+            };
             refresh(name, r, &v);
             let step = r.engine.reload_with(&source, files, now, manifest);
             let was = r.engine.shared().borrow_mut().npc_old.take();
@@ -3088,11 +3104,14 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                 r.warnings.clear();
                 was
             } else {
+                if let Some(old) = &was {
+                    old.borrow_mut().keep_spawners();
+                }
                 std::mem::replace(&mut r.engine.shared().borrow_mut().npc, was)
             };
-            Some((step, r.pack.clone(), ended))
+            Some((step, r.pack.clone(), ended, leaving))
         });
-        if let Some((mut step, pack, ended)) = step {
+        if let Some((mut step, pack, ended, leaving)) = step {
             tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "reloaded");
             // a failed version's spawns and actions name its own handles,
             // and the old version's view is back
@@ -3106,6 +3125,31 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     zl.drop_hud(arena, name);
                 });
             }
+            let ok = step.result.is_ok();
+            // the old version's spawners stop before the new one's start, so
+            // the world never holds both: those its unload stopped, and the
+            // rest
+            if ok {
+                let (first, rest): (Vec<Out>, Vec<Out>) =
+                    std::mem::take(&mut step.effects).into_iter().partition(
+                        |e| matches!(e, Out::NpcSpawnerStop { number } if leaving.contains(number)),
+                    );
+                for out in first {
+                    with_zone(zone, |zl| {
+                        zl.later.push(Later {
+                            arena,
+                            module: name.to_owned(),
+                            view: std::rc::Weak::new(),
+                            player: None,
+                            out,
+                        });
+                    });
+                }
+                step.effects = rest;
+                if let Some(view) = &ended {
+                    stop_spawners(zone, arena, name, view);
+                }
+            }
             apply(
                 zone,
                 Done {
@@ -3115,7 +3159,8 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     step,
                 },
             );
-            if let Some(view) = ended {
+            // a version that failed to load started none, but its numbers go
+            if let Some(view) = ended.filter(|_| !ok) {
                 stop_spawners(zone, arena, name, &view);
             }
         }

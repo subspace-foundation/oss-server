@@ -123,6 +123,10 @@ pub struct NpcInfo {
 pub struct SpawnerBook {
     /// The numbers running, or asked for and not yet refused.
     pub running: BTreeSet<u32>,
+    /// The numbers of a version being replaced, while its successor loads:
+    /// not given again, and not counted against the limit, since they stop
+    /// before the new version's spawners start if it loads.
+    pub leaving: BTreeSet<u32>,
     /// The last number given.
     pub last: u32,
     /// How many may run at once.
@@ -133,6 +137,7 @@ impl Default for SpawnerBook {
     fn default() -> Self {
         SpawnerBook {
             running: BTreeSet::new(),
+            leaving: BTreeSet::new(),
             last: 0,
             limit: MAX_SPAWNERS,
         }
@@ -141,8 +146,8 @@ impl Default for SpawnerBook {
 
 impl SpawnerBook {
     /// A number for a new spawner: the one after the last given, past the
-    /// running ones, from 1 again after [`MAX_SPAWNER_NUMBER`]. `None` at
-    /// the limit.
+    /// running and leaving ones, from 1 again after [`MAX_SPAWNER_NUMBER`].
+    /// `None` at the limit.
     fn take(&mut self) -> Option<u32> {
         if self.running.len() >= self.limit {
             return None;
@@ -153,10 +158,16 @@ impl SpawnerBook {
             } else {
                 self.last + 1
             };
-            if self.running.insert(self.last) {
+            if !self.leaving.contains(&self.last) && self.running.insert(self.last) {
                 return Some(self.last);
             }
         }
+    }
+
+    /// Frees number `n`, running or leaving.
+    fn free(&mut self, n: u32) {
+        self.running.remove(&n);
+        self.leaving.remove(&n);
     }
 }
 
@@ -343,7 +354,7 @@ impl NpcView {
             .collect();
         for n in gone {
             self.mine.remove(&n);
-            self.spawners.borrow_mut().running.remove(&n);
+            self.spawners.borrow_mut().free(n);
         }
         for h in self.handles.values_mut() {
             let Some(n) = h.npc else { continue };
@@ -407,10 +418,34 @@ impl NpcView {
         let mut book = self.spawners.borrow_mut();
         mine.into_iter()
             .filter_map(|(n, born)| {
-                book.running.remove(&n);
+                book.free(n);
                 born.map(|_| n)
             })
             .collect()
+    }
+
+    /// Marks this version's spawners as leaving while its successor loads
+    /// (see [`SpawnerBook::leaving`]); returns their numbers.
+    pub fn leave_spawners(&mut self) -> BTreeSet<u32> {
+        let mut book = self.spawners.borrow_mut();
+        let numbers: BTreeSet<u32> = self.mine.keys().copied().collect();
+        for &n in &numbers {
+            if book.running.remove(&n) {
+                book.leaving.insert(n);
+            }
+        }
+        numbers
+    }
+
+    /// Takes back this version's leaving spawners, its successor having
+    /// failed to load.
+    pub fn keep_spawners(&mut self) {
+        let mut book = self.spawners.borrow_mut();
+        for &n in self.mine.keys() {
+            if book.leaving.remove(&n) {
+                book.running.insert(n);
+            }
+        }
     }
 
     /// The `npc` id of player `pid`, if a living NPC of the arena flies as
@@ -780,13 +815,15 @@ fn spawner(
         return refused(lua, "unknown");
     };
     // an area: a place of the module's packs that is one, or a map region
+    // (the world builds those; a rectangle the arena's owner gave the module
+    // is the module's alone, so no area of the world)
     let area = match v.qualify(&region) {
         Some(q) if v.areas.contains(&q) => Some(q),
-        _ => sh
-            .borrow()
-            .regions
-            .contains_key(&region)
-            .then(|| region.clone()),
+        _ => {
+            let sh = sh.borrow();
+            (sh.regions.contains_key(&region) && !sh.owner_regions.contains_key(&region))
+                .then(|| region.clone())
+        }
     };
     if area.is_none() {
         return refused(lua, "unknown");
@@ -828,7 +865,7 @@ fn spawner(
             let mut v = view.borrow_mut();
             // stopping a spawner that runs no more does nothing
             if v.mine.remove(&number).is_some() {
-                v.spawners.borrow_mut().running.remove(&number);
+                v.spawners.borrow_mut().free(number);
                 drop(v);
                 record(&vr, &h, Out::NpcSpawnerStop { number });
             }
@@ -1582,6 +1619,46 @@ mod tests {
         b.running.insert(1);
         b.last = MAX_SPAWNER_NUMBER;
         assert_eq!(b.take(), Some(2), "from 1 again, past the running 1");
+    }
+
+    /// While a version's successor loads, its numbers are not given again
+    /// and don't count against the limit; a successor that fails gives them
+    /// back.
+    #[test]
+    fn a_reloading_version_s_spawners_leave_room_for_the_new_one() {
+        let book = Rc::new(RefCell::new(SpawnerBook {
+            limit: 2,
+            ..SpawnerBook::default()
+        }));
+        let mut old = NpcView {
+            spawners: book.clone(),
+            ..NpcView::default()
+        };
+        book.borrow_mut().running.extend([1, 2]);
+        book.borrow_mut().last = 2;
+        old.mine.extend([(1, Some(5)), (2, Some(5))]);
+        assert_eq!(book.borrow_mut().take(), None, "at the limit");
+        assert_eq!(old.leave_spawners().into_iter().collect::<Vec<_>>(), [1, 2]);
+        book.borrow_mut().last = MAX_SPAWNER_NUMBER;
+        assert_eq!(
+            book.borrow_mut().take(),
+            Some(3),
+            "not 1 or 2, still leaving"
+        );
+        assert_eq!(book.borrow_mut().take(), Some(4));
+        assert_eq!(book.borrow_mut().take(), None, "the new version's limit");
+        // the new version failed: its numbers go, the old one's come back
+        book.borrow_mut().running.clear();
+        old.keep_spawners();
+        assert_eq!(
+            book.borrow().running.iter().copied().collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(book.borrow().leaving.is_empty());
+        // or it loaded: the old one's stop frees them
+        old.leave_spawners();
+        assert_eq!(old.stop_spawners(), [1, 2]);
+        assert!(book.borrow().leaving.is_empty() && book.borrow().running.is_empty());
     }
 
     /// A world dropped or built anew has none of the module's spawners,

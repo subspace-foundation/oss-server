@@ -78,12 +78,16 @@ MaxPerArena = 3
 BossReserve = 0
 [Lua]
 Modules = riftmode plain outsider
+[riftmode]
+Pen = rect:500,500,510,510
 ";
 
 /// `riftmode`: its own pack is `riftmode` (no bundle carries it), it may
-/// use `harbor` too, which no arena runs, and it may spawn and pay.
+/// use `harbor` too, which no arena runs, and it may spawn and pay. The
+/// arena's owner gives it a rectangle, `Pen`.
 const RIFT_MANIFEST: &str = "id = \"riftmode\"\nname = \"Rift mode\"\nversion = \"1.0.0\"\n\
-api = \"0.10.0\"\nnpc = true\nnpcs = [\"harbor\"]\nnpc_access = [\"spawn\", \"rewards\"]\n";
+api = \"0.10.0\"\nnpc = true\nnpcs = [\"harbor\"]\nnpc_access = [\"spawn\", \"rewards\"]\n\
+[[setting]]\nkey = \"Pen\"\ntype = \"region\"\nlabel = \"Pen\"\n";
 
 /// Commands answering `probe: ` and what the call returned.
 const RIFT: &str = r#"
@@ -132,6 +136,14 @@ command.add('ab', 'absent', function(p)
 end)
 -- one command for the 0.17.0 calls: modules add at most 16
 local sp
+local sps = {}
+local function spawners(n)
+  for _ = 1, n do
+    local s = npc.spawner('drone', { region = 'field', max_alive = 1, respawn_s = 0 })
+    if not s then return end
+    sps[#sps + 1] = s
+  end
+end
 local z = {
   gr = function(p, args)
     local hs, g = npc.spawn_group('drone', { at = 'home', count = tonumber(args) })
@@ -143,6 +155,9 @@ local z = {
     say(p, a and 'started' or a, b)
   end,
   spx = function(p) say(p, sp:stop()) end,
+  spl = function() sp:stop(); while true do end end,
+  spn = function(p) spawners(10); say(p, #sps) end,
+  cnt = function(p) say(p, #sps) end,
   act = function(p)
     say(p, h:set_state('rest'), h:set_state('dance'), h:say('Hold.'), h:move_to(8100, 8100),
       h:use_skill('zap'), h:set_encounter_open(true))
@@ -587,6 +602,8 @@ fn a_spawner_spawns_in_its_area_until_it_is_stopped() {
     let mut h = H::new();
     let p = h.join("Wren");
     assert_eq!(h.probe(p, "?riftz sp home"), "nil unknown");
+    // the owner's rectangle is the module's alone: the world has no such area
+    assert_eq!(h.probe(p, "?riftz sp riftmode:Pen"), "nil unknown");
     assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
     h.tick(20);
     let alive = h.alive(p);
@@ -605,6 +622,107 @@ fn a_spawner_spawns_in_its_area_until_it_is_stopped() {
     despawn_all(&mut h, p);
     h.tick(20);
     assert!(h.alive(p).is_empty(), "stopped: {:?}", h.alive(p));
+}
+
+/// A spawner's stop asked for in `module.unload` is made, when the module
+/// reloads and when it stops: its number is free, and nothing else could
+/// stop the world's spawner.
+#[test]
+fn a_spawner_stopped_in_module_unload_stops() {
+    let unload = format!("{RIFT}\non('module.unload', function() if sp then sp:stop() end end)\n");
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.rewrite(&unload);
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    // reloaded: the old version's unload stops it
+    h.rewrite(&format!("{unload}-- a new version\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "reloaded: {:?}", h.alive(p));
+    // stopped: its unload stops the new version's
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    oss_server::lua::host::hold_module(&mut h.zone, "riftmode");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "stopped: {:?}", h.alive(p));
+}
+
+/// A spawner's stop is made even when the call that asked for it ends in a
+/// budget error, which drops its other effects: it has freed its number.
+#[test]
+fn a_spawner_stop_outlives_a_budget_error() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    h.say(p, "?riftz spl");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// A module spawner the world has no room for waits in the spawn queue
+/// (#643), and its entry goes when it is stopped: it would keep the idle
+/// world alive and be given places it never takes.
+#[test]
+fn a_stopped_module_spawner_leaves_the_spawn_queue() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let a = h.arena_of(p);
+    assert_eq!(h.probe(p, "?riftz gr 3"), "3 1 1 3");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 3, "full: {:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    let waiting = |h: &H| {
+        npc::with(&h.zone, |n| {
+            n.queue
+                .iter()
+                .filter(|q| {
+                    q.arena == a
+                        && matches!(
+                            q.from,
+                            npc::limits::Asker::Engine(oss_npc::engine::SpawnFrom::ModuleSpawner(
+                                _
+                            ))
+                        )
+                })
+                .count()
+        })
+    };
+    assert_eq!(waiting(&h), Some(1), "refused, it waits");
+    assert_eq!(h.probe(p, "?riftz spx"), "true");
+    h.tick(5);
+    assert_eq!(waiting(&h), Some(0), "stopped, it waits no more");
+}
+
+/// A reload's new version may start as many spawners as the arena allows
+/// apart from the old version's, which stop first: the old one's don't
+/// count while the new one loads.
+#[test]
+fn a_reloaded_version_starts_spawners_in_the_old_one_s_room() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    // ten a second, the quota's worth
+    for n in [10, 20, 30] {
+        assert_eq!(h.probe(p, "?riftz spn"), n.to_string());
+        h.tick(100);
+    }
+    h.rewrite(&format!("{RIFT}\nspawners(10)\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?riftz cnt"), "10", "of 32, the old 30 stopping");
 }
 
 /// A reload's old version has its spawners stopped: no module could stop

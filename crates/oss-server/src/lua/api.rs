@@ -533,15 +533,30 @@ pub enum Out {
 }
 
 impl Out {
-    /// An NPC spawn or handle action (0.10.0): it names a handle of the
-    /// version that asked, so it is dropped when that version is gone
-    /// (its `module.unload`, a load that failed).
+    /// An NPC spawn, spawner or handle action (0.10.0, 0.17.0): it names a
+    /// handle of the version that asked, so it is dropped when that version
+    /// is gone (its `module.unload`, a load that failed). A spawner's stop
+    /// is not one: the world's spawner outlives the version, and the stop
+    /// has already freed its number, so it is made whatever ends the call
+    /// (see [`Out::is_kept`]).
     pub fn is_npc_change(&self) -> bool {
         matches!(
             self,
-            Out::NpcSpawn { .. }
-                | Out::NpcAction { .. }
-                | Out::NpcSpawner { .. }
+            Out::NpcSpawn { .. } | Out::NpcAction { .. } | Out::NpcSpawner { .. }
+        )
+    }
+
+    /// An effect made even when its call ends in a budget or memory error:
+    /// a grant or take of the zone's ledger, a matchmaking end, and a
+    /// spawner's stop (0.17.0), whose number the call has already freed.
+    pub fn is_kept(&self) -> bool {
+        matches!(
+            self,
+            Out::Wallet { .. }
+                | Out::Item { .. }
+                | Out::MmEnd { .. }
+                | Out::GrantGive { .. }
+                | Out::GrantTake { .. }
                 | Out::NpcSpawnerStop { .. }
         )
     }
@@ -963,17 +978,7 @@ impl ServerApi {
                 Effect::Print(line) => Some(Out::Print(line.clone())),
                 Effect::Host(i) => mine
                     .get(*i as usize)
-                    .filter(|o| {
-                        !hard
-                            || matches!(
-                                o,
-                                Out::Wallet { .. }
-                                    | Out::Item { .. }
-                                    | Out::MmEnd { .. }
-                                    | Out::GrantGive { .. }
-                                    | Out::GrantTake { .. }
-                            )
-                    })
+                    .filter(|o| !hard || o.is_kept())
                     .cloned(),
                 _ => None,
             })
