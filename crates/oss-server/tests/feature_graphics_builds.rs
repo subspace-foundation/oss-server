@@ -244,14 +244,15 @@ fn an_arena_made_after_the_install_gets_its_graphics_file() {
 }
 
 /// The graphics level files the zone lists for the arena `id`, as paths.
-fn listed_graphics(zone: &Zone, id: ArenaId) -> Vec<String> {
+/// Compared as paths, not text, so the separator the platform writes
+/// between folders does not matter.
+fn listed_graphics(zone: &Zone, id: ArenaId) -> Vec<PathBuf> {
     mapnewsdl::lvz_files(zone, id)
         .into_iter()
-        .map(|(path, _)| path.to_string_lossy().into_owned())
+        .map(|(path, _)| path)
         .filter(|p| {
-            p.rsplit('/')
-                .next()
-                .is_some_and(|n| n.starts_with("zlgfx-"))
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("zlgfx-"))
         })
         .collect()
 }
@@ -276,7 +277,7 @@ fn the_public_arenas_share_one_graphics_file() {
     let built = graphics_files(&dir, "(public)");
     assert_eq!(built.len(), 1, "one file for every public arena: {built:?}");
     let name = built.keys().next().expect("name");
-    let want = vec![format!("{}/{name}", public.display())];
+    let want = vec![public.join(name)];
     assert_eq!(listed_graphics(&h.zone, zero), want, "listed once");
     assert_eq!(listed_graphics(&h.zone, one), want);
 }
@@ -308,7 +309,7 @@ fn a_numbered_arena_lists_and_reloads_the_file_of_the_folder_it_reads() {
     let turf = dir.0.join("arenas/turf");
     assert_eq!(
         listed_graphics(&h.zone, turf2),
-        vec![format!("{}/{name}", turf.display())],
+        vec![turf.join(&name)],
         "turf2 reads arenas/turf/"
     );
     // a player in it has been sent its level files; the file is built
