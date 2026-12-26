@@ -286,18 +286,27 @@ pub struct Feature {
 /// A graphics slot (feature-bundle 0.12.0): a picture an arena may pick for
 /// the mode in place of the one it comes with. Exactly one of `sheet` and
 /// `object` is set, and `max_width` and `max_height` with `object` only.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A feature's store record keeps its slots (zone-link 0.29.0), so the
+/// zone builds its graphics files without reading the bundle again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GraphicsSlot {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
     /// The stock sheet the pick replaces for everyone in the arena.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<String>,
     /// The level-file object, 0–32767, that shows the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_height: Option<u32>,
     /// The slot's own picture, directly in `graphics/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock: Option<String>,
 }
 
@@ -2479,31 +2488,40 @@ fn check_graphics(feature: &Feature, files: &BTreeMap<String, Vec<u8>>) -> Resul
     for slot in &feature.graphics_slots {
         let Some(p) = &slot.stock else { continue };
         let data = files.get(p).map(Vec::as_slice).unwrap_or_default();
-        let Some((w, h)) = picture_size(p, data) else {
-            let t = if p.ends_with(".png") { "PNG" } else { "BMP" };
-            return Err(Problem::new(
-                "graphics_image",
-                Some(p),
-                format!("{p} is not a {t} image whose size can be read."),
-            ));
-        };
-        let (mw, mh, exact) = slot.fits();
-        let fits = if exact {
-            (w, h) == (mw, mh)
-        } else {
-            w <= mw && h <= mh
-        };
-        if !fits {
-            let d = if exact { "exactly" } else { "at most" };
-            return Err(Problem::new(
-                "graphics_size",
-                Some(p),
-                format!(
-                    "{p} is {w}\u{d7}{h}; graphics_slot \"{}\" takes {d} {mw}\u{d7}{mh}.",
-                    slot.id
-                ),
-            ));
-        }
+        check_slot_picture(slot, p, data)?;
+    }
+    Ok(())
+}
+
+/// Step 16's check of one picture for `slot`, read as the file `path`: its
+/// header (`graphics_image`), then whether it fits the slot
+/// (`graphics_size`). zone-link 0.29.0 checks an owner's pick the same way,
+/// as the file `graphics/<slot id>.<type>`.
+pub fn check_slot_picture(slot: &GraphicsSlot, path: &str, data: &[u8]) -> Result<(), Problem> {
+    let Some((w, h)) = picture_size(path, data) else {
+        let t = if path.ends_with(".png") { "PNG" } else { "BMP" };
+        return Err(Problem::new(
+            "graphics_image",
+            Some(path),
+            format!("{path} is not a {t} image whose size can be read."),
+        ));
+    };
+    let (mw, mh, exact) = slot.fits();
+    let fits = if exact {
+        (w, h) == (mw, mh)
+    } else {
+        w <= mw && h <= mh
+    };
+    if !fits {
+        let d = if exact { "exactly" } else { "at most" };
+        return Err(Problem::new(
+            "graphics_size",
+            Some(path),
+            format!(
+                "{path} is {w}\u{d7}{h}; graphics_slot \"{}\" takes {d} {mw}\u{d7}{mh}.",
+                slot.id
+            ),
+        ));
     }
     Ok(())
 }

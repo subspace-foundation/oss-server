@@ -324,9 +324,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.30.3 wrote
   it): the feature settings dry run of `set_arena_feature_settings`
   (zone-link 0.30.0). `tests/zonelink_features_vectors.rs` runs every case
-  and checks the case count, comparing `after.content` without `npc_pack`
-  and the features' `graphics` and `graphics_name`, parts of the page this
-  server's `arena_content` does not build yet.
+  and checks the case count, comparing `after.content` without `npc_pack`,
+  a part of the page this server's `arena_content` does not build yet; an
+  owner feature entry without `graphics` and `graphics_name` compares as
+  one with `{}` and `null`, as the spec says.
 - `lua-server-api/grants-failed.json` (copied at commit
   `af53cda607dfeb7b83301e8d04990ad604247f69`, lua-server-api 0.15.0):
   `grants.give` and `grants.take` when the grant store cannot write,
@@ -398,3 +399,19 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   file is as before, and so is its `spec_version`. `tests/zonelink_vectors.rs`
   runs the first two files (checking `answer.json`'s case count) and
   `tests/zonelink_staff_levels.rs` the third.
+- `zone-link/graphics.json`, with `fixtures/zone-link/gfx-*.feature.zip`
+  (copied at commit `2cdd6eece1024ab245f1a47ed4fc309f76b97ec0`, zone-link
+  0.47.1): Feature graphics (zone-link 0.29.0 to 0.47.1),
+  `set_arena_feature_graphics`, the graphics files the zone builds and
+  lists, and what the other feature ops refuse for them.
+  `tests/zonelink_features_vectors.rs` (`graphics_vectors`) runs the 50
+  cases against a features store and checks the count, with three slips in
+  the file put right as the spec has it (subspace-extensions#472): the
+  staff feature op cases run with the `features` scope, `after.features`
+  is sorted by id, and `gfx-update`'s result has `migrated`. A case's
+  `after.level_files` is compared as what a player who enters the running
+  arena then is sent.
+  `tests/zonelink_vectors.rs` (`arena_vectors`) runs the two owner file
+  writes. Every `zone_info` case from before 0.29.0 is compared without
+  `set_arena_feature_graphics` in `ops`; `tests/zonelink_features_link.rs`
+  checks that the zone lists it (oss-server#614).

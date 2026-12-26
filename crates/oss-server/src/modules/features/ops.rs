@@ -23,6 +23,7 @@ use crate::zone::Zone;
 
 use super::bundle::{self, CheckedBundle, Problem, Unmet, ZoneView};
 use super::conf::{self, Stripped};
+use super::graphics;
 use super::sandbox::{self, SettingProblem};
 use super::store::{
     self, AuditLine, Choice, Journal, LookChoice, MapChoice, Paths, Record, Records, Saved,
@@ -145,6 +146,14 @@ pub struct Detail {
     pub by: Vec<String>,
     /// For `limit_reached`: which limit.
     pub limit: Option<&'static str>,
+    /// Feature graphics (zone-link 0.29.0): the slot an error is about
+    /// (`unknown_slot`, `too_large`, `slot_clash`, a picture's fetch or
+    /// check), and for `slot_clash` the object number or sheet both declare
+    /// and the other feature's id.
+    pub slot: Option<String>,
+    pub object: Option<u16>,
+    pub sheet: Option<String>,
+    pub with: Option<String>,
 }
 
 impl OpError {
@@ -1032,6 +1041,8 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
         pack_choices: choices_of(&c.bundle),
         look: look_of(&c.bundle).and_then(|l| serde_json::to_value(l).ok()),
         npcs: c.bundle.npc_pack.as_ref().is_some_and(|n| !n.hooks),
+        graphics_slots: Some(f.graphics_slots.clone()),
+        graphics: BTreeMap::new(),
     }
 }
 
@@ -1068,7 +1079,7 @@ fn npc_pack_clash(
     }
     let mut after = records.clone();
     after.insert(record.id.clone(), record);
-    let written = render(zone, p, &after, &Edits::new()).map_err(|e| {
+    let written = render(zone, p, &after, &Edits::new(), None).map_err(|e| {
         OpError::new(
             "load_failed",
             Some("checking"),
@@ -1243,6 +1254,18 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
             &records,
             &requested,
             &|_| install_targets(&req.scope, &req.settings),
+        )?;
+        // zone-link 0.45.0: after the other checks
+        let mut after = records.clone();
+        let r = new_record(&c, &req.scope, req.pack_required);
+        after.insert(r.id.clone(), r);
+        gfx_too_large(
+            zone,
+            &p,
+            &after,
+            &records,
+            Some("checking"),
+            Some(&c.bundle),
         )?;
         Ok((records, c))
     })();
@@ -1544,15 +1567,28 @@ pub fn update(
             e.detail.settings = unknown;
             return Err(e);
         }
+        // zone-link 0.45.0: the graphics files with the picks it keeps
+        let record = updated_record(&p, &c, &installed);
+        let mut after = records.clone();
+        after.insert(record.id.clone(), record.clone());
+        gfx_too_large(
+            zone,
+            &p,
+            &after,
+            &records,
+            Some("checking"),
+            Some(&c.bundle),
+        )?;
         Ok((
             records,
             installed,
             c,
+            record,
             migrated.into_inner(),
             notes.into_inner(),
         ))
     })();
-    let (mut records, installed, c, migrated, notes) = match result {
+    let (mut records, installed, c, record, migrated, notes) = match result {
         Ok(v) => v,
         Err(e) => {
             return refuse(
@@ -1569,14 +1605,6 @@ pub fn update(
             );
         }
     };
-    let mut record = new_record(
-        &c,
-        &scope_of(&installed),
-        installed.pack.as_ref().is_some_and(|p| p.required),
-    );
-    // owner arenas stay owner arenas, their pack Optional (zone-link 0.5.0)
-    record.owner_arenas = installed.owner_arenas.clone();
-    record.owner_order = installed.owner_order.clone();
     let unwritten = unwritten_arena_files(&c.bundle);
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
@@ -1608,6 +1636,176 @@ pub fn update(
             done(z, r.map(|()| (r2, migrated)))
         }),
     );
+}
+
+/// The record `update_feature` installs: the new version's, keeping the
+/// installed feature's owner arenas and their order, and in each arena the
+/// picks for a slot of the same id and kind in the new version that their
+/// picture still fits (zone-link 0.29.0); the others are dropped.
+fn updated_record(p: &Paths, c: &Checked, installed: &Record) -> Record {
+    let mut record = new_record(
+        c,
+        &scope_of(installed),
+        installed.pack.as_ref().is_some_and(|p| p.required),
+    );
+    // owner arenas stay owner arenas, their pack Optional (zone-link 0.5.0)
+    record.owner_arenas = installed.owner_arenas.clone();
+    record.owner_order = installed.owner_order.clone();
+    let old_slots = slots_of(p, installed);
+    let new_slots = &c.bundle.feature.graphics_slots;
+    let fits = |slot: &bundle::GraphicsSlot, pick: &graphics::Pick| {
+        std::fs::read(graphics::picture_path(&p.pictures(), pick))
+            .is_ok_and(|data| graphics::check_pick(slot, pick.kind, &data).is_ok())
+    };
+    record.graphics = installed
+        .graphics
+        .iter()
+        .map(|(arena, picks)| {
+            (
+                arena.clone(),
+                graphics::kept(new_slots, picks, &old_slots, fits),
+            )
+        })
+        .filter(|(_, picks)| !picks.is_empty())
+        .collect();
+    record
+}
+
+/// The next `owner_order` in `arena`: one past the last feature installed
+/// there.
+fn next_order(records: &Records, arena: &str) -> u64 {
+    1 + records
+        .values()
+        .filter_map(|r| r.owner_order.get(arena))
+        .max()
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The other features running in `arena` than `id`, each with its graphics
+/// slots.
+fn others_in(
+    p: &Paths,
+    records: &Records,
+    arena: &str,
+    id: &str,
+) -> Vec<(String, Vec<bundle::GraphicsSlot>)> {
+    running_in(records, arena)
+        .into_iter()
+        .filter(|r| r.id != id)
+        .map(|r| (r.id.clone(), slots_of(p, r)))
+        .collect()
+}
+
+fn as_running(others: &[(String, Vec<bundle::GraphicsSlot>)]) -> Vec<graphics::Running<'_>> {
+    others
+        .iter()
+        .map(|(id, slots)| graphics::Running { id, slots })
+        .collect()
+}
+
+/// `slot_clash` (zone-link 0.29.0), with what both features declare.
+fn clash_error(c: graphics::Clash, stage: Option<&'static str>) -> OpError {
+    let what = match &c.what {
+        graphics::Clashing::Object(n) => format!("object {n}"),
+        graphics::Clashing::Sheet(s) => format!("sheet {s}"),
+    };
+    let mut e = OpError::new(
+        "slot_clash",
+        stage,
+        format!(
+            "Slot {} declares {what}, as {} running in the arena does.",
+            c.slot, c.with
+        ),
+    );
+    match c.what {
+        graphics::Clashing::Object(n) => e.detail.object = Some(n),
+        graphics::Clashing::Sheet(s) => e.detail.sheet = Some(s),
+    }
+    e.detail.slot = Some(c.slot);
+    e.detail.with = Some(c.with);
+    e
+}
+
+/// `name_taken` for feature `id`'s graphics file in `arena`: an older owner
+/// file of its name there, or (0.47.0, when `entry` says to look) another
+/// feature running there with slots whose graphics file has the same entry
+/// name.
+fn gfx_name_taken(
+    zone: &Zone,
+    id: &str,
+    arena: &str,
+    others: &[graphics::Running<'_>],
+    entry: bool,
+    stage: Option<&'static str>,
+) -> Result<(), OpError> {
+    let name = graphics::file_name(id);
+    let owner_file = gfx_dir(zone, &crate::arena::basename(arena))
+        .is_some_and(|dir| owner_file_names(&dir).contains(&name));
+    if owner_file {
+        return Err(OpError::new(
+            "name_taken",
+            stage,
+            format!(
+                "An owner file in arena {arena} is named {name}, the name of {id}'s graphics file there."
+            ),
+        ));
+    }
+    if let Some(other) = graphics::entry_name_clash(id, others).filter(|_| entry) {
+        return Err(OpError::new(
+            "name_taken",
+            stage,
+            format!(
+                "{other}'s graphics file in arena {arena} would be listed under the same name as {id}'s."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `install_arena_feature`'s graphics checks at `checking`, after its
+/// others: a slot whose object number or sheet a feature running in the
+/// arena also declares (`slot_clash`, before any pick is made), then the
+/// graphics file's name (`name_taken`), then the size of the file it would
+/// build there (`file_too_large`).
+fn owner_install_graphics(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    checked: &CheckedBundle,
+    installed: Option<&Record>,
+    arena: &str,
+) -> Result<(), OpError> {
+    const STAGE: Option<&str> = Some("checking");
+    let f = &checked.feature;
+    let slots = &f.graphics_slots;
+    let others = others_in(p, records, arena, &f.id);
+    let running = as_running(&others);
+    if let Some(c) = graphics::first_clash(slots, &running) {
+        return Err(clash_error(c, STAGE));
+    }
+    if !slots.is_empty() {
+        gfx_name_taken(zone, &f.id, arena, &running, true, STAGE)?;
+    }
+    let mut r = match installed {
+        Some(r) => r.clone(),
+        None => new_record(
+            &Checked {
+                bundle: checked.clone(),
+                settings: BTreeMap::new(),
+            },
+            &Scope::Arenas(Vec::new()),
+            false,
+        ),
+    };
+    if !r.arenas.iter().any(|a| a == arena) {
+        r.arenas.push(arena.to_owned());
+    }
+    r.owner_order
+        .insert(arena.to_owned(), next_order(records, arena));
+    let mut after = records.clone();
+    after.insert(r.id.clone(), r);
+    gfx_too_large(zone, p, &after, records, STAGE, Some(checked))
 }
 
 /// `configure_feature`: the changes, and with `preview` nothing else.
@@ -2476,6 +2674,7 @@ pub fn owner_install(
             };
             npc_pack_clash(zone, &p, &checked, &records, record, &[a])?;
         }
+        owner_install_graphics(zone, &p, &records, &checked, installed.as_ref(), &req.arena)?;
         if !still(zone) {
             return Err(moved_on());
         }
@@ -2500,12 +2699,7 @@ pub fn owner_install(
     };
     let old = records.clone();
     let arena = req.arena.clone();
-    let next = 1 + records
-        .values()
-        .filter_map(|r| r.owner_order.get(&arena))
-        .max()
-        .copied()
-        .unwrap_or(0);
+    let next = next_order(&records, &arena);
     let (record, plan) = match &installed {
         None => {
             let c = Checked {
@@ -2716,6 +2910,241 @@ pub fn owner_set(
     );
 }
 
+/// `set_arena_feature_graphics` (zone-link 0.29.0): an arena's picks for
+/// the graphics slots of one of its owner features.
+pub struct OwnerGraphics {
+    pub arena: String,
+    pub id: String,
+    /// Slot id → its new picture, or `None` for the slot's stock picture.
+    pub picks: BTreeMap<String, Option<graphics::PickRequest>>,
+}
+
+/// Steps 1 to 6 of `set_arena_feature_graphics`, in order, against the
+/// installed features now: the owner feature, each key a slot of its
+/// bundle, each picture's declared size, the size of the file the arena's
+/// picks afterwards would build, clashes with the features running there,
+/// and the graphics file's name. Asked before the op's fetches (`stage`
+/// `None`) and again at `installing`. Gives the installed records, the
+/// feature's record and its bundle's slots.
+pub fn owner_graphics_steps(
+    zone: &Zone,
+    req: &OwnerGraphics,
+    stage: Option<&'static str>,
+) -> Result<(Records, Record, Vec<bundle::GraphicsSlot>), OpError> {
+    let p = paths(zone);
+    let records = records(&p, stage)?;
+    // 1.
+    let installed = owner_feature(&records, &req.id, &req.arena).map_err(|mut e| {
+        e.stage = stage;
+        e
+    })?;
+    let slots = slots_of(&p, &installed);
+    // 2. and 3., in byte order of the keys
+    for slot in req.picks.keys() {
+        if !slots.iter().any(|s| &s.id == slot) {
+            let mut e = OpError::new(
+                "unknown_slot",
+                stage,
+                format!("{} has no graphics slot {slot}.", req.id),
+            );
+            e.detail.slot = Some(slot.clone());
+            return Err(e);
+        }
+    }
+    for (slot, pick) in &req.picks {
+        if pick
+            .as_ref()
+            .is_some_and(|pk| pk.size > graphics::MAX_PICTURE)
+        {
+            let mut e = OpError::new(
+                "too_large",
+                stage,
+                format!("The picture for slot {slot} is larger than 1 MiB."),
+            );
+            e.detail.slot = Some(slot.clone());
+            return Err(e);
+        }
+    }
+    let others = others_in(&p, &records, &req.arena, &req.id);
+    let running = as_running(&others);
+    // 4. the file the picks afterwards would build, new picks by the size
+    // the request declares
+    let picks = picks_after(&installed, req);
+    let left = graphics::left_out(&slots, &running);
+    let wearing = graphics::wearing(&slots, &picks, &left);
+    let total = graphics::total(&wearing, |path| stock_size(&p, &installed, path, None));
+    if !graphics::within_limit(total) {
+        let mut e = OpError::new(
+            "file_too_large",
+            stage,
+            format!(
+                "The graphics file in arena {} would hold more than 7 MiB of pictures.",
+                req.arena
+            ),
+        );
+        e.detail.arena = Some(req.arena.clone());
+        return Err(e);
+    }
+    // 5. each picture's slot
+    for (slot, _) in req.picks.iter().filter(|(_, pk)| pk.is_some()) {
+        let Some(s) = slots.iter().find(|s| &s.id == slot) else {
+            continue;
+        };
+        if let Some(c) = graphics::slot_clash(s, &running) {
+            return Err(clash_error(c, stage));
+        }
+    }
+    // 6. the name, and since 0.47.1 the entry name only for a new picture
+    let new_picture = req.picks.values().any(Option::is_some);
+    gfx_name_taken(zone, &req.id, &req.arena, &running, new_picture, stage)?;
+    Ok((records, installed, slots))
+}
+
+/// The arena's picks for the feature once `req`'s are applied.
+fn picks_after(installed: &Record, req: &OwnerGraphics) -> BTreeMap<String, graphics::Pick> {
+    let mut picks = installed
+        .graphics
+        .get(&req.arena)
+        .cloned()
+        .unwrap_or_default();
+    for (slot, pick) in &req.picks {
+        match pick {
+            Some(pk) => {
+                picks.insert(slot.clone(), pk.pick());
+            }
+            None => {
+                picks.remove(slot);
+            }
+        }
+    }
+    picks
+}
+
+/// `set_arena_feature_graphics` at its turn: `fetched` is what its fetches
+/// and checks gave, the checked bytes by slot id, or the error they ended
+/// with. Steps 1 to 6 and each picture's check are asked again against the
+/// bundle installed now (`installing`), then the pictures are kept and the
+/// arena's graphics file rebuilt in one config transaction. The module is
+/// not reloaded.
+pub fn owner_graphics(
+    zone: &mut Zone,
+    who: Who,
+    req: OwnerGraphics,
+    fetched: Result<BTreeMap<String, Vec<u8>>, OpError>,
+    still: StillOpen,
+    done: Done<Record>,
+) {
+    let p = paths(zone);
+    let op = "set_arena_feature_graphics";
+    let mut known: Option<(String, String)> = None;
+    let result = (|| {
+        const STAGE: Option<&str> = Some("installing");
+        // what the op's fetches found came first
+        if let Ok(records) = store::read_records(&p)
+            && let Some(r) = records.get(&req.id)
+        {
+            known = Some((r.version.clone(), r.sha256.clone()));
+        }
+        let pictures = fetched?;
+        let (records, installed, slots) = owner_graphics_steps(zone, &req, STAGE)?;
+        known = Some((installed.version.clone(), installed.sha256.clone()));
+        crate::modules::zonelink::graphics::check_picks(&slots, &req.picks, &pictures)
+            .map_err(|e| pick_error(e, STAGE))?;
+        if !still(zone) {
+            return Err(moved_on());
+        }
+        Ok((records, installed, pictures))
+    })();
+    let (mut records, installed, pictures) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let (v, sha) = known.unzip();
+            return refuse(
+                zone,
+                &p,
+                &who,
+                op,
+                &req.id,
+                v.as_deref(),
+                v.as_deref(),
+                sha.as_deref(),
+                e,
+                done,
+            );
+        }
+    };
+    // the pictures, kept by their SHA-256 before the transaction that names
+    // them: one nothing names is deleted when the zone next starts
+    for (slot, data) in &pictures {
+        let Some(Some(pk)) = req.picks.get(slot) else {
+            continue;
+        };
+        let path = graphics::picture_path(&p.pictures(), &pk.pick());
+        if !path.is_file()
+            && let Err(e) = store::write_durably(&path, data)
+        {
+            let e = OpError::internal(Some("installing"), format!("can't keep a picture: {e}"));
+            return refuse(
+                zone,
+                &p,
+                &who,
+                op,
+                &req.id,
+                Some(&installed.version),
+                Some(&installed.version),
+                Some(&installed.sha256),
+                e,
+                done,
+            );
+        }
+    }
+    let mut record = installed;
+    let picks = picks_after(&record, &req);
+    if picks.is_empty() {
+        record.graphics.remove(&req.arena);
+    } else {
+        record.graphics.insert(req.arena.clone(), picks);
+    }
+    records.insert(record.id.clone(), record.clone());
+    let plan = Plan {
+        edits: Edits::new(),
+        records,
+        unpack: None,
+        archive: None,
+        live: Vec::new(),
+        module: None,
+        remove_after: Vec::new(),
+        old_live: BTreeMap::new(),
+    };
+    let tx = Tx {
+        op,
+        who,
+        id: record.id.clone(),
+        from: Some(record.version.clone()),
+        to: Some(record.version.clone()),
+        sha256: Some(record.sha256.clone()),
+        looks: Vec::new(),
+    };
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| record))),
+    );
+}
+
+/// A picture's fetch or check that failed, as the op's error.
+pub fn pick_error(
+    e: crate::modules::zonelink::graphics::PickError,
+    stage: Option<&'static str>,
+) -> OpError {
+    let mut o = OpError::new(e.code, stage.or(Some(e.stage)), e.message);
+    o.detail.slot = Some(e.slot);
+    o.detail.check = e.check.map(|c| *c);
+    o
+}
+
 /// `remove_arena_feature`: the arena loses one of its owner features; with
 /// the last arena the feature goes, as `remove_feature` without
 /// `delete_data`, its saved data kept.
@@ -2761,6 +3190,8 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         r.owner_arenas.retain(|a| a != &req.arena);
         r.owner_order.remove(&req.arena);
         r.settings.remove(&req.arena);
+        // its picks there go with it (zone-link 0.29.0)
+        r.graphics.remove(&req.arena);
         records.insert(r.id.clone(), r);
         Plan {
             edits: Edits::new(),
@@ -2793,20 +3224,33 @@ pub fn owner_entries(zone: &Zone, arena: &str) -> Vec<(Record, ArenaState)> {
     let Ok(l) = list(zone) else {
         return Vec::new();
     };
+    let p = paths(zone);
+    let records: Records = l
+        .features
+        .iter()
+        .map(|(r, _)| (r.id.clone(), r.clone()))
+        .collect();
+    let built: BTreeMap<String, String> = gfx_plan(zone, &p, &records, None)
+        .into_iter()
+        .filter(|f| f.base == crate::arena::basename(arena) && f.built())
+        .map(|f| (f.id, f.name))
+        .collect();
     let mut features = l.features;
     features.sort_by_key(|(r, _)| r.owner_order.get(arena).copied().unwrap_or(u64::MAX));
     features
         .into_iter()
         .filter(|(r, _)| r.owner_arenas.iter().any(|a| a == arena))
         .map(|(r, states)| {
-            let st = states
+            let mut st = states
                 .into_iter()
                 .find(|s| s.arena == arena)
                 .unwrap_or(ArenaState {
                     arena: arena.to_string(),
                     state: "stopped",
                     error: None,
+                    graphics_name: None,
                 });
+            st.graphics_name = built.get(&r.id).cloned();
             (r, st)
         })
         .collect()
@@ -2849,6 +3293,10 @@ pub struct ArenaState {
     /// `unknown` when the server cannot tell.
     pub state: &'static str,
     pub error: Option<String>,
+    /// The name of the feature's graphics file in the arena when the zone
+    /// builds it there (zone-link 0.29.0), for an owner feature entry's
+    /// `graphics_name`; filled by [`owner_entries`].
+    pub graphics_name: Option<String>,
 }
 
 /// What `?features` and `list_features` show.
@@ -2896,6 +3344,7 @@ pub fn list(zone: &Zone) -> Result<Listing, OpError> {
                         arena: a,
                         state,
                         error,
+                        graphics_name: None,
                     }
                 })
                 .collect();
@@ -2929,7 +3378,7 @@ struct Plan {
     /// The installed features after the op.
     records: Records,
     /// The bundle to unpack, and where.
-    unpack: Option<(PathBuf, BTreeMap<String, Vec<u8>>)>,
+    unpack: Option<Unpack>,
     /// The pack archive to add, and where.
     archive: Option<(PathBuf, Vec<u8>)>,
     /// Live copies to set: module → the unpacked `server/` folder, or
@@ -2997,6 +3446,443 @@ fn plan_for(
     }
 }
 
+// ---- feature graphics (zone-link 0.29.0) ----------------------------------------
+
+/// Why a feature that wears pictures in an arena has no graphics file there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unbuilt {
+    /// An owner file in the arena has the file's name (an older one, from
+    /// before 0.29.0).
+    OwnerFile,
+    /// A feature listed before it there has a graphics file of the same
+    /// entry name (0.47.0).
+    EntryName,
+    /// Its pictures add up to more than 7 MiB (0.45.0).
+    TooLarge,
+}
+
+/// Where one picture of a graphics file comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GfxSource {
+    /// The arena's pick: the kept picture with this SHA-256.
+    Pick(graphics::Pick),
+    /// The slot's stock picture, a path in the feature's unpacked bundle.
+    Stock(String),
+}
+
+/// One feature's graphics file in one arena, as the records decide it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GfxFile {
+    /// The first name, in name order, of the arenas that read the folder
+    /// the file goes in: for messages.
+    arena: String,
+    /// The base name of those arenas (`arena::basename`): one file per
+    /// feature for all of them.
+    base: String,
+    /// Their folder, where the file goes.
+    dir: PathBuf,
+    id: String,
+    version: String,
+    /// `zlgfx-<16 hex digits>.lvz`.
+    name: String,
+    /// The pictures it holds, in slot order.
+    pictures: Vec<(String, graphics::Kind, GfxSource)>,
+    /// What they add up to.
+    total: u64,
+    unbuilt: Option<Unbuilt>,
+}
+
+impl GfxFile {
+    /// Whether the zone builds this file: it has pictures and nothing keeps
+    /// it out.
+    fn built(&self) -> bool {
+        !self.pictures.is_empty() && self.unbuilt.is_none()
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join(&self.name)
+    }
+}
+
+/// A record's graphics slots: those it keeps, or for a record from before
+/// this zone built graphics files, its installed bundle's.
+fn slots_of(p: &Paths, r: &Record) -> Vec<bundle::GraphicsSlot> {
+    match &r.graphics_slots {
+        Some(s) => s.clone(),
+        None => installed_bundle(p, r, None)
+            .map(|b| b.feature.graphics_slots)
+            .unwrap_or_default(),
+    }
+}
+
+/// The size of a stock picture of feature `r`: from `pending`, the bundle an
+/// op is checking and has not unpacked yet, when it is that version; else
+/// from its unpacked folder.
+fn stock_size(p: &Paths, r: &Record, path: &str, pending: Option<&CheckedBundle>) -> u64 {
+    if let Some(b) = pending.filter(|b| b.feature.id == r.id && b.feature.version == r.version) {
+        return b.files.get(path).map_or(0, |d| d.len() as u64);
+    }
+    std::fs::metadata(p.unpacked(&r.id, &r.version).join(path)).map_or(0, |m| m.len())
+}
+
+/// The folders a feature with graphics slots runs in, by the base name of
+/// the arenas that read each (`arena::basename`), with the names of those
+/// arenas: each arena-scope feature's arenas, and for a zone-scope one
+/// every arena the zone has. Arenas named alike (`turf`, `turf2`; `0`, `1`)
+/// read one folder, so they share one graphics file per feature.
+fn gfx_folders(
+    zone: &Zone,
+    p: &Paths,
+    slots: &BTreeMap<String, Vec<bundle::GraphicsSlot>>,
+    records: &Records,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let with = || {
+        records
+            .values()
+            .filter(|r| slots.get(&r.id).is_some_and(|s| !s.is_empty()))
+    };
+    let mut names: BTreeSet<String> = with().flat_map(|r| r.arenas.iter().cloned()).collect();
+    if with().any(|r| r.scope == "zone") {
+        names.extend(existing_arenas(zone, p));
+    }
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for n in names {
+        out.entry(crate::arena::basename(&n)).or_default().insert(n);
+    }
+    out
+}
+
+/// The folder the graphics files of the arenas with base name `base` go
+/// in: theirs, `arenas/<base>/`, when it has an `arena.conf`; for the
+/// public arenas, `arenas/(public)/` even without one, since they run the
+/// zone's features wherever their configuration is read from. `None` for
+/// other arenas with no folder of their own.
+fn gfx_dir(zone: &Zone, base: &str) -> Option<PathBuf> {
+    if base == crate::arena::PUBLIC_BASENAME {
+        crate::modules::arenaown::owner::stage_dir(zone, "0")
+    } else {
+        crate::modules::arenaown::owner::arena_dir(zone, base)
+    }
+}
+
+/// The features that run in `arena`, and in every arena that reads its
+/// folder (`arena::basename`), by the order they were first installed
+/// there (`owner_order`; a feature placed there by staff, which has none,
+/// after those, by id).
+fn running_in<'a>(records: &'a Records, arena: &str) -> Vec<&'a Record> {
+    let base = crate::arena::basename(arena);
+    let here = |a: &String| crate::arena::basename(a) == base;
+    let mut v: Vec<&Record> = records
+        .values()
+        .filter(|r| r.scope == "zone" || r.arenas.iter().any(here))
+        .collect();
+    v.sort_by(|a, b| {
+        let at = |r: &Record| {
+            r.owner_order
+                .iter()
+                .filter(|(a, _)| here(a))
+                .map(|(_, n)| *n)
+                .min()
+                .unwrap_or(u64::MAX)
+        };
+        at(a).cmp(&at(b)).then_with(|| a.id.cmp(&b.id))
+    });
+    v
+}
+
+/// A feature's picks in the folder of arenas with base name `base`: those
+/// kept under the arena of its own name, else under the first, in name
+/// order, of the arenas that read it.
+fn picks_in<'a>(r: &'a Record, base: &str) -> Option<&'a BTreeMap<String, graphics::Pick>> {
+    r.graphics.get(base).or_else(|| {
+        r.graphics
+            .iter()
+            .find(|(a, _)| crate::arena::basename(a) == base)
+            .map(|(_, m)| m)
+    })
+}
+
+/// The names of the arena's owner files: an older one may have a graphics
+/// file's name.
+fn owner_file_names(dir: &Path) -> BTreeSet<String> {
+    crate::modules::arenaown::owner::load(dir)
+        .files
+        .into_iter()
+        .map(|f| f.name)
+        .collect()
+}
+
+/// Every graphics file the records decide, built or not, for each folder a
+/// feature with slots runs in: one per feature and folder, however many
+/// arenas read it; in name order of the folders' base names, and in each
+/// by the order the features were first installed there.
+/// `pending` is a bundle an op is checking, not unpacked yet.
+fn gfx_plan(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    pending: Option<&CheckedBundle>,
+) -> Vec<GfxFile> {
+    let slots: BTreeMap<String, Vec<bundle::GraphicsSlot>> = records
+        .values()
+        .map(|r| (r.id.clone(), slots_of(p, r)))
+        .collect();
+    let mut out = Vec::new();
+    for (base, names) in gfx_folders(zone, p, &slots, records) {
+        let Some(dir) = gfx_dir(zone, &base) else {
+            continue;
+        };
+        let Some(arena) = names.first().cloned() else {
+            continue;
+        };
+        let owner_files = owner_file_names(&dir);
+        let here: Vec<(&Record, &[bundle::GraphicsSlot])> = running_in(records, &base)
+            .into_iter()
+            .filter_map(|r| {
+                let s = slots.get(&r.id)?;
+                (!s.is_empty()).then_some((r, s.as_slice()))
+            })
+            .collect();
+        for (k, (r, s)) in here.iter().enumerate() {
+            let others: Vec<graphics::Running<'_>> = here
+                .iter()
+                .filter(|(o, _)| o.id != r.id)
+                .map(|(o, os)| graphics::Running {
+                    id: &o.id,
+                    slots: os,
+                })
+                .collect();
+            let left = graphics::left_out(s, &others);
+            let none = BTreeMap::new();
+            let picks = picks_in(r, &base).unwrap_or(&none);
+            let wearing = graphics::wearing(s, picks, &left);
+            let total = graphics::total(&wearing, |path| stock_size(p, r, path, pending));
+            let pictures: Vec<(String, graphics::Kind, GfxSource)> = wearing
+                .iter()
+                .filter_map(|(slot, src)| {
+                    let kind = src.kind()?;
+                    let source = match src {
+                        graphics::Source::Pick(pk) => GfxSource::Pick((*pk).clone()),
+                        graphics::Source::Stock(path) => GfxSource::Stock((*path).to_owned()),
+                    };
+                    Some((slot.id.clone(), kind, source))
+                })
+                .collect();
+            let name = graphics::file_name(&r.id);
+            // the features listed before it there: the first of two with the
+            // same entry name builds
+            let before: Vec<graphics::Running<'_>> = here[..k]
+                .iter()
+                .map(|(o, os)| graphics::Running {
+                    id: &o.id,
+                    slots: os,
+                })
+                .collect();
+            let unbuilt = if owner_files.contains(&name) {
+                Some(Unbuilt::OwnerFile)
+            } else if graphics::entry_name_clash(&r.id, &before).is_some() {
+                Some(Unbuilt::EntryName)
+            } else if !graphics::within_limit(total) {
+                Some(Unbuilt::TooLarge)
+            } else {
+                None
+            };
+            out.push(GfxFile {
+                arena: arena.clone(),
+                base: base.clone(),
+                dir: dir.clone(),
+                id: r.id.clone(),
+                version: r.version.clone(),
+                name,
+                pictures,
+                total,
+                unbuilt,
+            });
+        }
+    }
+    out
+}
+
+/// The bytes of a graphics file the records decide to build: its pictures
+/// read from the store and the feature's unpacked bundle, built as
+/// [`graphics::build`] builds them. `None` when a picture can't be read or
+/// the file would not pass the graphics file check.
+fn gfx_bytes(
+    p: &Paths,
+    records: &Records,
+    f: &GfxFile,
+    unpack: Option<&Unpack>,
+) -> Option<Vec<u8>> {
+    let r = records.get(&f.id)?;
+    let slots = slots_of(p, r);
+    let dir = p.unpacked(&f.id, &f.version);
+    // the op's own bundle is unpacked after its writes are worked out
+    let pending = unpack.filter(|(d, _)| *d == dir).map(|(_, files)| files);
+    let mut data: Vec<(&bundle::GraphicsSlot, graphics::Kind, Vec<u8>)> = Vec::new();
+    for (slot_id, kind, source) in &f.pictures {
+        let slot = slots.iter().find(|s| &s.id == slot_id)?;
+        let bytes = match source {
+            GfxSource::Pick(pk) => std::fs::read(graphics::picture_path(&p.pictures(), pk)).ok()?,
+            GfxSource::Stock(path) => match pending {
+                Some(files) => files.get(path)?.clone(),
+                None => std::fs::read(dir.join(path)).ok()?,
+            },
+        };
+        data.push((slot, *kind, bytes));
+    }
+    let pictures: Vec<graphics::Picture<'_>> = data
+        .iter()
+        .map(|(slot, kind, bytes)| graphics::Picture {
+            slot,
+            kind: *kind,
+            data: bytes,
+        })
+        .collect();
+    graphics::build(&f.id, &pictures)
+}
+
+/// Tells the operator why a feature's graphics file in an arena is not
+/// built.
+fn gfx_warn(f: &GfxFile) {
+    let why = match f.unbuilt {
+        Some(Unbuilt::OwnerFile) => "an owner file in the arena has its name",
+        Some(Unbuilt::EntryName) => {
+            "another feature listed before it there has a graphics file the arena's entry listing could not tell from it"
+        }
+        Some(Unbuilt::TooLarge) => "its pictures add up to more than 7 MiB",
+        None => "its pictures could not be read or built",
+    };
+    tracing::warn!(target: "features", feature = f.id, arena = f.arena, file = f.name, total = f.total, "the zone does not build this graphics file: {why}");
+}
+
+/// The graphics files that change when the records go from `old` to
+/// `records`: each file the new records build whose pictures differ from
+/// what `old` built there, or that is not on disk, with its bytes; and
+/// `None` for each `zlgfx-` level file in an arena folder that they do not
+/// build. Files the records keep out are logged for the operator when that
+/// is new.
+///
+/// `outside` is for a build outside any op: then every file the records
+/// keep out is logged.
+fn gfx_writes(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    old: &Records,
+    outside: bool,
+    unpack: Option<&Unpack>,
+) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let new = gfx_plan(zone, p, records, None);
+    let before = gfx_plan(zone, p, old, None);
+    let mut out = Vec::new();
+    let mut keep: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut dirs: BTreeSet<PathBuf> = before.iter().map(|f| f.dir.clone()).collect();
+    // the public arenas' folder may hold a file from when one ran
+    dirs.extend(gfx_dir(zone, crate::arena::PUBLIC_BASENAME).filter(|d| d.is_dir()));
+    for f in &new {
+        dirs.insert(f.dir.clone());
+        let same = before.iter().any(|b| b == f);
+        if !f.built() {
+            if f.unbuilt.is_some() && !f.pictures.is_empty() && (outside || !same) {
+                gfx_warn(f);
+            }
+            continue;
+        }
+        let path = f.path();
+        if same && path.is_file() {
+            keep.insert(path);
+            continue;
+        }
+        match gfx_bytes(p, records, f, unpack) {
+            Some(bytes) => {
+                if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+                    out.push((path.clone(), Some(bytes)));
+                }
+                keep.insert(path);
+            }
+            None => gfx_warn(f),
+        }
+    }
+    for dir in dirs {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            if graphics::is_reserved(&name)
+                && name.ends_with(".lvz")
+                && path.is_file()
+                && !keep.contains(&path)
+            {
+                out.push((path, None));
+            }
+        }
+    }
+    out
+}
+
+/// The graphics files the zone builds for the arena `name` (a running
+/// arena's name), in the folder it reads (`arena::basename`), in listing
+/// order: by the order their features were first
+/// installed there. Those not on disk are left out. Each path has the file
+/// name after its last `/`.
+pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
+    // a zone without the features module has none
+    if zone.res.get::<Store>().is_none() {
+        return Vec::new();
+    }
+    let p = paths(zone);
+    let Ok(records) = store::read_records(&p) else {
+        return Vec::new();
+    };
+    let base = crate::arena::basename(name);
+    gfx_plan(zone, &p, &records, None)
+        .into_iter()
+        .filter(|f| f.built() && f.base == base)
+        .filter(|f| f.path().is_file())
+        // joined with '/', as a level file on the search path is: a download
+        // is named after the last '/' alone (ASSS), on every platform
+        .map(|f| {
+            let mut path = f.dir.into_os_string();
+            path.push("/");
+            path.push(&f.name);
+            PathBuf::from(path)
+        })
+        .collect()
+}
+
+/// `file_too_large` (0.45.0): the first arena, in name order, where a
+/// graphics file the op would build, one that `old` did not decide the
+/// same, holds pictures adding up to more than 7 MiB.
+fn gfx_too_large(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    old: &Records,
+    stage: Option<&'static str>,
+    pending: Option<&CheckedBundle>,
+) -> Result<(), OpError> {
+    let before = gfx_plan(zone, p, old, None);
+    let over = gfx_plan(zone, p, records, pending)
+        .into_iter()
+        .filter(|f| f.unbuilt == Some(Unbuilt::TooLarge) && !f.pictures.is_empty())
+        .filter(|f| !before.iter().any(|b| b == f))
+        .map(|f| f.arena)
+        .min();
+    match over {
+        None => Ok(()),
+        Some(arena) => {
+            let mut e = OpError::new(
+                "file_too_large",
+                stage,
+                format!(
+                    "The graphics file in arena {arena} would hold more than 7 MiB of pictures."
+                ),
+            );
+            e.detail.arena = Some(arena);
+            Err(e)
+        }
+    }
+}
+
 /// Writes the config files the store manages as the installed records
 /// say, and reloads: for tests and the conformance vectors, which set
 /// records up by hand.
@@ -3004,7 +3890,7 @@ fn plan_for(
 pub fn render_records(zone: &mut Zone) -> std::io::Result<()> {
     let p = paths(zone);
     let records = store::read_records(&p)?;
-    let writes = render(zone, &p, &records, &Edits::new())?;
+    let writes = render(zone, &p, &records, &Edits::new(), None)?;
     let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
     for (path, bytes) in writes {
         match bytes {
@@ -3023,11 +3909,15 @@ pub fn render_records(zone: &mut Zone) -> std::io::Result<()> {
 
 /// The config files the store manages, with their new bytes (`None`:
 /// remove the file), for those that change; and the records file.
+///
+/// `unpack` is the op's bundle when it is not unpacked yet: its stock
+/// pictures are read from it for the graphics files.
 fn render(
     zone: &Zone,
     p: &Paths,
     records: &Records,
     edits: &Edits,
+    unpack: Option<&Unpack>,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let src = zone.cfg.source();
     let strip = Stripped(src);
@@ -3205,6 +4095,10 @@ fn render(
         }
     }
     out.extend(store_writes(zone, p, records, edits)?);
+    // the graphics files (zone-link 0.29.0): rebuilt in the transaction
+    // of every change to a feature's pictures in an arena, removed with it
+    let old = store::read_records(p)?;
+    out.extend(gfx_writes(zone, p, records, &old, false, unpack));
     let new = store::records_bytes(records);
     let current = std::fs::read(p.records()).ok();
     if new != current {
@@ -3412,13 +4306,60 @@ fn write_keys(
     names: BTreeSet<String>,
 ) -> std::io::Result<()> {
     let records = store::read_records(p)?;
-    let writes = store_writes_for(zone, p, &records, &records, names, &Edits::new())?;
+    let mut writes = store_writes_for(zone, p, &records, &records, names, &Edits::new())?;
+    // a feature's graphics files in an arena made later (zone-link 0.29.0)
+    writes.extend(gfx_writes(zone, p, &records, &records, true, None));
+    write_outside(zone, p, "arena_keys", id, writes)
+}
+
+/// When the zone starts (zone-link 0.29.0): each record from before this
+/// zone built graphics files gets its bundle's graphics slots, and every
+/// graphics file the records decide that is not on disk is built, outside
+/// any op, journaled as an op's writes are. One whose pictures add up to
+/// more than 7 MiB is not built, and the log says so.
+pub fn start_graphics(zone: &mut Zone) {
+    let p = paths(zone);
+    if store::is_blocked(&p) || p.journal().exists() {
+        return;
+    }
+    let done = (|| {
+        let old = store::read_records(&p)?;
+        let mut records = old.clone();
+        for r in records.values_mut().filter(|r| r.graphics_slots.is_none()) {
+            match installed_bundle(&p, r, None) {
+                Ok(b) => r.graphics_slots = Some(b.feature.graphics_slots),
+                // looked up again at the next start
+                Err(e) => {
+                    tracing::warn!(target: "features", feature = r.id, "can't read the installed bundle for its graphics slots: {}", e.message)
+                }
+            }
+        }
+        let mut writes = gfx_writes(zone, &p, &records, &records, true, None);
+        if records != old {
+            writes.push((p.records(), store::records_bytes(&records)));
+        }
+        write_outside(zone, &p, "graphics", "", writes)
+    })();
+    if let Err(e) = done {
+        tracing::error!(target: "features", "can't build the graphics files: {e}");
+    }
+}
+
+/// Writes made outside any op (an arena's keys, the graphics files),
+/// journaled so that a failure, or a crash, puts back what was there.
+fn write_outside(
+    zone: &mut Zone,
+    p: &Paths,
+    op: &str,
+    id: &str,
+    writes: Vec<(PathBuf, Option<Vec<u8>>)>,
+) -> std::io::Result<()> {
     if writes.is_empty() {
         return Ok(());
     }
-    let stores: Vec<PathBuf> = writes.iter().map(|(path, _)| path.clone()).collect();
+    let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
     let journal = Journal {
-        op: "arena_keys".into(),
+        op: op.into(),
         id: id.to_string(),
         snapshot: snapshot(&writes)?,
         live: Vec::new(),
@@ -3440,6 +4381,7 @@ fn write_keys(
     }
     store::delete_journal(p)?;
     packsettings::reload(zone, &stores);
+    reload_graphics(zone, writes.iter().map(|(path, _)| path.as_path()));
     Ok(())
 }
 
@@ -3504,13 +4446,16 @@ fn write_all(
     Ok(())
 }
 
+/// A bundle to unpack: its folder, and each file by its path in the bundle.
+type Unpack = (PathBuf, BTreeMap<String, Vec<u8>>);
+
 /// The installing stage: journal, then every change; then `starting`.
 fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     let before = last_errors(zone, plan.module.as_deref());
     const STAGE: Option<&str> = Some("installing");
     stage(zone, "installing");
     let prepared = (|| {
-        let writes = render(zone, &p, &plan.records, &plan.edits)?;
+        let writes = render(zone, &p, &plan.records, &plan.edits, plan.unpack.as_ref())?;
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
@@ -3591,6 +4536,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     arenaman::reload_config(zone);
     let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
     packsettings::reload(zone, &stores);
+    reload_graphics(zone, writes.iter().map(|(path, _)| path.as_path()));
     if let Err(e) = changed {
         let e = OpError::internal(STAGE, e);
         return roll_back(zone, &p, &tx, &journal, e, finish);
@@ -3904,7 +4850,36 @@ pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<(
     sync_grants(zone, &store::read_records(p)?);
     arenaman::reload_config(zone);
     packsettings::reload(zone, stores);
+    reload_graphics(zone, j.snapshot.iter().map(|s| s.path.as_path()));
     store::delete_journal(p)
+}
+
+/// Each running arena whose graphics file is among `paths`, written or
+/// removed, reads its level files again, so a player who enters it from
+/// now on gets the file as it is (zone-link 0.29.0).
+fn reload_graphics<'a>(zone: &mut Zone, paths: impl Iterator<Item = &'a Path>) {
+    let dirs: BTreeSet<&Path> = paths
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| graphics::is_reserved(n) && n.ends_with(".lvz"))
+        })
+        .filter_map(Path::parent)
+        .collect();
+    if dirs.is_empty() {
+        return;
+    }
+    let names: Vec<String> = zone
+        .arenas
+        .iter()
+        .map(|a| a.name.clone())
+        .filter(|n| {
+            gfx_dir(zone, &crate::arena::basename(n)).is_some_and(|d| dirs.contains(d.as_path()))
+        })
+        .collect();
+    for n in names {
+        crate::modules::mapnewsdl::reload_arena(zone, &n);
+    }
 }
 
 fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, finish: Done<()>) {
@@ -4662,6 +5637,21 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
             .unwrap_or(false)
         {
             std::fs::remove_dir(id_dir.path())?;
+        }
+    }
+    // pictures no arena picks any more (zone-link 0.29.0)
+    let picked: BTreeSet<PathBuf> = records
+        .values()
+        .flat_map(|r| r.graphics.values().flat_map(|m| m.values()))
+        .map(|pk| graphics::picture_path(&p.pictures(), pk))
+        .collect();
+    for e in std::fs::read_dir(p.pictures())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if e.path().is_file() && !picked.contains(&e.path()) {
+            store::remove_durably(&e.path())?;
         }
     }
     Ok(())
