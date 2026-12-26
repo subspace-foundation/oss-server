@@ -641,6 +641,15 @@ removed with the feature.
   doesn't find it. Names beginning `zlgfx-` are refused in
   `add_arena_file`. `FileMaxBytes` limits only owner files: with it `0`, an
   owner adds no level file, and graphics files are built all the same.
+- **Arenas that share a folder share the file.** An arena reads the folder
+  of its base name, the name less any trailing digits: `turf2` reads
+  `arenas/turf/` and gets `turf`'s graphics files, and every public arena
+  (`0`, `1`, …) reads `arenas/(public)/`, where the zone puts their files
+  even when that folder has no `arena.conf` of its own. Each feature has
+  one graphics file there, listed once, for all of them.
+- **A `zlgfx-*.lvz` file put by hand in the folder of an arena where a
+  feature with graphics slots runs** is deleted the next time the zone
+  builds that folder's graphics files: the names are the zone's. List a level file of your own under another name.
 - **An older owner file with such a name** stays an owner file, and the
   owner may remove it. While it is there the zone builds no graphics file
   of that name, says so in the log, and refuses picks for that feature in

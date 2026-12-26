@@ -1649,51 +1649,89 @@ fn graphics_vectors() {
 }
 
 /// Three slips in graphics.json at spec version 0.47.1 (subspace-extensions
-/// #472), put right as the spec has it:
-/// - its `install_feature` and `update_feature` cases allow the scopes
-///   `read` and `arenas` and expect the op to run, but feature ops are in
-///   scope `features`, which a zone without it refuses `scope_denied`: they
-///   are run with `features` too;
-/// - `list_features` lists the features sorted by id, and some cases list
-///   them in the order installed: their `after.features` is sorted by id;
-/// - `update_feature`'s result has `migrated`, which `gfx-update`'s leaves
-///   out: its only target, `duel`, has no settings, so nothing in it is
-///   renamed, dropped or in conflict.
+/// #472), put right as the spec has it, each in the cases it is in and no
+/// other; a listed case that no longer needs its correction fails the test,
+/// so a vector fixed upstream is noticed and its correction taken out:
+/// - [`NEEDS_FEATURES_SCOPE`] allow the scopes `read` and `arenas` and expect
+///   the op to run, but feature ops are in scope `features`, which a zone
+///   without it refuses `scope_denied`: they are run with `features` too;
+/// - `list_features` lists the features sorted by id, and
+///   [`NEEDS_SORTED_FEATURES`] list them in the order installed: their
+///   `after.features` is sorted by id;
+/// - `update_feature`'s result has `migrated`, which [`NEEDS_MIGRATED`]
+///   leaves out: its only target, `duel`, has no settings, so nothing in it
+///   is renamed, dropped or in conflict.
 fn graphics_as_specified(c: &Value) -> Value {
     let mut c = c.clone();
-    let op = c["input"]["request"]["op"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    if op.ends_with("_feature")
-        && !op.ends_with("_arena_feature")
-        && let Some(s) = c["input"]["scopes"].as_array_mut()
-        && !s.contains(&json!("features"))
-    {
-        s.push(json!("features"));
+    let id = c["id"].as_str().unwrap_or_default().to_owned();
+    let needed = |what: &str, changed: bool| {
+        assert!(
+            changed,
+            "graphics.json case {id} no longer needs its correction ({what}): take it out"
+        );
+    };
+    if NEEDS_FEATURES_SCOPE.contains(&id.as_str()) {
+        let s = c["input"]["scopes"].as_array_mut();
+        let changed = s.is_some_and(|s| {
+            let missing = !s.contains(&json!("features"));
+            if missing {
+                s.push(json!("features"));
+            }
+            missing
+        });
+        needed("the features scope", changed);
     }
-    if let Some(f) = c
-        .pointer_mut("/expect/ok/after/features")
-        .and_then(Value::as_array_mut)
-    {
-        f.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    if NEEDS_SORTED_FEATURES.contains(&id.as_str()) {
+        let f = c
+            .pointer_mut("/expect/ok/after/features")
+            .and_then(Value::as_array_mut);
+        let changed = f.is_some_and(|f| {
+            let before = f.clone();
+            f.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            *f != before
+        });
+        needed("after.features sorted by id", changed);
     }
-    if op == "update_feature"
-        && let Some(res) = c
+    if NEEDS_MIGRATED.contains(&id.as_str()) {
+        let res = c
             .pointer_mut("/expect/ok/frames")
             .and_then(Value::as_array_mut)
             .and_then(|f| f.iter_mut().find(|f| f["type"] == "res"))
             .and_then(|f| f.get_mut("ok"))
-            .and_then(Value::as_object_mut)
-        && !res.contains_key("migrated")
-    {
-        res.insert(
-            "migrated".into(),
-            json!({"duel": {"renamed": [], "dropped": [], "conflicts": []}}),
-        );
+            .and_then(Value::as_object_mut);
+        let changed = res.is_some_and(|res| {
+            let missing = !res.contains_key("migrated");
+            if missing {
+                res.insert(
+                    "migrated".into(),
+                    json!({"duel": {"renamed": [], "dropped": [], "conflicts": []}}),
+                );
+            }
+            missing
+        });
+        needed("update_feature's migrated", changed);
     }
     c
 }
+
+/// The graphics.json cases whose feature op leaves out the `features` scope.
+const NEEDS_FEATURES_SCOPE: &[&str] = &[
+    "gfx-update",
+    "gfx-install-file-too-large",
+    "gfx-update-file-too-large",
+];
+
+/// The graphics.json cases whose `after.features` is in install order.
+const NEEDS_SORTED_FEATURES: &[&str] = &[
+    "gfx-entry-name-taken",
+    "gfx-entry-name-first-listed",
+    "gfx-entry-name-take-back",
+    "gfx-entry-name-take-back-first",
+    "gfx-entry-name-keep",
+];
+
+/// The graphics.json case whose `update_feature` result has no `migrated`.
+const NEEDS_MIGRATED: &[&str] = &["gfx-update"];
 
 /// zone-link 0.23.0, Zone packs.
 #[test]

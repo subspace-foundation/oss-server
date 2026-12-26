@@ -1740,7 +1740,7 @@ fn gfx_name_taken(
     stage: Option<&'static str>,
 ) -> Result<(), OpError> {
     let name = graphics::file_name(id);
-    let owner_file = crate::modules::arenaown::owner::arena_dir(zone, arena)
+    let owner_file = gfx_dir(zone, &crate::arena::basename(arena))
         .is_some_and(|dir| owner_file_names(&dir).contains(&name));
     if owner_file {
         return Err(OpError::new(
@@ -3232,7 +3232,7 @@ pub fn owner_entries(zone: &Zone, arena: &str) -> Vec<(Record, ArenaState)> {
         .collect();
     let built: BTreeMap<String, String> = gfx_plan(zone, &p, &records, None)
         .into_iter()
-        .filter(|f| f.arena == arena && f.built())
+        .filter(|f| f.base == crate::arena::basename(arena) && f.built())
         .map(|f| (f.id, f.name))
         .collect();
     let mut features = l.features;
@@ -3473,9 +3473,13 @@ enum GfxSource {
 /// One feature's graphics file in one arena, as the records decide it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GfxFile {
-    /// The arena as the record names it.
+    /// The first name, in name order, of the arenas that read the folder
+    /// the file goes in: for messages.
     arena: String,
-    /// The arena's folder, where the file goes.
+    /// The base name of those arenas (`arena::basename`): one file per
+    /// feature for all of them.
+    base: String,
+    /// Their folder, where the file goes.
     dir: PathBuf,
     id: String,
     version: String,
@@ -3521,40 +3525,81 @@ fn stock_size(p: &Paths, r: &Record, path: &str, pending: Option<&CheckedBundle>
     std::fs::metadata(p.unpacked(&r.id, &r.version).join(path)).map_or(0, |m| m.len())
 }
 
-/// The arenas a feature with graphics slots runs in, as the records name
-/// them: each arena-scope feature's arenas, and for a zone-scope one every
-/// arena the zone has.
-fn gfx_arenas(
+/// The folders a feature with graphics slots runs in, by the base name of
+/// the arenas that read each (`arena::basename`), with the names of those
+/// arenas: each arena-scope feature's arenas, and for a zone-scope one
+/// every arena the zone has. Arenas named alike (`turf`, `turf2`; `0`, `1`)
+/// read one folder, so they share one graphics file per feature.
+fn gfx_folders(
     zone: &Zone,
     p: &Paths,
     slots: &BTreeMap<String, Vec<bundle::GraphicsSlot>>,
     records: &Records,
-) -> BTreeSet<String> {
+) -> BTreeMap<String, BTreeSet<String>> {
     let with = || {
         records
             .values()
             .filter(|r| slots.get(&r.id).is_some_and(|s| !s.is_empty()))
     };
-    let mut out: BTreeSet<String> = with().flat_map(|r| r.arenas.iter().cloned()).collect();
+    let mut names: BTreeSet<String> = with().flat_map(|r| r.arenas.iter().cloned()).collect();
     if with().any(|r| r.scope == "zone") {
-        out.extend(existing_arenas(zone, p));
+        names.extend(existing_arenas(zone, p));
+    }
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for n in names {
+        out.entry(crate::arena::basename(&n)).or_default().insert(n);
     }
     out
 }
 
-/// The features that run in `arena`, as the records name it, by the order
-/// they were first installed there (`owner_order`; a feature placed there
-/// by staff, which has none, after those, by id).
+/// The folder the graphics files of the arenas with base name `base` go
+/// in: theirs, `arenas/<base>/`, when it has an `arena.conf`; for the
+/// public arenas, `arenas/(public)/` even without one, since they run the
+/// zone's features wherever their configuration is read from. `None` for
+/// other arenas with no folder of their own.
+fn gfx_dir(zone: &Zone, base: &str) -> Option<PathBuf> {
+    if base == crate::arena::PUBLIC_BASENAME {
+        crate::modules::arenaown::owner::stage_dir(zone, "0")
+    } else {
+        crate::modules::arenaown::owner::arena_dir(zone, base)
+    }
+}
+
+/// The features that run in `arena`, and in every arena that reads its
+/// folder (`arena::basename`), by the order they were first installed
+/// there (`owner_order`; a feature placed there by staff, which has none,
+/// after those, by id).
 fn running_in<'a>(records: &'a Records, arena: &str) -> Vec<&'a Record> {
+    let base = crate::arena::basename(arena);
+    let here = |a: &String| crate::arena::basename(a) == base;
     let mut v: Vec<&Record> = records
         .values()
-        .filter(|r| r.scope == "zone" || r.arenas.iter().any(|a| a == arena))
+        .filter(|r| r.scope == "zone" || r.arenas.iter().any(here))
         .collect();
     v.sort_by(|a, b| {
-        let at = |r: &Record| r.owner_order.get(arena).copied().unwrap_or(u64::MAX);
+        let at = |r: &Record| {
+            r.owner_order
+                .iter()
+                .filter(|(a, _)| here(a))
+                .map(|(_, n)| *n)
+                .min()
+                .unwrap_or(u64::MAX)
+        };
         at(a).cmp(&at(b)).then_with(|| a.id.cmp(&b.id))
     });
     v
+}
+
+/// A feature's picks in the folder of arenas with base name `base`: those
+/// kept under the arena of its own name, else under the first, in name
+/// order, of the arenas that read it.
+fn picks_in<'a>(r: &'a Record, base: &str) -> Option<&'a BTreeMap<String, graphics::Pick>> {
+    r.graphics.get(base).or_else(|| {
+        r.graphics
+            .iter()
+            .find(|(a, _)| crate::arena::basename(a) == base)
+            .map(|(_, m)| m)
+    })
 }
 
 /// The names of the arena's owner files: an older one may have a graphics
@@ -3567,10 +3612,10 @@ fn owner_file_names(dir: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// Every graphics file the records decide, built or not, for each arena a
-/// feature with slots runs in that has a folder: in name order of the
-/// arenas, and in each by the order the features were first installed
-/// there.
+/// Every graphics file the records decide, built or not, for each folder a
+/// feature with slots runs in: one per feature and folder, however many
+/// arenas read it; in name order of the folders' base names, and in each
+/// by the order the features were first installed there.
 /// `pending` is a bundle an op is checking, not unpacked yet.
 fn gfx_plan(
     zone: &Zone,
@@ -3583,12 +3628,15 @@ fn gfx_plan(
         .map(|r| (r.id.clone(), slots_of(p, r)))
         .collect();
     let mut out = Vec::new();
-    for arena in gfx_arenas(zone, p, &slots, records) {
-        let Some(dir) = crate::modules::arenaown::owner::arena_dir(zone, &arena) else {
+    for (base, names) in gfx_folders(zone, p, &slots, records) {
+        let Some(dir) = gfx_dir(zone, &base) else {
+            continue;
+        };
+        let Some(arena) = names.first().cloned() else {
             continue;
         };
         let owner_files = owner_file_names(&dir);
-        let here: Vec<(&Record, &[bundle::GraphicsSlot])> = running_in(records, &arena)
+        let here: Vec<(&Record, &[bundle::GraphicsSlot])> = running_in(records, &base)
             .into_iter()
             .filter_map(|r| {
                 let s = slots.get(&r.id)?;
@@ -3606,7 +3654,7 @@ fn gfx_plan(
                 .collect();
             let left = graphics::left_out(s, &others);
             let none = BTreeMap::new();
-            let picks = r.graphics.get(&arena).unwrap_or(&none);
+            let picks = picks_in(r, &base).unwrap_or(&none);
             let wearing = graphics::wearing(s, picks, &left);
             let total = graphics::total(&wearing, |path| stock_size(p, r, path, pending));
             let pictures: Vec<(String, graphics::Kind, GfxSource)> = wearing
@@ -3641,6 +3689,7 @@ fn gfx_plan(
             };
             out.push(GfxFile {
                 arena: arena.clone(),
+                base: base.clone(),
                 dir: dir.clone(),
                 id: r.id.clone(),
                 version: r.version.clone(),
@@ -3728,6 +3777,8 @@ fn gfx_writes(
     let mut out = Vec::new();
     let mut keep: BTreeSet<PathBuf> = BTreeSet::new();
     let mut dirs: BTreeSet<PathBuf> = before.iter().map(|f| f.dir.clone()).collect();
+    // the public arenas' folder may hold a file from when one ran
+    dirs.extend(gfx_dir(zone, crate::arena::PUBLIC_BASENAME).filter(|d| d.is_dir()));
     for f in &new {
         dirs.insert(f.dir.clone());
         let same = before.iter().any(|b| b == f);
@@ -3768,8 +3819,9 @@ fn gfx_writes(
     out
 }
 
-/// The graphics files the zone builds in the arena `name` (a running
-/// arena's name), in listing order: by the order their features were first
+/// The graphics files the zone builds for the arena `name` (a running
+/// arena's name), in the folder it reads (`arena::basename`), in listing
+/// order: by the order their features were first
 /// installed there. Those not on disk are left out. Each path has the file
 /// name after its last `/`.
 pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
@@ -3781,14 +3833,19 @@ pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
     let Ok(records) = store::read_records(&p) else {
         return Vec::new();
     };
-    let base = crate::modules::arenaown::owner::base_of(name);
+    let base = crate::arena::basename(name);
     gfx_plan(zone, &p, &records, None)
         .into_iter()
-        .filter(|f| f.built() && crate::modules::arenaown::owner::base_of(&f.arena) == base)
+        .filter(|f| f.built() && f.base == base)
         .filter(|f| f.path().is_file())
         // joined with '/', as a level file on the search path is: a download
         // is named after the last '/' alone (ASSS), on every platform
-        .map(|f| PathBuf::from(format!("{}/{}", f.dir.display(), f.name)))
+        .map(|f| {
+            let mut path = f.dir.into_os_string();
+            path.push("/");
+            path.push(&f.name);
+            PathBuf::from(path)
+        })
         .collect()
 }
 
@@ -4269,7 +4326,13 @@ pub fn start_graphics(zone: &mut Zone) {
         let old = store::read_records(&p)?;
         let mut records = old.clone();
         for r in records.values_mut().filter(|r| r.graphics_slots.is_none()) {
-            r.graphics_slots = Some(slots_of(&p, r));
+            match installed_bundle(&p, r, None) {
+                Ok(b) => r.graphics_slots = Some(b.feature.graphics_slots),
+                // looked up again at the next start
+                Err(e) => {
+                    tracing::warn!(target: "features", feature = r.id, "can't read the installed bundle for its graphics slots: {}", e.message)
+                }
+            }
         }
         let mut writes = gfx_writes(zone, &p, &records, &records, true, None);
         if records != old {
@@ -4811,8 +4874,7 @@ fn reload_graphics<'a>(zone: &mut Zone, paths: impl Iterator<Item = &'a Path>) {
         .iter()
         .map(|a| a.name.clone())
         .filter(|n| {
-            crate::modules::arenaown::owner::arena_dir(zone, n)
-                .is_some_and(|d| dirs.contains(d.as_path()))
+            gfx_dir(zone, &crate::arena::basename(n)).is_some_and(|d| dirs.contains(d.as_path()))
         })
         .collect();
     for n in names {

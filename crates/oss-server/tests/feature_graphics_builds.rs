@@ -1,6 +1,7 @@
 //! Feature graphics files (zone-link 0.29.0) the zone builds outside any
 //! feature op: at its first start with a store from before it built them,
-//! and in an arena it makes after the feature is installed. The ops' own
+//! in an arena it makes after the feature is installed, and for the arenas
+//! that share a folder. The ops' own
 //! builds and refusals are the zone-link vectors' (`graphics.json`).
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use oss_server::arena::ArenaId;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::features::ops::{self, Bundle, Install, OpError, Scope, Who};
 use oss_server::modules::features::{ModuleState, ModuleStatus, StatusSource, bundle, store};
-use oss_server::modules::pack_archive;
+use oss_server::modules::{mapnewsdl, pack_archive};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
@@ -240,4 +241,127 @@ fn an_arena_made_after_the_install_gets_its_graphics_file() {
     let text = listed[0].to_string_lossy();
     assert_eq!(text.rsplit_once('/').map(|(_, n)| n), Some(name.as_str()));
     assert!(!dir.0.join("data/features/journal.json").exists());
+}
+
+/// The graphics level files the zone lists for the arena `id`, as paths.
+fn listed_graphics(zone: &Zone, id: ArenaId) -> Vec<String> {
+    mapnewsdl::lvz_files(zone, id)
+        .into_iter()
+        .map(|(path, _)| path.to_string_lossy().into_owned())
+        .filter(|p| {
+            p.rsplit('/')
+                .next()
+                .is_some_and(|n| n.starts_with("zlgfx-"))
+        })
+        .collect()
+}
+
+/// A running arena named `name`, as the zone creates one.
+fn create(h: &mut H, name: &str) -> ArenaId {
+    let id = h.zone.arenas.create(name);
+    ops::arena_keys(&mut h.zone, name);
+    id
+}
+
+#[test]
+fn the_public_arenas_share_one_graphics_file() {
+    let dir = temp_zone();
+    let public = dir.0.join("arenas/(public)");
+    std::fs::create_dir_all(&public).expect("mkdir");
+    std::fs::write(public.join("arena.conf"), "[Lua]\nModules =\n").expect("write");
+    let mut h = H::new(&dir);
+    let zero = create(&mut h, "0");
+    let one = create(&mut h, "1");
+    h.install_zone_wide();
+    let built = graphics_files(&dir, "(public)");
+    assert_eq!(built.len(), 1, "one file for every public arena: {built:?}");
+    let name = built.keys().next().expect("name");
+    let want = vec![format!("{}/{name}", public.display())];
+    assert_eq!(listed_graphics(&h.zone, zero), want, "listed once");
+    assert_eq!(listed_graphics(&h.zone, one), want);
+}
+
+#[test]
+fn a_public_arena_without_a_folder_of_its_own_gets_the_graphics_file() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install_zone_wide();
+    let zero = create(&mut h, "0");
+    let built = graphics_files(&dir, "(public)");
+    assert_eq!(built.len(), 1, "{built:?}");
+    assert_eq!(listed_graphics(&h.zone, zero).len(), 1);
+    assert!(
+        !dir.0.join("arenas/(public)/arena.conf").exists(),
+        "the public arenas still read the configuration they read before"
+    );
+}
+
+#[test]
+fn a_numbered_arena_lists_and_reloads_the_file_of_the_folder_it_reads() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install(&["turf"]);
+    let built = graphics_files(&dir, "turf");
+    assert_eq!(built.len(), 1, "{built:?}");
+    let name = built.keys().next().expect("name").clone();
+    let turf2 = h.zone.arenas.create("turf2");
+    let turf = dir.0.join("arenas/turf");
+    assert_eq!(
+        listed_graphics(&h.zone, turf2),
+        vec![format!("{}/{name}", turf.display())],
+        "turf2 reads arenas/turf/"
+    );
+    // a player in it has been sent its level files; the file is built
+    // again, and the arena reads them again
+    h.zone
+        .arenas
+        .get_mut(turf2)
+        .expect("arena")
+        .ext
+        .insert(mapnewsdl::ArenaDownloads(Vec::new()));
+    std::fs::remove_file(turf.join(&name)).expect("rm");
+    ops::arena_keys(&mut h.zone, "turf2");
+    assert_eq!(graphics_files(&dir, "turf"), built, "built again");
+    let sent = h
+        .zone
+        .arenas
+        .get(turf2)
+        .and_then(|a| a.ext.get::<mapnewsdl::ArenaDownloads>())
+        .expect("downloads");
+    assert!(
+        sent.0.iter().any(|d| name.starts_with(&d.name)),
+        "the arena reads its level files again: {:?}",
+        sent.0.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_record_whose_bundle_cannot_be_read_gets_its_slots_at_a_later_start() {
+    let dir = temp_zone();
+    let p = {
+        let mut h = H::new(&dir);
+        h.install(&["turf"]);
+        ops::paths(&h.zone)
+    };
+    let mut r = store::read_records(&p).expect("records");
+    r.get_mut(ID).expect("record").graphics_slots = None;
+    let bytes = store::records_bytes(&r).expect("bytes");
+    store::write_durably(&p.records(), &bytes).expect("write");
+    let unpacked = p.unpacked(ID, "1.0.0");
+    let aside = dir.0.join("aside");
+    std::fs::rename(&unpacked, &aside).expect("move the bundle aside");
+    drop(H::new(&dir));
+    assert_eq!(
+        store::read_records(&p).expect("records")[ID].graphics_slots,
+        None,
+        "not recorded as having no slots"
+    );
+    std::fs::create_dir_all(unpacked.parent().expect("parent")).expect("mkdir");
+    std::fs::rename(&aside, &unpacked).expect("put it back");
+    drop(H::new(&dir));
+    let slots = store::read_records(&p).expect("records")[ID]
+        .graphics_slots
+        .clone()
+        .expect("its slots, at the next start");
+    assert_eq!(slots.len(), 2);
 }
