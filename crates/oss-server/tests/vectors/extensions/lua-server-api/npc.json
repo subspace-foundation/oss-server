@@ -1,8 +1,8 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-server-api",
-  "spec_version": "0.10.0",
-  "description": "NPCs, RPG and quests (0.10.0): access, spawning, handles, hooks, script callbacks, rpg, quest and costs, against the test host's npc member.",
+  "spec_version": "0.17.1",
+  "description": "NPCs, RPG and quests (0.10.0 to 0.17.1): access, spawning, handles, hooks, script callbacks, rpg, quest and costs, against the test host's npc member.",
   "cases": [
     {
       "id": "npc-tables",
@@ -2613,7 +2613,13 @@
                   "rift_home": [
                     4000,
                     4000
-                  ]
+                  ],
+                  "rift_field": {
+                    "area": [
+                      4200,
+                      4200
+                    ]
+                  }
                 }
               },
               "example.npc-dock": {
@@ -2637,7 +2643,7 @@
             "own": "example.npc-rift"
           }
         },
-        "source": "local s = npc.spawner('drone', { region = 'rift_home', max_alive = 4, respawn_s = 30 })\nreturn s:stop()"
+        "source": "local s = npc.spawner('drone', { region = 'rift_field', max_alive = 4, respawn_s = 30 })\nreturn s:stop()"
       },
       "expect": {
         "ok": {
@@ -2650,9 +2656,10 @@
                 "spawner": {
                   "number": 1,
                   "id": "example.npc-rift/drone",
-                  "region": "rift_home",
+                  "region": "rift_field",
                   "max_alive": 4,
                   "respawn_s": 30,
+                  "group_size": 1,
                   "params": {}
                 }
               },
@@ -2752,7 +2759,13 @@
                   "rift_home": [
                     4000,
                     4000
-                  ]
+                  ],
+                  "rift_field": {
+                    "area": [
+                      4200,
+                      4200
+                    ]
+                  }
                 }
               },
               "example.npc-dock": {
@@ -2776,7 +2789,7 @@
             "own": "example.npc-rift"
           }
         },
-        "source": "npc.spawner('drone', { region = 'rift_home', max_alive = 64, respawn_s = 0 })\nfunction past() return npc.spawner('drone', { region = 'rift_home', max_alive = 65, respawn_s = 0 }) end",
+        "source": "npc.spawner('drone', { region = 'rift_field', max_alive = 64, respawn_s = 0 })\nfunction past() return npc.spawner('drone', { region = 'rift_field', max_alive = 65, respawn_s = 0 }) end",
         "steps": [
           {
             "call": "past"
@@ -2792,9 +2805,10 @@
                 "spawner": {
                   "number": 1,
                   "id": "example.npc-rift/drone",
-                  "region": "rift_home",
+                  "region": "rift_field",
                   "max_alive": 64,
                   "respawn_s": 0,
+                  "group_size": 1,
                   "params": {}
                 }
               }
@@ -2805,6 +2819,594 @@
               "error": "runtime"
             }
           ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "spawner-group-size",
+      "description": "Since 0.17.0: a spawner takes group_size, 1 to 16, recorded as given; 17 is a runtime error.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ],
+                  "rift_field": {
+                    "area": [
+                      4200,
+                      4200
+                    ]
+                  }
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "npc.spawner('warden', { region = 'rift_field', max_alive = 6, respawn_s = 5, group_size = 3, params = { path = 'lane' } })\nfunction past() return npc.spawner('drone', { region = 'rift_field', max_alive = 6, respawn_s = 5, group_size = 17 }) end",
+        "steps": [
+          {
+            "call": "past"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "spawner": {
+                  "number": 1,
+                  "id": "example.npc-rift/warden",
+                  "region": "rift_field",
+                  "max_alive": 6,
+                  "respawn_s": 5,
+                  "group_size": 3,
+                  "params": {
+                    "path": "lane"
+                  }
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "spawner-region-not-area",
+      "description": "Since 0.17.0: a spawner whose region is a point, not an area, is unknown, and starts nothing.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ],
+                  "rift_field": {
+                    "area": [
+                      4200,
+                      4200
+                    ]
+                  }
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "return npc.spawner('drone', { region = 'rift_home', max_alive = 2, respawn_s = 5 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "spawner-missing-param",
+      "description": "Since 0.17.0: a spawner that leaves out one of the NPC's spawn parameters is missing_param, and starts nothing.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ],
+                  "rift_field": {
+                    "area": [
+                      4200,
+                      4200
+                    ]
+                  }
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "return npc.spawner('warden', { region = 'rift_field', max_alive = 2, respawn_s = 5 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "missing_param"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "spawner-limit",
+      "description": "Since 0.17.0: past the arena's module spawners (lowered here to 1) a spawner is limit and starts nothing; once one stops, another starts.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ],
+                  "rift_field": {
+                    "area": [
+                      4200,
+                      4200
+                    ]
+                  }
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift",
+            "spawner_limit": 1
+          }
+        },
+        "source": "local s = npc.spawner('drone', { region = 'rift_field', max_alive = 1, respawn_s = 5 })\nlocal a, b = npc.spawner('drone', { region = 'rift_field', max_alive = 1, respawn_s = 5 })\ns:stop()\nlocal t = npc.spawner('drone', { region = 'rift_field', max_alive = 1, respawn_s = 5 })\nreturn a, b, t ~= nil"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "limit",
+              true
+            ],
+            "effects": [
+              {
+                "spawner": {
+                  "number": 1,
+                  "id": "example.npc-rift/drone",
+                  "region": "rift_field",
+                  "max_alive": 1,
+                  "respawn_s": 5,
+                  "group_size": 1,
+                  "params": {}
+                }
+              },
+              {
+                "spawner_stop": 1
+              },
+              {
+                "spawner": {
+                  "number": 2,
+                  "id": "example.npc-rift/drone",
+                  "region": "rift_field",
+                  "max_alive": 1,
+                  "respawn_s": 5,
+                  "group_size": 1,
+                  "params": {}
+                }
+              }
+            ]
+          },
+          "steps": []
         }
       },
       "tags": [
@@ -3309,6 +3911,1021 @@
           "steps": []
         }
       }
+    },
+    {
+      "id": "handle-reads-late",
+      "description": "Since 0.16.0: where the zone makes a spawn when the run that asked for it ends, that run reads id, alive, pending and the asked point, and nil for pid, health, state and phase; once the spawn is made, the next step reads them all.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift",
+            "late_spawn": true
+          }
+        },
+        "source": "h = npc.spawn('drone', { at = { 100, 200 } })\nfunction after() return h:pid(), h:hp(), h:hp_max(), h:state(), h:phase(), server.player(100) ~= nil end\nreturn h:id(), h:alive(), h:pending(), h:pid(), h:hp(), h:hp_max(), h:state(), h:phase(), server.player(100) ~= nil, h:pos()",
+        "steps": [
+          {
+            "call": "after"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "example.npc-rift/drone",
+              true,
+              false,
+              null,
+              null,
+              null,
+              null,
+              null,
+              false,
+              100,
+              200
+            ],
+            "effects": [
+              {
+                "npc_spawn": {
+                  "handle": 1,
+                  "id": "example.npc-rift/drone",
+                  "pid": null,
+                  "x": 100,
+                  "y": 200,
+                  "params": {},
+                  "group": null
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [
+                100,
+                300,
+                300,
+                "patrol",
+                0,
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "handle-use-skill-pid-unknown",
+      "description": "Since 0.17.0: a use_skill whose pid is not a living player in the arena is unknown, at call time, and records nothing.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "local h = npc.spawn('drone', { at = { 1, 1 } })\nreturn h:use_skill('zap', 9)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown"
+            ],
+            "effects": [
+              {
+                "npc_spawn": {
+                  "handle": 1,
+                  "id": "example.npc-rift/drone",
+                  "pid": 100,
+                  "x": 1,
+                  "y": 1,
+                  "params": {},
+                  "group": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "handle-use-skill-background",
+      "description": "Since 0.17.1: a use_skill of a skill that a phase lists in background is unknown, at call time, and records nothing; the NPC's other skill is used.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap",
+                      "pulse"
+                    ],
+                    "background": [
+                      "pulse"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  },
+                  "keeper": {
+                    "name": "Gate Keeper",
+                    "params": [],
+                    "hp": 8000,
+                    "initial": "watch",
+                    "states": [
+                      "watch"
+                    ],
+                    "skills": [],
+                    "encounter": true
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "local h = npc.spawn('drone', { at = { 1, 1 } })\nlocal a, b = h:use_skill('pulse')\nreturn a, b, h:use_skill('zap')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown",
+              true
+            ],
+            "effects": [
+              {
+                "npc_spawn": {
+                  "handle": 1,
+                  "id": "example.npc-rift/drone",
+                  "pid": 100,
+                  "x": 1,
+                  "y": 1,
+                  "params": {},
+                  "group": null
+                }
+              },
+              {
+                "npc_action": {
+                  "handle": 1,
+                  "do": "use_skill",
+                  "skill": "zap",
+                  "pid": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "handle-encounter-open-no-encounter",
+      "description": "Since 0.17.1: set_encounter_open on an NPC with no [encounter] is unknown, at call time, and records nothing; on one with an encounter it acts.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap",
+                      "pulse"
+                    ],
+                    "background": [
+                      "pulse"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  },
+                  "keeper": {
+                    "name": "Gate Keeper",
+                    "params": [],
+                    "hp": 8000,
+                    "initial": "watch",
+                    "states": [
+                      "watch"
+                    ],
+                    "skills": [],
+                    "encounter": true
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "local d = npc.spawn('drone', { at = { 1, 1 } })\nlocal k = npc.spawn('keeper', { at = { 2, 2 } })\nlocal a, b = d:set_encounter_open(true)\nreturn a, b, k:set_encounter_open(false)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown",
+              true
+            ],
+            "effects": [
+              {
+                "npc_spawn": {
+                  "handle": 1,
+                  "id": "example.npc-rift/drone",
+                  "pid": 100,
+                  "x": 1,
+                  "y": 1,
+                  "params": {},
+                  "group": null
+                }
+              },
+              {
+                "npc_spawn": {
+                  "handle": 2,
+                  "id": "example.npc-rift/keeper",
+                  "pid": 101,
+                  "x": 2,
+                  "y": 2,
+                  "params": {},
+                  "group": null
+                }
+              },
+              {
+                "npc_action": {
+                  "handle": 2,
+                  "do": "set_encounter_open",
+                  "open": false
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "handle-actions-late",
+      "description": "Since 0.17.0: where the zone makes a spawn when the run that asked for it ends, actions in that run answer true as if the NPC had spawned, and are recorded after the spawn, in the order called.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift",
+            "late_spawn": true
+          }
+        },
+        "source": "local h = npc.spawn('drone', { at = { 100, 200 } })\nreturn h:set_state('chase'), h:move_to(300, 400), h:say('Online.')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "npc_spawn": {
+                  "handle": 1,
+                  "id": "example.npc-rift/drone",
+                  "pid": null,
+                  "x": 100,
+                  "y": 200,
+                  "params": {},
+                  "group": null
+                }
+              },
+              {
+                "npc_action": {
+                  "handle": 1,
+                  "do": "set_state",
+                  "state": "chase"
+                }
+              },
+              {
+                "npc_action": {
+                  "handle": 1,
+                  "do": "move_to",
+                  "x": 300,
+                  "y": 400
+                }
+              },
+              {
+                "npc_action": {
+                  "handle": 1,
+                  "do": "say",
+                  "text": "Online."
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "handle-pending",
+      "description": "Since 0.17.0: every action on a pending handle answers pending and records nothing; once its NPC spawns, actions act.",
+      "section": "spawning",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift",
+            "limit": 1
+          }
+        },
+        "source": "npc.spawn('drone', { at = { 10, 10 } })\nq = npc.spawn('drone', { at = { 30, 30 }, queue = true })\nfunction later() return q:say('Here.') end\nlocal a, b = q:say('Waiting.')\nlocal c, d = q:set_state('chase')\nlocal e, f = q:despawn()\nreturn a, b, c, d, e, f",
+        "steps": [
+          {
+            "game": "npc",
+            "data": {
+              "event": "death",
+              "handle": 1,
+              "contributors": []
+            }
+          },
+          {
+            "game": "npc",
+            "data": {
+              "event": "spawned",
+              "handle": 2
+            }
+          },
+          {
+            "call": "later"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "pending",
+              null,
+              "pending",
+              null,
+              "pending"
+            ],
+            "effects": [
+              {
+                "npc_spawn": {
+                  "handle": 1,
+                  "id": "example.npc-rift/drone",
+                  "pid": 100,
+                  "x": 10,
+                  "y": 10,
+                  "params": {},
+                  "group": null
+                }
+              },
+              {
+                "npc_pending": {
+                  "handle": 2,
+                  "id": "example.npc-rift/drone"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "npc_spawn": {
+                    "handle": 2,
+                    "id": "example.npc-rift/drone",
+                    "pid": 101,
+                    "x": 30,
+                    "y": 30,
+                    "params": {},
+                    "group": null
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "npc_action": {
+                    "handle": 2,
+                    "do": "say",
+                    "text": "Here."
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
     },
     {
       "id": "handle-dead",
@@ -5831,6 +7448,277 @@
                 }
               }
             ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "rpg-grant-unknown-player",
+      "description": "Since 0.16.0: a grant to a player not in the module's arena is unknown, and records nothing.",
+      "section": "rpg",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\nnpc_access = [\"rewards\"]\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift",
+            "players": {
+              "1": {
+                "xp": 1200,
+                "level": 4,
+                "flags": [
+                  "example.npc-dock/met_harbourmaster"
+                ],
+                "quests": {},
+                "standing": {
+                  "example.npc-dock/dock": 40
+                }
+              }
+            }
+          }
+        },
+        "source": "return rpg.grant(9, 50, 'x')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "rpg-set-flag-unknown-player",
+      "description": "Since 0.16.0: setting a flag for a player not in the module's arena is unknown, and records nothing.",
+      "section": "rpg",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 3,
+              "name": "Spec Three",
+              "ship": 8,
+              "freq": 8025
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"riftpack\"\nname = \"Rift pack\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\nnpc_access = [\"rewards\"]\n",
+          "npc": {
+            "packs": {
+              "example.npc-rift": {
+                "npcs": {
+                  "drone": {
+                    "name": "Scrap Drone",
+                    "params": [],
+                    "hp": 300,
+                    "initial": "patrol",
+                    "states": [
+                      "patrol",
+                      "chase"
+                    ],
+                    "skills": [
+                      "zap"
+                    ]
+                  },
+                  "warden": {
+                    "name": "Warden",
+                    "params": [
+                      "path"
+                    ],
+                    "hp": 20000,
+                    "initial": "idle",
+                    "states": [
+                      "idle",
+                      "run"
+                    ],
+                    "skills": [
+                      "burst"
+                    ]
+                  }
+                },
+                "loot": {
+                  "cache": [
+                    {
+                      "kind": "credits",
+                      "amount": 30,
+                      "item": null,
+                      "chance": 50
+                    },
+                    {
+                      "kind": "item",
+                      "amount": 2,
+                      "item": "gem",
+                      "chance": 25
+                    }
+                  ]
+                },
+                "quests": {
+                  "lantern-run": null,
+                  "the-needle": "cooldown"
+                },
+                "places": {
+                  "rift_home": [
+                    4000,
+                    4000
+                  ]
+                }
+              },
+              "example.npc-dock": {
+                "npcs": {
+                  "barge": {
+                    "name": "Lantern Barge",
+                    "params": [],
+                    "hp": 5000,
+                    "initial": "moored",
+                    "states": [
+                      "moored"
+                    ],
+                    "skills": []
+                  }
+                },
+                "loot": {},
+                "quests": {},
+                "places": {}
+              }
+            },
+            "own": "example.npc-rift"
+          }
+        },
+        "source": "return rpg.set_flag(9, 'met_ilse', true)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown"
+            ],
+            "effects": []
           },
           "steps": []
         }

@@ -233,12 +233,29 @@ fn out_json(o: &Out) -> Json {
             x,
             y,
             params,
+            group,
         } => {
             let params: serde_json::Map<String, Json> =
                 params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             json!({ "npc_spawn": { "handle": handle, "id": id, "pid": pid, "x": x, "y": y,
-                "params": params, "group": null } })
+                "params": params, "group": group } })
         }
+        Out::NpcSpawner {
+            number,
+            id,
+            region,
+            max_alive,
+            respawn_s,
+            group_size,
+            params,
+        } => {
+            let params: serde_json::Map<String, Json> =
+                params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+            json!({ "spawner": { "number": number, "id": id, "region": region,
+                "max_alive": max_alive, "respawn_s": respawn_s, "group_size": group_size,
+                "params": params } })
+        }
+        Out::NpcSpawnerStop { number } => json!({ "spawner_stop": number }),
         Out::NpcAction { handle, act, .. } => {
             let mut m = serde_json::Map::new();
             m.insert("handle".into(), json!(handle));
@@ -253,6 +270,28 @@ fn out_json(o: &Out) -> Json {
                 }
                 NpcAct::Despawn => {
                     m.insert("do".into(), json!("despawn"));
+                }
+                NpcAct::SetState(state) => {
+                    m.insert("do".into(), json!("set_state"));
+                    m.insert("state".into(), json!(state));
+                }
+                NpcAct::Say(text) => {
+                    m.insert("do".into(), json!("say"));
+                    m.insert("text".into(), json!(text));
+                }
+                NpcAct::UseSkill { skill, pid } => {
+                    m.insert("do".into(), json!("use_skill"));
+                    m.insert("skill".into(), json!(skill));
+                    m.insert("pid".into(), json!(pid));
+                }
+                NpcAct::MoveTo { x, y } => {
+                    m.insert("do".into(), json!("move_to"));
+                    m.insert("x".into(), json!(x));
+                    m.insert("y".into(), json!(y));
+                }
+                NpcAct::SetEncounterOpen(open) => {
+                    m.insert("do".into(), json!("set_encounter_open"));
+                    m.insert("open".into(), json!(open));
                 }
             }
             json!({ "npc_action": m })
@@ -707,6 +746,16 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
     }
 }
 
+/// The ids of a test pack NPC's member `key`.
+fn ids(npc: &Json, key: &str) -> BTreeSet<String> {
+    npc[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| s.as_str().unwrap().to_owned())
+        .collect()
+}
+
 /// The test zone's NPC engine (lua-server-api 0.10.0) as module `manifest`
 /// sees it: `None` for a zone without one (no `npc` member), or a module
 /// it doesn't admit.
@@ -738,14 +787,31 @@ fn npc_view(host: &Json, manifest: Option<&str>) -> Option<NpcView> {
                 .map(|s| s.as_str().unwrap().to_owned())
                 .collect();
             let name = npc["name"].as_str().unwrap_or(id).to_owned();
-            view.defs.insert(full.clone(), NpcInfo { name, params });
+            let info = NpcInfo {
+                name,
+                params,
+                states: ids(npc, "states"),
+                skills: ids(npc, "skills"),
+                background: ids(npc, "background"),
+                encounter: npc["encounter"] == json!(true),
+            };
+            view.defs.insert(full.clone(), info);
             let hp = npc["hp"].as_i64().unwrap_or(0);
             let first = npc["initial"].as_str().unwrap_or_default().to_owned();
             stats.insert(full, (hp, first));
         }
+        // a point `[x, y]`, or since 0.17.0 an area `{ "area": [x, y] }`
         for (place, at) in p["places"].as_object().into_iter().flatten() {
+            let name = format!("{pack}/{place}");
+            let at = match at.get("area") {
+                Some(c) => {
+                    view.areas.insert(name.clone());
+                    c
+                }
+                None => at,
+            };
             let at = (opt_u16(&at[0]).unwrap(), opt_u16(&at[1]).unwrap());
-            view.places.insert(format!("{pack}/{place}"), at);
+            view.places.insert(name, at);
         }
     }
     for (pid, p) in n["players"].as_object().into_iter().flatten() {
@@ -765,12 +831,39 @@ fn npc_view(host: &Json, manifest: Option<&str>) -> Option<NpcView> {
         );
     }
     view.usable = usable;
+    if let Some(limit) = n["spawner_limit"].as_u64() {
+        view.spawners.borrow_mut().limit = limit as usize;
+    }
     view.at_once = Some(AtOnce {
         next_pid: 100,
         limit: n["limit"].as_u64().unwrap_or(24) as usize,
         stats,
+        late: n["late_spawn"] == json!(true),
+        unmade: Vec::new(),
     });
     Some(view)
+}
+
+/// With `late_spawn` (0.16.0): the last run's spawns are made, and their
+/// NPCs' players join the arena, before the next step.
+fn settle(engine: &Engine) {
+    let sh = engine.shared().clone();
+    let view = sh.borrow().npc.clone();
+    let Some(view) = view else { return };
+    let made = view.borrow_mut().settle();
+    for (_, pid, name, id, (x, y)) in made {
+        sh.borrow_mut().players.push(PlayerInfo {
+            pid,
+            name,
+            ship: 0,
+            freq: 9999,
+            x,
+            y,
+            bot: true,
+            npc: Some(id),
+            ..PlayerInfo::default()
+        });
+    }
 }
 
 /// A match step's match id.
@@ -821,6 +914,7 @@ fn run_api(input: &Json, any_api: bool) -> Json {
         if let Some(t) = step["at_ms"].as_u64() {
             now = t;
         }
+        settle(&engine);
         let out = if let Some(name) = step["event"].as_str() {
             let args: Vec<Value> = step["args"]
                 .as_array()
@@ -994,25 +1088,12 @@ fn server_grants_vectors() {
 
 /// The `npc.json` cases that wait on work after oss-server#549, each with
 /// its issue: the NPC module's hook tap (callbacks, hooks, the spawn
-/// queue's grants and group clears), the engine's other host calls
-/// (groups, spawners, loot, and the handle actions it has none for yet),
-/// and `quest`.
+/// queue's grants and group clears), a loot roll, and `quest`.
 const NPC_LATER: &[(&str, &str)] = &[
     ("npc-tables", "oss-server#550: quest"),
     ("spawn-full-and-queue", "oss-server#561: the queue's grants"),
-    ("spawn-group", "oss-server#579: npc.spawn_group"),
-    (
-        "spawn-group-never-in-part",
-        "oss-server#579: npc.spawn_group",
-    ),
     ("group-cleared", "oss-server#561: on_group_cleared"),
-    ("spawner", "oss-server#579: npc.spawner"),
-    ("spawner-range", "oss-server#579: npc.spawner"),
-    (
-        "handle-actions",
-        "oss-server#579: set_state, use_skill, move_to, say",
-    ),
-    ("handle-dead", "oss-server#579: h:say"),
+    ("handle-pending", "oss-server#561: the queue's grants"),
     ("hook-death", "oss-server#561: npc.on"),
     ("hook-damaged-body", "oss-server#561: npc.on"),
     ("hook-talk-redirect", "oss-server#561: npc.on"),
@@ -1043,19 +1124,19 @@ const NPC_LATER: &[(&str, &str)] = &[
     ("quest-standing-other-pack", "oss-server#550: quest"),
     ("quest-needs-access", "oss-server#550: quest"),
     ("quest-on", "oss-server#550: quest"),
-    ("roll-loot", "oss-server#579: npc.roll_loot"),
-    ("roll-loot-needs-rewards", "oss-server#579: npc.roll_loot"),
+    ("roll-loot", "oss-server#649: npc.roll_loot"),
+    ("roll-loot-needs-rewards", "oss-server#649: npc.roll_loot"),
     ("quota", "oss-server#550: quest.fire"),
 ];
 
 /// lua-server-api 0.10.0's NPC cases this server runs. Their manifests
 /// name API 0.10.0, newer than this server's (`settings::API`) until the
-/// rest of 0.10.0 lands (oss-server#550, #561 and #579), so they are
+/// rest of 0.10.0 lands (oss-server#550, #561 and #649), so they are
 /// parsed with `settings::parse_manifest_any_api`, as a feature bundle's
 /// module manifest is; the zone checks `api` when the module loads.
 #[test]
 fn server_npc_vectors() {
-    check_with("npc", NPC, 53, NPC_LATER, true);
+    check_with("npc", NPC, 65, NPC_LATER, true);
 }
 
 #[test]

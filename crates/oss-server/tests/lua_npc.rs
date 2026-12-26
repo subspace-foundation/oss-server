@@ -36,7 +36,7 @@ hp = 300
 ship = 3
 [behaviour]
 initial = "patrol"
-states = [ { id = "patrol", kind = "idle" } ]
+states = [ { id = "patrol", kind = "idle" }, { id = "rest", kind = "idle" } ]
 "#;
 
 const BARGE: &str = r#"format = 1
@@ -66,7 +66,8 @@ states = [ { id = "watch", kind = "idle" } ]
 xp = 150
 "#;
 
-const PLACES: &str = "[point]\nhome = [8200, 8300]\n";
+const PLACES: &str =
+    "[point]\nhome = [8200, 8300]\n[rect]\nfield = { x = 8000, y = 8000, w = 400, h = 400 }\n";
 
 const ARENA: &str = "\
 [General]
@@ -77,12 +78,16 @@ MaxPerArena = 3
 BossReserve = 0
 [Lua]
 Modules = riftmode plain outsider
+[riftmode]
+Pen = rect:500,500,510,510
 ";
 
 /// `riftmode`: its own pack is `riftmode` (no bundle carries it), it may
-/// use `harbor` too, which no arena runs, and it may spawn and pay.
+/// use `harbor` too, which no arena runs, and it may spawn and pay. The
+/// arena's owner gives it a rectangle, `Pen`.
 const RIFT_MANIFEST: &str = "id = \"riftmode\"\nname = \"Rift mode\"\nversion = \"1.0.0\"\n\
-api = \"0.10.0\"\nnpc = true\nnpcs = [\"harbor\"]\nnpc_access = [\"spawn\", \"rewards\"]\n";
+api = \"0.10.0\"\nnpc = true\nnpcs = [\"harbor\"]\nnpc_access = [\"spawn\", \"rewards\"]\n\
+[[setting]]\nkey = \"Pen\"\ntype = \"region\"\nlabel = \"Pen\"\n";
 
 /// Commands answering `probe: ` and what the call returned.
 const RIFT: &str = r#"
@@ -127,8 +132,40 @@ command.add('w', 'who', function(p, args)
   say(p, q and q.bot, q and q.npc)
 end)
 command.add('ab', 'absent', function(p)
-  say(p, npc.spawn_group, npc.spawner, npc.roll_loot, npc.on, npc.on_group_cleared, quest,
-    h.set_state, h.use_skill, h.move_to, h.say, h.damage, h.set_encounter_open)
+  say(p, npc.roll_loot, npc.on, npc.on_group_cleared, quest, h.damage)
+end)
+-- one command for the 0.17.0 calls: modules add at most 16
+local sp
+local sps = {}
+local function spawners(n)
+  for _ = 1, n do
+    local s = npc.spawner('drone', { region = 'field', max_alive = 1, respawn_s = 0 })
+    if not s then return end
+    sps[#sps + 1] = s
+  end
+end
+local z = {
+  gr = function(p, args)
+    local hs, g = npc.spawn_group('drone', { at = 'home', count = tonumber(args) })
+    say(p, hs and #hs or hs, g, hs and hs[1]:group(), hs and #npc.find({ group = g }))
+  end,
+  sp = function(p, args)
+    local a, b = npc.spawner('drone', { region = args, max_alive = 1, respawn_s = 0 })
+    if a then sp = a end
+    say(p, a and 'started' or a, b)
+  end,
+  spx = function(p) say(p, sp:stop()) end,
+  spl = function() sp:stop(); while true do end end,
+  spn = function(p) spawners(10); say(p, #sps) end,
+  cnt = function(p) say(p, #sps) end,
+  act = function(p)
+    say(p, h:set_state('rest'), h:set_state('dance'), h:say('Hold.'), h:move_to(8100, 8100),
+      h:use_skill('zap'), h:set_encounter_open(true))
+  end,
+}
+command.add('riftz', 'groups, spawners and actions', function(p, args)
+  local what, rest = args:match('^(%S+) ?(.*)$')
+  z[what](p, rest)
 end)
 -- the old version's NPCs stay when it goes; this asks to despawn its first
 -- and spawn another, which a reload's new version, numbering its own from 1,
@@ -191,7 +228,7 @@ fn zone_dir() -> TempDir {
         (
             "conf/groupdef.conf",
             b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
-              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_luareload = 1\n"
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_riftz = 1\ncmd_luareload = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf", Vec::new()),
@@ -447,15 +484,281 @@ fn a_spawn_goes_through_the_npc_modules_path_and_its_handle_follows_it() {
     assert_eq!(h.probe(p, "?k"), "nil dead");
 }
 
-/// What waits for the engine's host calls (oss-server#579), the NPC
-/// module's hook tap (oss-server#561) and `quest` (oss-server#550) is
-/// absent, so a module can test for it.
+/// What waits for a loot roll and a damage host call, the NPC module's
+/// hook tap (oss-server#561) and `quest` (oss-server#550) is absent, so a
+/// module can test for it.
 #[test]
 fn calls_not_yet_supported_are_absent() {
     let mut h = H::new();
     let p = h.join("Wren");
     h.probe(p, "?s drone home");
-    assert_eq!(h.probe(p, "?ab"), ["nil"; 12].join(" "));
+    assert_eq!(h.probe(p, "?ab"), ["nil"; 5].join(" "));
+}
+
+/// The arena's living NPCs' world indices.
+fn living(h: &H, p: PlayerId) -> Vec<usize> {
+    let a = h.arena_of(p);
+    npc::with(&h.zone, |n| {
+        n.arenas.get(&a).map(|st| {
+            st.world
+                .summary()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["alive"] == true)
+                .filter_map(|e| e["npc"].as_u64())
+                .map(|i| i as usize)
+                .collect()
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Despawns every NPC of the arena's world through the NPC module, as
+/// nothing else would.
+fn despawn_all(h: &mut H, p: PlayerId) {
+    let a = h.arena_of(p);
+    let all = living(h, p);
+    let mut npcs = npc::take(&h.zone).expect("the worlds");
+    if let Some(st) = npcs.arenas.get_mut(&a) {
+        for i in all {
+            npc::world::despawn(&mut h.zone, a, st, i);
+        }
+    }
+    npc::put(&mut h.zone, npcs);
+    assert!(living(h, p).is_empty(), "despawned");
+}
+
+/// A group spawns whole, as one numbered group the module finds by its
+/// number, and one the arena hasn't room for spawns none.
+#[test]
+fn a_group_spawns_whole_or_not_at_all() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz gr 2"), "2 1 1 2");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 2, "{:?}", h.alive(p));
+    // MaxPerArena is 3: two more don't fit, and neither spawns
+    assert_eq!(h.probe(p, "?riftz gr 2"), "nil full nil nil");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 2, "{:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?riftz gr 1"), "1 2 2 1");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 3, "{:?}", h.alive(p));
+}
+
+/// A group the module had room for when it called, but the world hasn't
+/// when the host spawns it, makes no NPC at all, not even one despawned
+/// again: the host checks the room for the whole group first. Two calls
+/// before the same tick both see three places; the first group takes two.
+#[test]
+fn a_group_the_world_has_no_room_for_when_spawned_makes_no_npc() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let a = h.arena_of(p);
+    for _ in 0..2 {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: b"?riftz gr 2".to_vec(),
+        })
+        .encode(&mut buf);
+        h.zone.handle_packet(p, &buf);
+    }
+    h.tick(5);
+    let said = h.chat(p);
+    assert_eq!(said.len(), 2, "both had room when they called: {said:?}");
+    assert!(
+        said.iter().all(|l| !l.contains("full")),
+        "both had room when they called: {said:?}"
+    );
+    // every NPC the world ever made, dead ones too
+    let made = npc::with(&h.zone, |n| {
+        n.arenas
+            .get(&a)
+            .map(|st| st.world.summary().as_array().map_or(0, Vec::len))
+    });
+    assert_eq!(
+        made,
+        Some(Some(2)),
+        "only the first group: {:?}",
+        h.alive(p)
+    );
+    // the world numbers its NPCs on and never again: one of the second
+    // group made and despawned would have taken the next number
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert_eq!(h.probe(p, "?riftz gr 1").split(' ').count(), 4);
+    h.tick(5);
+    assert_eq!(living(&h, p), [2], "no number taken by a group not made");
+}
+
+/// A spawner spawns in its area until stopped; a point is no area.
+#[test]
+fn a_spawner_spawns_in_its_area_until_it_is_stopped() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp home"), "nil unknown");
+    // the owner's rectangle is the module's alone: the world has no such area
+    assert_eq!(h.probe(p, "?riftz sp riftmode:Pen"), "nil unknown");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    let alive = h.alive(p);
+    assert_eq!(alive.len(), 1, "{alive:?}");
+    let (_, x, y, _) = &alive[0];
+    assert!(
+        (8000..8400).contains(x) && (8000..8400).contains(y),
+        "in the field: {alive:?}"
+    );
+    // running, it fills again
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "respawned: {:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?riftz spx"), "true");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "stopped: {:?}", h.alive(p));
+}
+
+/// A spawner's stop asked for in `module.unload` is made, when the module
+/// reloads and when it stops: its number is free, and nothing else could
+/// stop the world's spawner.
+#[test]
+fn a_spawner_stopped_in_module_unload_stops() {
+    let unload = format!("{RIFT}\non('module.unload', function() if sp then sp:stop() end end)\n");
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.rewrite(&unload);
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    // reloaded: the old version's unload stops it
+    h.rewrite(&format!("{unload}-- a new version\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "reloaded: {:?}", h.alive(p));
+    // stopped: its unload stops the new version's
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    oss_server::lua::host::hold_module(&mut h.zone, "riftmode");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "stopped: {:?}", h.alive(p));
+}
+
+/// A spawner's stop is made even when the call that asked for it ends in a
+/// budget error, which drops its other effects: it has freed its number.
+#[test]
+fn a_spawner_stop_outlives_a_budget_error() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    h.say(p, "?riftz spl");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// A module spawner the world has no room for waits in the spawn queue
+/// (#643), and its entry goes when it is stopped: it would keep the idle
+/// world alive and be given places it never takes.
+#[test]
+fn a_stopped_module_spawner_leaves_the_spawn_queue() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let a = h.arena_of(p);
+    assert_eq!(h.probe(p, "?riftz gr 3"), "3 1 1 3");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 3, "full: {:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    let waiting = |h: &H| {
+        npc::with(&h.zone, |n| {
+            n.queue
+                .iter()
+                .filter(|q| {
+                    q.arena == a
+                        && matches!(
+                            q.from,
+                            npc::limits::Asker::Engine(oss_npc::engine::SpawnFrom::ModuleSpawner(
+                                _
+                            ))
+                        )
+                })
+                .count()
+        })
+    };
+    assert_eq!(waiting(&h), Some(1), "refused, it waits");
+    assert_eq!(h.probe(p, "?riftz spx"), "true");
+    h.tick(5);
+    assert_eq!(waiting(&h), Some(0), "stopped, it waits no more");
+}
+
+/// A reload's new version may start as many spawners as the arena allows
+/// apart from the old version's, which stop first: the old one's don't
+/// count while the new one loads.
+#[test]
+fn a_reloaded_version_starts_spawners_in_the_old_one_s_room() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    // ten a second, the quota's worth
+    for n in [10, 20, 30] {
+        assert_eq!(h.probe(p, "?riftz spn"), n.to_string());
+        h.tick(100);
+    }
+    h.rewrite(&format!("{RIFT}\nspawners(10)\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?riftz cnt"), "10", "of 32, the old 30 stopping");
+}
+
+/// A reload's old version has its spawners stopped: no module could stop
+/// them otherwise.
+#[test]
+fn a_reload_stops_the_old_versions_spawners() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    h.rewrite(&format!("{RIFT}\n-- a new version\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// The actions answer from the NPC's own file when called, and reach the
+/// world: a state it has is entered.
+#[test]
+fn actions_answer_from_the_npcs_file_and_reach_the_world() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    // a state it lacks, no skill zap and no [encounter]: refused (each
+    // call but the last answers its first value only, as Lua lists do)
+    assert_eq!(
+        h.probe(p, "?riftz act"),
+        "true nil true true nil nil unknown"
+    );
+    h.tick(5);
+    let handle = h.probe(p, "?h");
+    assert_eq!(handle.split(' ').nth(3), Some("rest"), "{handle}");
 }
 
 #[test]

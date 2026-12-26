@@ -474,6 +474,32 @@ pub enum Out {
         y: u16,
         /// Its spawn parameters, name and value as `?npc spawn` takes them.
         params: Vec<(String, String)>,
+        /// Its group's number, for `npc.spawn_group` (0.10.0).
+        group: Option<u32>,
+    },
+    /// `npc.spawner` (0.17.0): the host starts module spawner `number`
+    /// of the arena's NPC world.
+    NpcSpawner {
+        /// The spawner's number, unique among the arena's running ones.
+        number: u32,
+        /// `<pack_id>/<id>`.
+        id: String,
+        /// The area as the module named it: a place of its packs that is
+        /// an area, or a map region.
+        region: String,
+        /// 1–64.
+        max_alive: i64,
+        /// 0–86400.
+        respawn_s: i64,
+        /// 1–16.
+        group_size: i64,
+        /// Its spawn parameters, name and value as `?npc spawn` takes them.
+        params: Vec<(String, String)>,
+    },
+    /// A spawner handle's `stop()` (0.17.0): module spawner `number` stops.
+    NpcSpawnerStop {
+        /// The spawner's number.
+        number: u32,
     },
     /// A handle action (0.10.0) on a module's NPC.
     NpcAction {
@@ -507,15 +533,36 @@ pub enum Out {
 }
 
 impl Out {
-    /// An NPC spawn or handle action (0.10.0): it names a handle of the
-    /// version that asked, so it is dropped when that version is gone
-    /// (its `module.unload`, a load that failed).
+    /// An NPC spawn, spawner or handle action (0.10.0, 0.17.0): it names a
+    /// handle of the version that asked, so it is dropped when that version
+    /// is gone (its `module.unload`, a load that failed). A spawner's stop
+    /// is not one: the world's spawner outlives the version, and the stop
+    /// has already freed its number, so it is made whatever ends the call
+    /// (see [`Out::is_kept`]).
     pub fn is_npc_change(&self) -> bool {
-        matches!(self, Out::NpcSpawn { .. } | Out::NpcAction { .. })
+        matches!(
+            self,
+            Out::NpcSpawn { .. } | Out::NpcAction { .. } | Out::NpcSpawner { .. }
+        )
+    }
+
+    /// An effect made even when its call ends in a budget or memory error:
+    /// a grant or take of the zone's ledger, a matchmaking end, and a
+    /// spawner's stop (0.17.0), whose number the call has already freed.
+    pub fn is_kept(&self) -> bool {
+        matches!(
+            self,
+            Out::Wallet { .. }
+                | Out::Item { .. }
+                | Out::MmEnd { .. }
+                | Out::GrantGive { .. }
+                | Out::GrantTake { .. }
+                | Out::NpcSpawnerStop { .. }
+        )
     }
 }
 
-/// A handle action the engine has a host call for.
+/// A handle action, each one the engine has a host call for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NpcAct {
     /// `h:signal(name)`.
@@ -524,6 +571,26 @@ pub enum NpcAct {
     Heal(i64),
     /// `h:despawn()`.
     Despawn,
+    /// `h:set_state(state)` (0.17.0), the engine's host call.
+    SetState(String),
+    /// `h:say(text)` (0.17.0), the engine's host call.
+    Say(String),
+    /// `h:use_skill(skill, pid)` (0.17.0), the engine's host call.
+    UseSkill {
+        /// One of its skills, not a background one.
+        skill: String,
+        /// The target, a living player in the arena when called.
+        pid: Option<u16>,
+    },
+    /// `h:move_to(x, y)` (0.17.0), the engine's host call.
+    MoveTo {
+        /// Pixels.
+        x: u16,
+        /// Pixels.
+        y: u16,
+    },
+    /// `h:set_encounter_open(open)` (0.17.0), the engine's host call.
+    SetEncounterOpen(bool),
 }
 
 /// What an arena's owner scripts may send together (zone-link's owner
@@ -911,17 +978,7 @@ impl ServerApi {
                 Effect::Print(line) => Some(Out::Print(line.clone())),
                 Effect::Host(i) => mine
                     .get(*i as usize)
-                    .filter(|o| {
-                        !hard
-                            || matches!(
-                                o,
-                                Out::Wallet { .. }
-                                    | Out::Item { .. }
-                                    | Out::MmEnd { .. }
-                                    | Out::GrantGive { .. }
-                                    | Out::GrantTake { .. }
-                            )
-                    })
+                    .filter(|o| !hard || o.is_kept())
                     .cloned(),
                 _ => None,
             })

@@ -142,6 +142,9 @@ struct ZoneLua {
     arenas: HashMap<ArenaId, BTreeMap<String, Running>>,
     /// The NPC and progress changes waiting for the next tick.
     later: Vec<Later>,
+    /// Each arena's module spawners (0.17.0), shared by its modules' NPC
+    /// views.
+    spawner_books: HashMap<ArenaId, Rc<RefCell<npc::SpawnerBook>>>,
     /// Players killed and not yet back in play.
     dead: std::collections::HashSet<PlayerId>,
     /// The module running each arena's flags, and its flag game.
@@ -1423,9 +1426,39 @@ fn npc_admission(zone: &Zone, arena: ArenaId, name: &str, dir: &Path) -> Option<
         for (place, at) in pack.places {
             view.places.insert(format!("{}/{place}", pack.id), at);
         }
+        for area in pack.areas {
+            view.areas.insert(format!("{}/{area}", pack.id));
+        }
     }
     view.usable = usable;
+    view.spawners = with_zone(zone, |zl| {
+        zl.spawner_books.entry(arena).or_default().clone()
+    })
+    .unwrap_or_default();
+    view.serial = NPC_VIEWS.fetch_add(1, Ordering::Relaxed);
     Some(view)
+}
+
+/// The NPC views made, for each one's [`npc::NpcView::serial`].
+static NPC_VIEWS: AtomicU64 = AtomicU64::new(1);
+
+/// Stops the module spawners of `view`, a version of `module` in `arena`
+/// that has stopped, been reloaded or failed to load: their numbers are
+/// free at once, and those the host started stop at the next tick, after
+/// what the version asked for before.
+fn stop_spawners(zone: &mut Zone, arena: ArenaId, module: &str, view: &Rc<RefCell<npc::NpcView>>) {
+    let started = view.borrow_mut().stop_spawners();
+    with_zone(zone, |zl| {
+        for number in started {
+            zl.later.push(Later {
+                arena,
+                module: module.to_owned(),
+                view: std::rc::Weak::new(),
+                player: None,
+                out: Out::NpcSpawnerStop { number },
+            });
+        }
+    });
 }
 
 /// The NPC and progress changes asked for since the last tick, in order;
@@ -1435,7 +1468,8 @@ fn npc_admission(zone: &Zone, arena: ArenaId, name: &str, dir: &Path) -> Option<
 /// next tick in turn.
 fn npc_later(zone: &mut Zone) {
     let later = with_zone(zone, |zl| std::mem::take(&mut zl.later)).unwrap_or_default();
-    for l in later {
+    let mut later = later.into_iter().peekable();
+    while let Some(l) = later.next() {
         let arena_name = zone
             .arenas
             .get(l.arena)
@@ -1448,22 +1482,86 @@ fn npc_later(zone: &mut Zone) {
                 x,
                 y,
                 params,
+                group,
                 ..
-            } => match l.view.upgrade() {
-                Some(view) => npc_spawn(
-                    zone,
-                    l.arena,
-                    &view,
-                    &l.module,
-                    handle,
-                    &id,
-                    (x, y),
-                    &params,
-                ),
-                None => {
-                    tracing::info!(target: "lua", arena = %arena_name, module = %l.module, handle, id = %id, "npc spawn not made: the module was reloaded or stopped");
+            } => {
+                // a group's spawns come together, from one call: made all
+                // or none
+                let mut handles = vec![handle];
+                while group.is_some()
+                    && later.peek().is_some_and(|n| {
+                        n.arena == l.arena
+                            && std::rc::Weak::ptr_eq(&n.view, &l.view)
+                            && matches!(&n.out, Out::NpcSpawn { group: g, .. } if *g == group)
+                    })
+                {
+                    if let Some(Later {
+                        out: Out::NpcSpawn { handle, .. },
+                        ..
+                    }) = later.next()
+                    {
+                        handles.push(handle);
+                    }
                 }
-            },
+                match l.view.upgrade() {
+                    Some(view) => npc_spawn(
+                        zone,
+                        l.arena,
+                        &view,
+                        &l.module,
+                        (&handles, group),
+                        &id,
+                        (x, y),
+                        &params,
+                    ),
+                    None => {
+                        tracing::info!(target: "lua", arena = %arena_name, module = %l.module, handle, id = %id, "npc spawn not made: the module was reloaded or stopped");
+                    }
+                }
+            }
+            Out::NpcSpawner {
+                number,
+                id,
+                region,
+                max_alive,
+                respawn_s,
+                group_size,
+                params,
+            } => {
+                // a version gone has freed its numbers already
+                if let Some(view) = l.view.upgrade() {
+                    let sp = oss_npc::engine::ModuleSpawner {
+                        number: u64::from(number),
+                        id: id
+                            .rsplit_once('/')
+                            .map_or(id.as_str(), |(_, b)| b)
+                            .to_owned(),
+                        region: world_region(&view.borrow(), &region),
+                        max_alive,
+                        respawn_s,
+                        group_size,
+                        params: params.into_iter().collect(),
+                    };
+                    npc_spawner(zone, l.arena, &view, &l.module, &sp);
+                }
+            }
+            Out::NpcSpawnerStop { number } => {
+                use crate::modules::npc as m;
+                if let Some(mut npcs) = m::take(zone) {
+                    if let Some(st) = npcs.arenas.get_mut(&l.arena) {
+                        let _ = st.world.spawner_stop(u64::from(number));
+                    }
+                    // its waiting spawn goes with it: the engine lists it no
+                    // more, and one refused once has no period to miss
+                    let from = m::limits::Asker::Engine(oss_npc::engine::SpawnFrom::ModuleSpawner(
+                        u64::from(number),
+                    ));
+                    npcs.queue
+                        .retain(|q| !(q.arena == l.arena && q.from == from));
+                    m::put(zone, npcs);
+                }
+                tracing::info!(target: "lua", arena = %arena_name, module = %l.module, number, "npc spawner stopped");
+            }
             Out::NpcAction { handle, act, .. } => {
                 if let Some(view) = l.view.upgrade() {
                     npc_act(zone, l.arena, &view, handle, &act);
@@ -1484,49 +1582,76 @@ fn npc_later(zone: &mut Zone) {
     }
 }
 
-/// Spawns NPC `id` (`<pack_id>/<id>`) at `(x, y)` in `arena` for handle
-/// `handle` of `view` (`module`'s), through the NPC module's spawn path
-/// (the one `?npc spawn` takes): the handle learns its world index, or is
-/// dead if the world refuses.
+/// Spawns NPC `id` (`<pack_id>/<id>`) at `(x, y)` in `arena` for the
+/// handles `handles` of `view` (`module`'s), through the NPC module's spawn
+/// path (the one `?npc spawn` takes): each handle learns its world index,
+/// or is dead if the world refuses. Several handles are one group
+/// (`npc.spawn_group`), the engine's spawn group of that number, which
+/// never spawns in part: the room is checked for all of them first, and
+/// one the world refuses all the same takes the others with it.
 #[allow(clippy::too_many_arguments)]
 fn npc_spawn(
     zone: &mut Zone,
     arena: ArenaId,
     view: &Rc<RefCell<npc::NpcView>>,
     module: &str,
-    handle: u32,
+    (handles, group): (&[u32], Option<u32>),
     id: &str,
     at: (u16, u16),
     params: &[(String, String)],
 ) {
     use crate::modules::npc as m;
     let bare = id.rsplit_once('/').map_or(id, |(_, b)| b).to_owned();
+    let none = |view: &Rc<RefCell<npc::NpcView>>| {
+        for &h in handles {
+            npc_spawned(view, h, None);
+        }
+    };
     if m::ensure_world(zone, arena, false).is_err() {
-        npc_spawned(view, handle, None);
+        none(view);
         return;
     }
     let fakes = m::players::count(zone);
     let now = zone.now().0 as i64;
     let Some(mut npcs) = m::take(zone) else {
-        npc_spawned(view, handle, None);
+        none(view);
         return;
     };
     let room = m::places(zone, &npcs, None).room(arena, Vec::new());
-    let index = npcs.arenas.get_mut(&arena).and_then(|st| {
+    // the engine's group: this version's, so no other version's is taken for it
+    let name = group.map(|g| format!("lua:{module}:{}:{g}", view.borrow().serial));
+    let made = npcs.arenas.get_mut(&arena).and_then(|st| {
         let need = st.defs.get(&bare).map(m::players::NpcDef::fakes)?;
-        if fakes + need > st.limits.max_npc_fake.max(0) as usize {
+        let count = handles.len();
+        if fakes + need * count > st.limits.max_npc_fake.max(0) as usize
+            || (count > 1 && room.open < count)
+        {
             return None;
         }
         st.world.set_spawn_room(Some(room));
         let at = (i64::from(at.0), i64::from(at.1));
-        let n = st.world.spawn(&bare, at, m::world::params(params));
-        match n {
-            Some(_) => st.pending += 1,
-            None => {
-                st.world.take_waiting();
+        let mut made = Vec::new();
+        for _ in handles {
+            match st
+                .world
+                .spawn_with(&bare, at, m::world::params(params), name.clone(), &[])
+            {
+                Ok(Some(n)) => made.push(n),
+                _ => {
+                    for &n in &made {
+                        m::world::despawn(zone, arena, st, n);
+                    }
+                    st.world.take_waiting();
+                    return None;
+                }
             }
         }
-        n.map(|n| (n, now - st.t))
+        st.pending += made.len();
+        Some(
+            made.into_iter()
+                .map(|n| (n, now - st.t))
+                .collect::<Vec<_>>(),
+        )
     });
     m::put(zone, npcs);
     let arena_name = zone
@@ -1534,15 +1659,78 @@ fn npc_spawn(
         .get(arena)
         .map(|a| a.name.clone())
         .unwrap_or_default();
-    match index {
-        Some((n, _)) => {
-            tracing::info!(target: "lua", arena = %arena_name, module, handle, id, npc = n, "npc spawned")
+    match made {
+        Some(made) => {
+            for (&handle, &(n, born)) in handles.iter().zip(&made) {
+                tracing::info!(target: "lua", arena = %arena_name, module, handle, id, npc = n, "npc spawned");
+                npc_spawned(view, handle, Some((n, born)));
+            }
         }
         None => {
-            tracing::warn!(target: "lua", arena = %arena_name, module, handle, id, "npc spawn refused by the world")
+            tracing::warn!(target: "lua", arena = %arena_name, module, handles = ?handles, id, "npc spawn refused by the world");
+            none(view);
         }
     }
-    npc_spawned(view, handle, index);
+}
+
+/// The world's name for a spawner's region, as module `view` named it: a
+/// place of its packs by its bare name, as the world names its packs'
+/// places, or a map region by its own.
+fn world_region(view: &npc::NpcView, region: &str) -> String {
+    match view.qualify(region) {
+        Some(q) if view.areas.contains(&q) => {
+            q.rsplit_once('/').map_or(q.as_str(), |(_, b)| b).to_owned()
+        }
+        _ => region.to_owned(),
+    }
+}
+
+/// Starts module spawner `sp` of `view` (`module`'s) in `arena`'s NPC world,
+/// building the world if it has none. One the world can't start frees its
+/// number.
+fn npc_spawner(
+    zone: &mut Zone,
+    arena: ArenaId,
+    view: &Rc<RefCell<npc::NpcView>>,
+    module: &str,
+    sp: &oss_npc::engine::ModuleSpawner,
+) {
+    use crate::modules::npc as m;
+    let now = zone.now().0 as i64;
+    let started = if m::ensure_world(zone, arena, false).is_ok()
+        && let Some(mut npcs) = m::take(zone)
+    {
+        let born = npcs
+            .arenas
+            .get_mut(&arena)
+            .and_then(|st| st.world.spawner_add(sp).ok().map(|()| now - st.t));
+        m::put(zone, npcs);
+        born
+    } else {
+        None
+    };
+    let arena_name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    let number = u32::try_from(sp.number).unwrap_or(u32::MAX);
+    let mut v = view.borrow_mut();
+    match started {
+        Some(born) => {
+            tracing::info!(target: "lua", arena = %arena_name, module, number, id = %sp.id, region = %sp.region, "npc spawner started");
+            // one stopped since it was asked for is stopped next, in order
+            if let Some(b) = v.mine.get_mut(&number) {
+                *b = Some(born);
+            }
+        }
+        None => {
+            tracing::warn!(target: "lua", arena = %arena_name, module, number, id = %sp.id, "npc spawner not started: no NPC world, or a value out of range");
+            if v.mine.remove(&number).is_some() {
+                v.spawners.borrow_mut().running.remove(&number);
+            }
+        }
+    }
 }
 
 /// Tells handle `handle` its world index and its world's build tick, or
@@ -1579,10 +1767,38 @@ fn npc_act(
         return;
     };
     if let Some(st) = npcs.arenas.get_mut(&arena) {
-        match act {
-            NpcAct::Signal(name) => st.world.signal(Some(n), name),
-            NpcAct::Heal(amount) => st.world.heal(n, *amount),
-            NpcAct::Despawn => m::world::despawn(zone, arena, st, n),
+        use oss_npc::engine::HostCall;
+        let call = match act {
+            NpcAct::Signal(name) => {
+                st.world.signal(Some(n), name);
+                None
+            }
+            NpcAct::Heal(amount) => {
+                st.world.heal(n, *amount);
+                None
+            }
+            NpcAct::Despawn => {
+                m::world::despawn(zone, arena, st, n);
+                None
+            }
+            NpcAct::SetState(state) => Some(HostCall::SetState(state.clone())),
+            NpcAct::Say(text) => Some(HostCall::Say(text.clone())),
+            NpcAct::UseSkill { skill, pid } => Some(HostCall::UseSkill {
+                skill: skill.clone(),
+                pid: pid.map(i64::from),
+            }),
+            NpcAct::MoveTo { x, y } => Some(HostCall::MoveTo {
+                x: i64::from(*x),
+                y: i64::from(*y),
+            }),
+            NpcAct::SetEncounterOpen(open) => Some(HostCall::SetEncounterOpen(*open)),
+        };
+        // queued with signals and heals for the world's next step, in order;
+        // the module checked every range when it called
+        if let Some(call) = call
+            && let Err(e) = st.world.call(n, call)
+        {
+            tracing::warn!(target: "lua", arena = arena.0, npc = n, error = %e, "npc action not made");
         }
     }
     m::put(zone, npcs);
@@ -1926,6 +2142,8 @@ fn apply(zone: &mut Zone, mut d: Done) {
             // NPCs and progress (0.10.0): at the next tick
             out @ (Out::NpcSpawn { .. }
             | Out::NpcAction { .. }
+            | Out::NpcSpawner { .. }
+            | Out::NpcSpawnerStop { .. }
             | Out::RpgGrant { .. }
             | Out::RpgFlag { .. }) => {
                 let view = with_running(zone, d.arena, &d.module, |r| {
@@ -2371,6 +2589,8 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         // done in `apply`
         Out::NpcSpawn { .. }
         | Out::NpcAction { .. }
+        | Out::NpcSpawner { .. }
+        | Out::NpcSpawnerStop { .. }
         | Out::RpgGrant { .. }
         | Out::RpgFlag { .. } => {}
         // the module's own matches only: an id it holds may since name
@@ -2856,28 +3076,42 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             // the old version's `module.unload` answers from its own NPC
             // view: brought up to date first, as before any call (#594)
             refresh(name, r, &v);
-            {
+            let leaving = {
                 let sh = r.engine.shared();
                 let mut sh = sh.borrow_mut();
+                // the old version's spawners don't hold numbers or count
+                // against the limit while the new one loads: they stop first
+                // if it loads
+                let leaving = sh
+                    .npc
+                    .as_ref()
+                    .map(|o| o.borrow_mut().leave_spawners())
+                    .unwrap_or_default();
                 let was = std::mem::replace(&mut sh.npc, admitted);
                 sh.npc_old = was;
-            }
+                leaving
+            };
             refresh(name, r, &v);
             let step = r.engine.reload_with(&source, files, now, manifest);
             let was = r.engine.shared().borrow_mut().npc_old.take();
             // A failed reload keeps the running version, and its pack and
-            // NPC handles.
-            if step.result.is_ok() {
+            // NPC handles; the version that ends (the old one, or the one
+            // that failed) has its spawners stopped
+            let ended = if step.result.is_ok() {
                 r.pack = pack.clone();
                 r.hud = hud;
                 r.bundle_hud = bundle_hud;
                 r.warnings.clear();
+                was
             } else {
-                r.engine.shared().borrow_mut().npc = was;
-            }
-            Some((step, r.pack.clone()))
+                if let Some(old) = &was {
+                    old.borrow_mut().keep_spawners();
+                }
+                std::mem::replace(&mut r.engine.shared().borrow_mut().npc, was)
+            };
+            Some((step, r.pack.clone(), ended, leaving))
         });
-        if let Some((mut step, pack)) = step {
+        if let Some((mut step, pack, ended, leaving)) = step {
             tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "reloaded");
             // a failed version's spawns and actions name its own handles,
             // and the old version's view is back
@@ -2891,6 +3125,31 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     zl.drop_hud(arena, name);
                 });
             }
+            let ok = step.result.is_ok();
+            // the old version's spawners stop before the new one's start, so
+            // the world never holds both: those its unload stopped, and the
+            // rest
+            if ok {
+                let (first, rest): (Vec<Out>, Vec<Out>) =
+                    std::mem::take(&mut step.effects).into_iter().partition(
+                        |e| matches!(e, Out::NpcSpawnerStop { number } if leaving.contains(number)),
+                    );
+                for out in first {
+                    with_zone(zone, |zl| {
+                        zl.later.push(Later {
+                            arena,
+                            module: name.to_owned(),
+                            view: std::rc::Weak::new(),
+                            player: None,
+                            out,
+                        });
+                    });
+                }
+                step.effects = rest;
+                if let Some(view) = &ended {
+                    stop_spawners(zone, arena, name, view);
+                }
+            }
             apply(
                 zone,
                 Done {
@@ -2900,6 +3159,10 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     step,
                 },
             );
+            // a version that failed to load started none, but its numbers go
+            if let Some(view) = ended.filter(|_| !ok) {
+                stop_spawners(zone, arena, name, &view);
+            }
         }
         return;
     }
@@ -2920,9 +3183,13 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         now,
         manifest,
     );
-    // a module that failed to load spawns nothing
+    // a module that failed to load spawns nothing, and starts no spawner
     if step.result.is_err() {
         step.effects.retain(|e| !e.is_npc_change());
+        let view = engine.shared().borrow().npc.clone();
+        if let Some(view) = view {
+            view.borrow_mut().stop_spawners();
+        }
     }
     tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "started");
     ZONES.with(|z| {
@@ -2990,6 +3257,10 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
                 step,
             },
         );
+        let view = r.engine.shared().borrow().npc.clone();
+        if let Some(view) = view {
+            stop_spawners(zone, arena, name, &view);
+        }
         if used && !r.alerted {
             let arena_name = zone.arenas.get(arena).map(|a| a.name.clone());
             staff_alert(
