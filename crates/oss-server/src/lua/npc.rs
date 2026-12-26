@@ -38,17 +38,29 @@
 //! reload's new handles start empty, and the NPCs the old version spawned
 //! stay in the world, owned by no module.
 //!
-//! **Not yet.** `npc.spawn_group`, `npc.spawner`, `npc.roll_loot` and the
-//! handle actions `set_state`, `use_skill`, `move_to`, `say`, `damage` and
-//! `set_encounter_open` wait for the engine's host calls (oss-server#579):
-//! the engine's `hit` is a player's hit, which needs a living player and
-//! takes their weapon's armour, so it is not `h:damage`;
-//! `npc.on` and `npc.on_group_cleared` for the NPC module's hook tap
-//! (oss-server#561); `quest` for oss-server#550. Until then they are absent
-//! (`nil`), so a module can test for them. Until the spawn queue's grants
-//! reach a module (oss-server#561), `queue = true` changes nothing: a spawn
-//! at the limit answers `nil, "full"` either way, and `h:pending()` is
-//! always `false`.
+//! **Groups, spawners and actions** (0.17.0). `npc.spawn_group` spawns its
+//! NPCs as one spawn group of the engine, all or none: the host checks the
+//! room for all of them before it spawns any. `npc.spawner` is the engine's
+//! module spawner: the arena's modules share its numbers and its limit of
+//! 32 ([`SpawnerBook`]), a version that stops or is reloaded stops its
+//! spawners, and a world dropped or built anew has none, so its spawners
+//! are gone. The actions `set_state`, `say`, `use_skill`, `move_to` and
+//! `set_encounter_open` are the engine's host calls, answered when called
+//! from what the module's view knows: the NPC's states, skills, background
+//! skills and whether it has an `[encounter]`, read with its pack, and the
+//! arena's living players. The engine queues them with `signal` and `heal`
+//! for its next step, so they keep the order called, and an action called
+//! in the run that spawned its NPC is made right after the spawn, before
+//! the NPC's first update.
+//!
+//! **Not yet.** `npc.roll_loot` and `h:damage` (oss-server#649; the engine's `hit` is a
+//! player's hit, which needs a living player and takes their weapon's
+//! armour, so it is not `h:damage`); `npc.on` and `npc.on_group_cleared` for
+//! the NPC module's hook tap (oss-server#561); `quest` for oss-server#550.
+//! Until then they are absent (`nil`), so a module can test for them. Until
+//! the spawn queue's grants reach a module (oss-server#561), `queue = true`
+//! changes nothing: a spawn at the limit answers `nil, "full"` either way,
+//! and `h:pending()` is always `false`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +79,7 @@ pub const REWARDS: &str = "rewards";
 
 /// Costs against the action quota (lua-server-api "Costs").
 const COST_SPAWN: u32 = 5;
+const COST_SPAWNER: u32 = 10;
 const COST_ACTION: u32 = 1;
 const COST_GRANT: u32 = 1;
 const COST_FLAG: u32 = 1;
@@ -78,6 +91,14 @@ const MAX_GRANT: i64 = 1_000_000;
 const MAX_FLAG: usize = 64;
 /// Most handles a module keeps: older dead ones are forgotten past it.
 pub const MAX_HANDLES: usize = 4096;
+/// Most NPCs in one `npc.spawn_group`.
+const MAX_GROUP: i64 = 16;
+/// Most module spawners an arena runs at once, of all its modules.
+pub const MAX_SPAWNERS: usize = 32;
+/// The highest module spawner number.
+const MAX_SPAWNER_NUMBER: u32 = 2_147_483_647;
+/// Longest `h:say` text.
+const MAX_SAY: usize = 200;
 
 /// One NPC a module may spawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,6 +107,57 @@ pub struct NpcInfo {
     pub name: String,
     /// Its spawn parameters, without `$`.
     pub params: Vec<String>,
+    /// Its behaviour states' ids.
+    pub states: BTreeSet<String>,
+    /// Its skills' ids.
+    pub skills: BTreeSet<String>,
+    /// The skills a phase runs in the background: not for `h:use_skill`.
+    pub background: BTreeSet<String>,
+    /// Whether it has an `[encounter]`.
+    pub encounter: bool,
+}
+
+/// An arena's module spawners (0.17.0), of all the modules running there:
+/// the numbers running or asked for, and the last number given.
+#[derive(Debug)]
+pub struct SpawnerBook {
+    /// The numbers running, or asked for and not yet refused.
+    pub running: BTreeSet<u32>,
+    /// The last number given.
+    pub last: u32,
+    /// How many may run at once.
+    pub limit: usize,
+}
+
+impl Default for SpawnerBook {
+    fn default() -> Self {
+        SpawnerBook {
+            running: BTreeSet::new(),
+            last: 0,
+            limit: MAX_SPAWNERS,
+        }
+    }
+}
+
+impl SpawnerBook {
+    /// A number for a new spawner: the one after the last given, past the
+    /// running ones, from 1 again after [`MAX_SPAWNER_NUMBER`]. `None` at
+    /// the limit.
+    fn take(&mut self) -> Option<u32> {
+        if self.running.len() >= self.limit {
+            return None;
+        }
+        loop {
+            self.last = if self.last >= MAX_SPAWNER_NUMBER {
+                1
+            } else {
+                self.last + 1
+            };
+            if self.running.insert(self.last) {
+                return Some(self.last);
+            }
+        }
+    }
 }
 
 /// One NPC a module spawned, as the module sees it.
@@ -112,6 +184,8 @@ pub struct Handle {
     pub state: Option<String>,
     /// Its phase, from 1, or 0 with none, once the world has it.
     pub phase: Option<i64>,
+    /// Its group's number, if `npc.spawn_group` spawned it.
+    pub group: Option<u32>,
 }
 
 /// A player's RPG progress, as a module reads it.
@@ -158,6 +232,9 @@ pub struct NpcView {
     pub defs: BTreeMap<String, NpcInfo>,
     /// The places of the packs it may use, by `<pack_id>/<name>`, in pixels.
     pub places: BTreeMap<String, (u16, u16)>,
+    /// Those of them that are areas (circles, rectangles and polygons),
+    /// which a spawner may take as its region.
+    pub areas: BTreeSet<String>,
     /// How many more NPCs may spawn in the arena now; `None`: no bound.
     pub room: Option<usize>,
     /// The handles it spawned, by number (from 1). Past [`MAX_HANDLES`]
@@ -166,6 +243,13 @@ pub struct NpcView {
     pub handles: BTreeMap<u32, Handle>,
     /// The last number given.
     pub last: u32,
+    /// The last group number given.
+    pub groups: u32,
+    /// The arena's module spawners, shared with its other modules' views.
+    pub spawners: Rc<RefCell<SpawnerBook>>,
+    /// This module's spawners running or asked for, by number: the build
+    /// tick of the world it was started in, once the host has started it.
+    pub mine: BTreeMap<u32, Option<i64>>,
     /// The arena's NPCs, by world index, as the host last read them.
     pub world: BTreeMap<usize, WorldNpc>,
     /// The arena's players' progress, by player id.
@@ -174,6 +258,9 @@ pub struct NpcView {
     /// the next player id to give an NPC, and the NPC's health and state
     /// to give it.
     pub at_once: Option<AtOnce>,
+    /// This version's own number among every view the host made, so its
+    /// spawn groups are not taken for another version's in the same world.
+    pub serial: u64,
 }
 
 /// A host that spawns at once: what a spawned NPC gets.
@@ -185,7 +272,17 @@ pub struct AtOnce {
     pub limit: usize,
     /// Each NPC's health and first state, by `<pack_id>/<id>`.
     pub stats: BTreeMap<String, (i64, String)>,
+    /// Spawns are made when the run that asked for them ends, as a zone
+    /// may make them (0.16.0): in that run a handle has no player id,
+    /// health, state or phase, and its NPC's player is not yet in the arena.
+    pub late: bool,
+    /// The handles spawned late, whose NPCs [`NpcView::settle`] makes.
+    pub unmade: Vec<u32>,
 }
+
+/// A late spawn [`NpcView::settle`] made: its handle, player id, name, id
+/// and place.
+pub type Settled = (u32, u16, String, String, (u16, u16));
 
 impl NpcView {
     /// Whether `npc_access` has `name`.
@@ -237,6 +334,17 @@ impl NpcView {
     /// spawn (a world's build tick, its zone tick less its own, is the same
     /// all its life, give or take the tick being read).
     pub fn sync(&mut self, born: Option<i64>) {
+        // a world dropped or built anew has no module spawners
+        let gone: Vec<u32> = self
+            .mine
+            .iter()
+            .filter(|(_, b)| b.is_some_and(|b| born.is_none_or(|w| (w - b).abs() > 1)))
+            .map(|(&n, _)| n)
+            .collect();
+        for n in gone {
+            self.mine.remove(&n);
+            self.spawners.borrow_mut().running.remove(&n);
+        }
         for h in self.handles.values_mut() {
             let Some(n) = h.npc else { continue };
             if born.is_none_or(|b| (b - h.born).abs() > 1) {
@@ -257,6 +365,52 @@ impl NpcView {
                 None => h.alive = false,
             }
         }
+    }
+
+    /// For a host that spawns late ([`AtOnce::late`]): makes the NPCs of the
+    /// last run's spawns, as the next step finds them. Returns each one's
+    /// handle, player id, name, id and place, for the host to add its body.
+    pub fn settle(&mut self) -> Vec<Settled> {
+        let Some(a) = self.at_once.as_mut() else {
+            return Vec::new();
+        };
+        let unmade = std::mem::take(&mut a.unmade);
+        let mut made = Vec::new();
+        for n in unmade {
+            let Some(h) = self.handles.get_mut(&n).filter(|h| h.alive) else {
+                continue;
+            };
+            let Some(a) = self.at_once.as_mut() else {
+                break;
+            };
+            let pid = 99u16.wrapping_add(n as u16);
+            h.pid = Some(pid);
+            if let Some((hp, state)) = a.stats.get(&h.id) {
+                h.hp = Some((*hp, *hp));
+                h.state = Some(state.clone());
+                h.phase = Some(0);
+            }
+            let name = self
+                .defs
+                .get(&h.id)
+                .map_or_else(|| h.id.clone(), |d| d.name.clone());
+            made.push((n, pid, name, h.id.clone(), h.pos));
+        }
+        made
+    }
+
+    /// Stops this version's spawners, as when it stops or is reloaded:
+    /// their numbers are free again. Returns those the host started, to
+    /// stop in the world.
+    pub fn stop_spawners(&mut self) -> Vec<u32> {
+        let mine = std::mem::take(&mut self.mine);
+        let mut book = self.spawners.borrow_mut();
+        mine.into_iter()
+            .filter_map(|(n, born)| {
+                book.running.remove(&n);
+                born.map(|_| n)
+            })
+            .collect()
     }
 
     /// The `npc` id of player `pid`, if a living NPC of the arena flies as
@@ -356,26 +510,8 @@ fn view_of(sh: &Sh) -> Rc<RefCell<NpcView>> {
         .unwrap_or_else(|| Rc::new(RefCell::new(NpcView::default())))
 }
 
-/// `npc.spawn(id, opts)`.
-fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::Result<MultiValue> {
-    let view = view_of(sh);
-    if !view.borrow().may(SPAWN) {
-        return refused(lua, "not_allowed");
-    }
-    let mut args = args.into_iter();
-    let id = String::from_utf8_lossy(&string(
-        &args.next().unwrap_or(mlua::Value::Nil),
-        "the NPC id",
-    )?)
-    .into_owned();
-    let mlua::Value::Table(opts) = args.next().unwrap_or(mlua::Value::Nil) else {
-        return Err(runtime("opts must be a table"));
-    };
-    let at: mlua::Value = opts.raw_get("at")?;
-    if at.is_nil() {
-        return Err(runtime("opts.at is required"));
-    }
-    let point = place(&sh.borrow(), &view.borrow(), &at)?;
+/// A spawn's parameters from `opts.params`: name and value, sorted.
+fn spawn_params(opts: &Table) -> mlua::Result<Vec<(String, String)>> {
     let mut params: Vec<(String, String)> = Vec::new();
     match opts.raw_get::<mlua::Value>("params")? {
         mlua::Value::Nil => {}
@@ -391,53 +527,108 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
         }
         _ => return Err(runtime("opts.params must be a table")),
     }
-    // checked, but no spawn waits for room yet (oss-server#561)
-    if !matches!(
-        opts.raw_get::<mlua::Value>("queue")?,
-        mlua::Value::Nil | mlua::Value::Boolean(_)
-    ) {
-        return Err(runtime("opts.queue must be a boolean"));
+    Ok(params)
+}
+
+/// The NPC id argument and the `opts` table.
+fn id_and_opts(args: MultiValue) -> mlua::Result<(String, Table)> {
+    let mut args = args.into_iter();
+    let id = String::from_utf8_lossy(&string(
+        &args.next().unwrap_or(mlua::Value::Nil),
+        "the NPC id",
+    )?)
+    .into_owned();
+    let mlua::Value::Table(opts) = args.next().unwrap_or(mlua::Value::Nil) else {
+        return Err(runtime("opts must be a table"));
+    };
+    Ok((id, opts))
+}
+
+/// An integer member of `opts` in `range`, or `default` when absent.
+fn opt_int(
+    opts: &Table,
+    key: &str,
+    range: std::ops::RangeInclusive<i64>,
+    default: Option<i64>,
+) -> mlua::Result<i64> {
+    let v: mlua::Value = opts.raw_get(key)?;
+    if v.is_nil()
+        && let Some(d) = default
+    {
+        return Ok(d);
     }
-    if !charge(sh, host, COST_SPAWN) {
-        return refused(lua, "quota");
+    let what = format!("opts.{key}");
+    let n = integer(&v, &what)?;
+    if !range.contains(&n) {
+        return Err(runtime(format!(
+            "{what} must be {} to {}",
+            range.start(),
+            range.end()
+        )));
     }
-    let mut v = view.borrow_mut();
-    let Some(full) = v.qualify(&id) else {
-        return refused(lua, "not_allowed");
-    };
-    let Some(def) = v.defs.get(&full).cloned() else {
-        return refused(lua, "unknown");
-    };
-    let Some((x, y)) = point else {
-        return refused(lua, "unknown");
-    };
+    Ok(n)
+}
+
+/// The checks after the cost that every spawn shares: the NPC's pack, the
+/// NPC, the place and its parameters. The NPC's `<pack_id>/<id>` and
+/// definition, or the refusal's code.
+fn spawn_target(
+    v: &NpcView,
+    id: &str,
+    point: Option<(u16, u16)>,
+    params: &[(String, String)],
+) -> Result<(String, NpcInfo, (u16, u16)), &'static str> {
+    let full = v.qualify(id).ok_or("not_allowed")?;
+    let def = v.defs.get(&full).cloned().ok_or("unknown")?;
+    let at = point.ok_or("unknown")?;
     if def
         .params
         .iter()
         .any(|p| !params.iter().any(|(k, _)| k == p))
     {
-        return refused(lua, "missing_param");
+        return Err("missing_param");
     }
-    let room = match &v.at_once {
-        Some(a) => v.handles.values().filter(|h| h.alive).count() < a.limit,
-        None => v.room.is_none_or(|r| r > 0),
-    };
-    if !room {
-        return refused(lua, "full");
+    Ok((full, def, at))
+}
+
+/// Room for `count` more NPCs of the module's arena now.
+fn has_room(v: &NpcView, count: usize) -> bool {
+    match &v.at_once {
+        Some(a) => v.handles.values().filter(|h| h.alive).count() + count <= a.limit,
+        None => v.room.is_none_or(|r| r >= count),
     }
+}
+
+/// Makes the handle of one NPC spawned (or, with a host that spawns at
+/// once, its body in the arena) and records its spawn; its number.
+#[allow(clippy::too_many_arguments)]
+fn spawn_one(
+    sh: &Sh,
+    host: &Host,
+    ver: &Ver,
+    full: &str,
+    def: &NpcInfo,
+    (x, y): (u16, u16),
+    params: &[(String, String)],
+    group: Option<u32>,
+) -> u32 {
+    let view = view_of(sh);
+    let mut v = view.borrow_mut();
     let mut h = Handle {
-        id: full.clone(),
+        id: full.to_owned(),
         alive: true,
         pos: (x, y),
+        group,
         ..Handle::default()
     };
     if let Some(r) = v.room.as_mut() {
-        *r -= 1;
+        *r = r.saturating_sub(1);
     }
-    if let Some(a) = v.at_once.as_mut() {
+    let late = v.at_once.as_ref().is_some_and(|a| a.late);
+    if let Some(a) = v.at_once.as_mut().filter(|a| !a.late) {
         h.pid = Some(a.next_pid);
         a.next_pid = a.next_pid.wrapping_add(1);
-        if let Some((hp, state)) = a.stats.get(&full) {
+        if let Some((hp, state)) = a.stats.get(full) {
             h.hp = Some((*hp, *hp));
             h.state = Some(state.clone());
             h.phase = Some(0);
@@ -445,6 +636,9 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
     }
     let pid = h.pid;
     let n = v.push(h);
+    if late && let Some(a) = v.at_once.as_mut() {
+        a.unmade.push(n);
+    }
     drop(v);
     // a host that spawns at once has the NPC's body in the arena already
     if let Some(pid) = pid {
@@ -456,26 +650,198 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
             x,
             y,
             bot: true,
-            npc: Some(full.clone()),
+            npc: Some(full.to_owned()),
             ..super::api::PlayerInfo::default()
         });
     }
-    let out = Out::NpcSpawn {
-        handle: n,
-        id: full,
-        pid,
-        x,
-        y,
-        params,
+    record(
+        ver,
+        host,
+        Out::NpcSpawn {
+            handle: n,
+            id: full.to_owned(),
+            pid,
+            x,
+            y,
+            params: params.to_vec(),
+            group,
+        },
+    );
+    n
+}
+
+/// `npc.spawn(id, opts)`.
+fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::Result<MultiValue> {
+    let view = view_of(sh);
+    if !view.borrow().may(SPAWN) {
+        return refused(lua, "not_allowed");
+    }
+    let (id, opts) = id_and_opts(args)?;
+    let at: mlua::Value = opts.raw_get("at")?;
+    if at.is_nil() {
+        return Err(runtime("opts.at is required"));
+    }
+    let point = place(&sh.borrow(), &view.borrow(), &at)?;
+    let params = spawn_params(&opts)?;
+    // checked, but no spawn waits for room yet (oss-server#561)
+    if !matches!(
+        opts.raw_get::<mlua::Value>("queue")?,
+        mlua::Value::Nil | mlua::Value::Boolean(_)
+    ) {
+        return Err(runtime("opts.queue must be a boolean"));
+    }
+    if !charge(sh, host, COST_SPAWN) {
+        return refused(lua, "quota");
+    }
+    let (full, def, at) = match spawn_target(&view.borrow(), &id, point, &params) {
+        Ok(t) => t,
+        Err(code) => return refused(lua, code),
     };
-    record(ver, host, out);
+    if !has_room(&view.borrow(), 1) {
+        return refused(lua, "full");
+    }
+    let n = spawn_one(sh, host, ver, &full, &def, at, &params, None);
     handle_table(lua, sh, host, ver, n)?.into_lua_multi(lua)
+}
+
+/// `npc.spawn_group(id, opts)`: `opts.count` NPCs as one group, or none.
+fn spawn_group(
+    lua: &Lua,
+    sh: &Sh,
+    host: &Host,
+    ver: &Ver,
+    args: MultiValue,
+) -> mlua::Result<MultiValue> {
+    let view = view_of(sh);
+    if !view.borrow().may(SPAWN) {
+        return refused(lua, "not_allowed");
+    }
+    let (id, opts) = id_and_opts(args)?;
+    let count = opt_int(&opts, "count", 1..=MAX_GROUP, None)?;
+    let at: mlua::Value = opts.raw_get("at")?;
+    if at.is_nil() {
+        return Err(runtime("opts.at is required"));
+    }
+    let point = place(&sh.borrow(), &view.borrow(), &at)?;
+    let params = spawn_params(&opts)?;
+    if !charge(sh, host, COST_SPAWN + count as u32) {
+        return refused(lua, "quota");
+    }
+    let (full, def, at) = match spawn_target(&view.borrow(), &id, point, &params) {
+        Ok(t) => t,
+        Err(code) => return refused(lua, code),
+    };
+    if !has_room(&view.borrow(), count as usize) {
+        return refused(lua, "full");
+    }
+    let group = {
+        let mut v = view.borrow_mut();
+        v.groups += 1;
+        v.groups
+    };
+    let list = lua.create_table()?;
+    for _ in 0..count {
+        let n = spawn_one(sh, host, ver, &full, &def, at, &params, Some(group));
+        list.raw_push(handle_table(lua, sh, host, ver, n)?)?;
+    }
+    (list, i64::from(group)).into_lua_multi(lua)
+}
+
+/// `npc.spawner(id, opts)`: a module spawner, and its handle.
+fn spawner(
+    lua: &Lua,
+    sh: &Sh,
+    host: &Host,
+    ver: &Ver,
+    args: MultiValue,
+) -> mlua::Result<MultiValue> {
+    let view = view_of(sh);
+    if !view.borrow().may(SPAWN) {
+        return refused(lua, "not_allowed");
+    }
+    let (id, opts) = id_and_opts(args)?;
+    let region = String::from_utf8_lossy(&string(
+        &opts.raw_get::<mlua::Value>("region")?,
+        "opts.region",
+    )?)
+    .into_owned();
+    let max_alive = opt_int(&opts, "max_alive", 1..=64, None)?;
+    let respawn_s = opt_int(&opts, "respawn_s", 0..=86_400, None)?;
+    let group_size = opt_int(&opts, "group_size", 1..=MAX_GROUP, Some(1))?;
+    let params = spawn_params(&opts)?;
+    if !charge(sh, host, COST_SPAWNER) {
+        return refused(lua, "quota");
+    }
+    let mut v = view.borrow_mut();
+    let Some(full) = v.qualify(&id) else {
+        return refused(lua, "not_allowed");
+    };
+    let Some(def) = v.defs.get(&full).cloned() else {
+        return refused(lua, "unknown");
+    };
+    // an area: a place of the module's packs that is one, or a map region
+    let area = match v.qualify(&region) {
+        Some(q) if v.areas.contains(&q) => Some(q),
+        _ => sh
+            .borrow()
+            .regions
+            .contains_key(&region)
+            .then(|| region.clone()),
+    };
+    if area.is_none() {
+        return refused(lua, "unknown");
+    }
+    if def
+        .params
+        .iter()
+        .any(|p| !params.iter().any(|(k, _)| k == p))
+    {
+        return refused(lua, "missing_param");
+    }
+    let Some(number) = v.spawners.borrow_mut().take() else {
+        return refused(lua, "limit");
+    };
+    v.mine.insert(number, None);
+    drop(v);
+    record(
+        ver,
+        host,
+        Out::NpcSpawner {
+            number,
+            id: full,
+            region,
+            max_alive,
+            respawn_s,
+            group_size,
+            params,
+        },
+    );
+    let t = lua.create_table()?;
+    let (s, h, vr) = (sh.clone(), host.clone(), ver.clone());
+    t.raw_set(
+        "stop",
+        lua.create_function(move |lua, _: MultiValue| {
+            let view = view_of(&s);
+            if !view.borrow().may(SPAWN) {
+                return refused(lua, "not_allowed");
+            }
+            let mut v = view.borrow_mut();
+            // stopping a spawner that runs no more does nothing
+            if v.mine.remove(&number).is_some() {
+                v.spawners.borrow_mut().running.remove(&number);
+                drop(v);
+                record(&vr, &h, Out::NpcSpawnerStop { number });
+            }
+            true.into_lua_multi(lua)
+        })?,
+    )?;
+    t.into_lua_multi(lua)
 }
 
 /// `npc.find(filter)`.
 fn find(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, filter: mlua::Value) -> mlua::Result<Table> {
-    let (id, alive) = match &filter {
-        mlua::Value::Nil => (None, None),
+    let (id, alive, group) = match &filter {
+        mlua::Value::Nil => (None, None, None),
         mlua::Value::Table(t) => {
             let id = match t.raw_get::<mlua::Value>("id")? {
                 mlua::Value::Nil => None,
@@ -486,11 +852,11 @@ fn find(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, filter: mlua::Value) -> mlua
                 mlua::Value::Boolean(b) => Some(b),
                 _ => return Err(runtime("filter.alive must be a boolean")),
             };
-            // a group: no NPC of this module is in one yet
-            if !t.raw_get::<mlua::Value>("group")?.is_nil() {
-                return lua.create_table();
-            }
-            (id, alive)
+            let group = match t.raw_get::<mlua::Value>("group")? {
+                mlua::Value::Nil => None,
+                v => Some(integer(&v, "filter.group")?),
+            };
+            (id, alive, group)
         }
         _ => return Err(runtime("the filter must be a table")),
     };
@@ -505,6 +871,7 @@ fn find(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, filter: mlua::Value) -> mlua
                 .iter()
                 .filter(|(_, h)| want.as_ref().is_none_or(|w| &h.id == w))
                 .filter(|(_, h)| alive.is_none_or(|a| h.alive == a))
+                .filter(|(_, h)| group.is_none_or(|g| h.group.map(i64::from) == Some(g)))
                 .map(|(&n, _)| n)
                 .collect()
         }
@@ -514,13 +881,6 @@ fn find(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, filter: mlua::Value) -> mlua
         out.raw_push(handle_table(lua, sh, host, ver, n)?)?;
     }
     Ok(out)
-}
-
-/// A handle action's work, once allowed and charged.
-enum Act {
-    Signal(String),
-    Heal(i64),
-    Despawn,
 }
 
 /// A handle: a table of methods on handle `n`.
@@ -590,13 +950,29 @@ fn handle_table(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, n: u32) -> mlua::Res
             }
         })?,
     )?;
-    // no NPC of this module is in a group until npc.spawn_group
+    // its group, also after death
+    let s = sh.clone();
     t.raw_set(
         "group",
-        lua.create_function(|_, _: MultiValue| Ok(mlua::Value::Nil))?,
+        lua.create_function(move |_, _: MultiValue| {
+            Ok(view_of(&s)
+                .borrow()
+                .handle(n)
+                .and_then(|h| h.group)
+                .map(i64::from))
+        })?,
     )?;
-    // the actions the engine has host calls for
-    for name in ["signal", "heal", "despawn"] {
+    // the actions, each one the engine has a host call for
+    for name in [
+        "signal",
+        "heal",
+        "despawn",
+        "set_state",
+        "say",
+        "use_skill",
+        "move_to",
+        "set_encounter_open",
+    ] {
         let (s, h, v) = (sh.clone(), host.clone(), ver.clone());
         t.raw_set(
             name,
@@ -606,8 +982,17 @@ fn handle_table(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, n: u32) -> mlua::Res
     Ok(t)
 }
 
+/// Whether `pid` is a living player of the module's arena: in a ship, not
+/// dead, and no bot.
+fn living(sh: &Shared, pid: u16) -> bool {
+    sh.players
+        .iter()
+        .any(|p| p.pid == pid && !p.bot && p.ship < 8 && p.alive)
+}
+
 /// A handle action `name` on handle `n`: access, then arguments, then cost,
-/// then whether it lives.
+/// then whether it waits for room, whether it lives, and whether its NPC
+/// has what the action names, as the view knows it when called.
 fn act(
     lua: &Lua,
     sh: &Sh,
@@ -617,6 +1002,7 @@ fn act(
     name: &str,
     args: MultiValue,
 ) -> mlua::Result<MultiValue> {
+    use super::api::NpcAct;
     let view = view_of(sh);
     if !view.borrow().may(SPAWN) {
         return refused(lua, "not_allowed");
@@ -630,47 +1016,91 @@ fn act(
             if s.is_empty() {
                 return Err(runtime("the signal must not be empty"));
             }
-            Act::Signal(s)
+            NpcAct::Signal(s)
         }
         "heal" => {
             let amount = integer(&next(), "the amount")?;
             if !(1..=1_000_000).contains(&amount) {
                 return Err(runtime("the amount must be 1 to 1000000"));
             }
-            Act::Heal(amount)
+            NpcAct::Heal(amount)
         }
-        _ => Act::Despawn,
+        "set_state" => {
+            NpcAct::SetState(String::from_utf8_lossy(&string(&next(), "the state")?).into_owned())
+        }
+        "say" => {
+            let s = text(&next(), "the text", MAX_SAY)?;
+            if s.is_empty() {
+                return Err(runtime("the text must not be empty"));
+            }
+            NpcAct::Say(s)
+        }
+        "use_skill" => {
+            let skill = String::from_utf8_lossy(&string(&next(), "the skill")?).into_owned();
+            let pid = match next() {
+                mlua::Value::Nil => None,
+                v => Some(integer(&v, "the player id")?),
+            };
+            NpcAct::UseSkill {
+                skill,
+                // no player has an id past 65535: unknown, below
+                pid: pid.map(|p| u16::try_from(p).unwrap_or(u16::MAX)),
+            }
+        }
+        "move_to" => {
+            let x = coord(&next(), "x")?;
+            let y = coord(&next(), "y")?;
+            NpcAct::MoveTo { x, y }
+        }
+        "set_encounter_open" => match next() {
+            mlua::Value::Boolean(b) => NpcAct::SetEncounterOpen(b),
+            _ => return Err(runtime("open must be a boolean")),
+        },
+        _ => NpcAct::Despawn,
     };
     if !charge(sh, host, COST_ACTION) {
         return refused(lua, "quota");
     }
     let mut v = view.borrow_mut();
-    let Some(h) = v.handle_mut(n).filter(|h| h.alive) else {
+    let Some(h) = v.handle(n) else {
         return refused(lua, "dead");
     };
+    if h.pending {
+        return refused(lua, "pending");
+    }
+    if !h.alive {
+        return refused(lua, "dead");
+    }
     let id = h.id.clone();
-    if matches!(what, Act::Despawn) {
+    let def = v.defs.get(&id).cloned().unwrap_or_default();
+    let known = match &what {
+        NpcAct::SetState(state) => def.states.contains(state),
+        NpcAct::UseSkill { skill, pid } => {
+            def.skills.contains(skill)
+                && !def.background.contains(skill)
+                && pid.is_none_or(|p| living(&sh.borrow(), p))
+        }
+        NpcAct::SetEncounterOpen(_) => def.encounter,
+        _ => true,
+    };
+    if !known {
+        return refused(lua, "unknown");
+    }
+    if matches!(what, NpcAct::Despawn)
+        && let Some(h) = v.handle_mut(n)
+    {
         h.alive = false;
     }
     drop(v);
-    let out = match what {
-        Act::Signal(name) => Out::NpcAction {
+    record(
+        ver,
+        host,
+        Out::NpcAction {
             handle: n,
             id,
-            act: super::api::NpcAct::Signal(name),
+            act: what,
         },
-        Act::Heal(amount) => Out::NpcAction {
-            handle: n,
-            id,
-            act: super::api::NpcAct::Heal(amount),
-        },
-        Act::Despawn => Out::NpcAction {
-            handle: n,
-            id,
-            act: super::api::NpcAct::Despawn,
-        },
-    };
-    record(ver, host, out);
+    );
     true.into_lua_multi(lua)
 }
 
@@ -809,6 +1239,16 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
     )?;
     let (s, h, v) = (api.shared.clone(), host.clone(), api.version.clone());
     npc.raw_set(
+        "spawn_group",
+        lua.create_function(move |lua, args: MultiValue| spawn_group(lua, &s, &h, &v, args))?,
+    )?;
+    let (s, h, v) = (api.shared.clone(), host.clone(), api.version.clone());
+    npc.raw_set(
+        "spawner",
+        lua.create_function(move |lua, args: MultiValue| spawner(lua, &s, &h, &v, args))?,
+    )?;
+    let (s, h, v) = (api.shared.clone(), host.clone(), api.version.clone());
+    npc.raw_set(
         "find",
         lua.create_function(move |lua, filter: mlua::Value| find(lua, &s, &h, &v, filter))?,
     )?;
@@ -897,6 +1337,8 @@ pub struct PackNpcs {
     pub npcs: BTreeMap<String, NpcInfo>,
     /// Its places, in pixels.
     pub places: BTreeMap<String, (u16, u16)>,
+    /// Those of its places that are areas.
+    pub areas: BTreeSet<String>,
 }
 
 /// Reads pack directory `dir` (named `name` in `[Npc] Packs`): its valid
@@ -955,35 +1397,75 @@ pub fn read_pack(dir: &std::path::Path, name: &str) -> Option<PackNpcs> {
         .npcs
         .into_iter()
         .map(|n| {
-            let name = files
+            let file = files
                 .get(&n.file)
                 .and_then(|t| t.parse::<toml::Table>().ok())
-                .and_then(|t| {
-                    t.get("name")
-                        .and_then(toml::Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| n.id.clone());
-            (
-                n.id,
-                NpcInfo {
-                    name,
-                    params: n.params,
-                },
-            )
+                .unwrap_or_default();
+            let mut info = npc_info(&file);
+            info.name = file
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .map_or_else(|| n.id.clone(), str::to_owned);
+            info.params = n.params;
+            (n.id, info)
         })
         .collect();
-    let places = files
-        .get("server/places.toml")
-        .map(|t| places_of(t))
-        .unwrap_or_default();
+    let text = files.get("server/places.toml");
+    let places = text.map(|t| places_of(t)).unwrap_or_default();
+    let areas = text.map(|t| areas_of(t)).unwrap_or_default();
     Some(PackNpcs {
         // as the NPC module names the pack (and keys its progress): a
         // feature bundle's `features/<id>/<version>` is `<id>`
         id: crate::modules::npc::dialogue::pack_id(&[name.to_owned()]),
         npcs,
         places,
+        areas,
     })
+}
+
+/// What an NPC file gives the call-time answers of its handle's actions
+/// (0.17.0), as the engine reads them: its `[behaviour]` states' ids, its
+/// skills' ids, the skills its phases list in `background`, and whether it
+/// has an `[encounter]`.
+pub fn npc_info(file: &toml::Table) -> NpcInfo {
+    let ids = |list: Option<&toml::Value>| -> BTreeSet<String> {
+        list.and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.get("id").and_then(toml::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    };
+    let background = file
+        .get("phase")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|ph| ph.get("background").and_then(toml::Value::as_array))
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    NpcInfo {
+        states: ids(file.get("behaviour").and_then(|b| b.get("states"))),
+        skills: ids(file.get("skill")),
+        background,
+        encounter: file.get("encounter").is_some_and(toml::Value::is_table),
+        ..NpcInfo::default()
+    }
+}
+
+/// The places of `server/places.toml`'s text that are areas: its circles,
+/// rectangles and polygons, which the engine takes as a spawner's region.
+pub fn areas_of(text: &str) -> BTreeSet<String> {
+    let Ok(t) = text.parse::<toml::Table>() else {
+        return BTreeSet::new();
+    };
+    ["circle", "rect", "polygon"]
+        .into_iter()
+        .filter_map(|k| t.get(k).and_then(toml::Value::as_table))
+        .flat_map(|sec| sec.keys().cloned())
+        .collect()
 }
 
 /// A place's point from `server/places.toml`'s text, as the quest host
@@ -1080,6 +1562,109 @@ mod tests {
         assert!(v.handle(101).is_none(), "the dead one forgotten");
         assert!(v.handle(1).is_some_and(|h| h.alive), "the oldest kept");
         assert!(v.handle(102).is_some(), "the numbers kept");
+    }
+
+    /// Spawner numbers follow the last one given, past those running, and
+    /// begin again at 1 after the highest; none past the limit.
+    #[test]
+    fn a_spawner_number_follows_the_last_and_skips_the_running() {
+        let mut b = SpawnerBook {
+            limit: 3,
+            ..SpawnerBook::default()
+        };
+        assert_eq!(b.take(), Some(1));
+        assert_eq!(b.take(), Some(2));
+        b.running.remove(&1);
+        assert_eq!(b.take(), Some(3), "not 1 again at once");
+        assert_eq!(b.take(), Some(4));
+        assert_eq!(b.take(), None, "at the limit");
+        b.running.clear();
+        b.running.insert(1);
+        b.last = MAX_SPAWNER_NUMBER;
+        assert_eq!(b.take(), Some(2), "from 1 again, past the running 1");
+    }
+
+    /// A world dropped or built anew has none of the module's spawners,
+    /// which free their numbers; one not yet started stays.
+    #[test]
+    fn a_spawner_goes_with_its_world() {
+        let mut v = NpcView::default();
+        v.spawners.borrow_mut().running.extend([1, 2, 3]);
+        v.mine.extend([(1, Some(50)), (2, None), (3, Some(50))]);
+        v.sync(Some(51));
+        assert_eq!(v.mine.len(), 3, "the same world");
+        v.sync(Some(900));
+        assert_eq!(v.mine.keys().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            v.spawners
+                .borrow()
+                .running
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        v.mine.insert(4, Some(900));
+        v.spawners.borrow_mut().running.insert(4);
+        v.sync(None);
+        assert!(!v.mine.contains_key(&4), "no world");
+    }
+
+    /// A version that ends frees every number it holds, and the host stops
+    /// those it started.
+    #[test]
+    fn a_version_that_ends_stops_its_spawners() {
+        let mut v = NpcView::default();
+        v.spawners.borrow_mut().running.extend([1, 2, 9]);
+        v.mine.extend([(1, Some(5)), (2, None)]);
+        assert_eq!(v.stop_spawners(), [1]);
+        assert!(v.mine.is_empty());
+        assert_eq!(
+            v.spawners
+                .borrow()
+                .running
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [9],
+            "another module's stays"
+        );
+    }
+
+    /// The call-time answers read the NPC file as the engine does.
+    #[test]
+    fn an_npc_file_gives_its_states_skills_background_and_encounter() {
+        let file: toml::Table = r#"
+[behaviour]
+states = [ { id = "idle" }, { id = "chase" } ]
+[[skill]]
+id = "zap"
+[[skill]]
+id = "pulse"
+[[phase]]
+background = ["pulse"]
+[encounter]
+late_join = "open"
+"#
+        .parse()
+        .expect("toml");
+        let info = npc_info(&file);
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(info.states, set(&["idle", "chase"]));
+        assert_eq!(info.skills, set(&["zap", "pulse"]));
+        assert_eq!(info.background, set(&["pulse"]));
+        assert!(info.encounter);
+        assert!(!npc_info(&toml::Table::new()).encounter);
+    }
+
+    /// Circles, rectangles and polygons are areas; points are not.
+    #[test]
+    fn a_places_areas_are_its_circles_rectangles_and_polygons() {
+        let text = "[point]\nhome = [1, 2]\n[circle]\npool = { x = 1, y = 2, r = 3 }\n\
+                    [rect]\nfield = { x = 0, y = 0, w = 4, h = 4 }\n\
+                    [polygon]\nreef = [[0, 0], [4, 0], [0, 4]]\n";
+        let areas: Vec<String> = areas_of(text).into_iter().collect();
+        assert_eq!(areas, ["field", "pool", "reef"]);
     }
 
     /// A handle reads its NPC only from the world it was spawned in.

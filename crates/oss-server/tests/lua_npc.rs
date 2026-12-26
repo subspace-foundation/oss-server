@@ -36,7 +36,7 @@ hp = 300
 ship = 3
 [behaviour]
 initial = "patrol"
-states = [ { id = "patrol", kind = "idle" } ]
+states = [ { id = "patrol", kind = "idle" }, { id = "rest", kind = "idle" } ]
 "#;
 
 const BARGE: &str = r#"format = 1
@@ -66,7 +66,8 @@ states = [ { id = "watch", kind = "idle" } ]
 xp = 150
 "#;
 
-const PLACES: &str = "[point]\nhome = [8200, 8300]\n";
+const PLACES: &str =
+    "[point]\nhome = [8200, 8300]\n[rect]\nfield = { x = 8000, y = 8000, w = 400, h = 400 }\n";
 
 const ARENA: &str = "\
 [General]
@@ -127,8 +128,29 @@ command.add('w', 'who', function(p, args)
   say(p, q and q.bot, q and q.npc)
 end)
 command.add('ab', 'absent', function(p)
-  say(p, npc.spawn_group, npc.spawner, npc.roll_loot, npc.on, npc.on_group_cleared, quest,
-    h.set_state, h.use_skill, h.move_to, h.say, h.damage, h.set_encounter_open)
+  say(p, npc.roll_loot, npc.on, npc.on_group_cleared, quest, h.damage)
+end)
+-- one command for the 0.17.0 calls: modules add at most 16
+local sp
+local z = {
+  gr = function(p, args)
+    local hs, g = npc.spawn_group('drone', { at = 'home', count = tonumber(args) })
+    say(p, hs and #hs or hs, g, hs and hs[1]:group(), hs and #npc.find({ group = g }))
+  end,
+  sp = function(p, args)
+    local a, b = npc.spawner('drone', { region = args, max_alive = 1, respawn_s = 0 })
+    if a then sp = a end
+    say(p, a and 'started' or a, b)
+  end,
+  spx = function(p) say(p, sp:stop()) end,
+  act = function(p)
+    say(p, h:set_state('rest'), h:set_state('dance'), h:say('Hold.'), h:move_to(8100, 8100),
+      h:use_skill('zap'), h:set_encounter_open(true))
+  end,
+}
+command.add('riftz', 'groups, spawners and actions', function(p, args)
+  local what, rest = args:match('^(%S+) ?(.*)$')
+  z[what](p, rest)
 end)
 -- the old version's NPCs stay when it goes; this asks to despawn its first
 -- and spawn another, which a reload's new version, numbering its own from 1,
@@ -191,7 +213,7 @@ fn zone_dir() -> TempDir {
         (
             "conf/groupdef.conf",
             b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
-              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_luareload = 1\n"
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_riftz = 1\ncmd_luareload = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf", Vec::new()),
@@ -447,15 +469,178 @@ fn a_spawn_goes_through_the_npc_modules_path_and_its_handle_follows_it() {
     assert_eq!(h.probe(p, "?k"), "nil dead");
 }
 
-/// What waits for the engine's host calls (oss-server#579), the NPC
-/// module's hook tap (oss-server#561) and `quest` (oss-server#550) is
-/// absent, so a module can test for it.
+/// What waits for a loot roll and a damage host call, the NPC module's
+/// hook tap (oss-server#561) and `quest` (oss-server#550) is absent, so a
+/// module can test for it.
 #[test]
 fn calls_not_yet_supported_are_absent() {
     let mut h = H::new();
     let p = h.join("Wren");
     h.probe(p, "?s drone home");
-    assert_eq!(h.probe(p, "?ab"), ["nil"; 12].join(" "));
+    assert_eq!(h.probe(p, "?ab"), ["nil"; 5].join(" "));
+}
+
+/// The arena's living NPCs' world indices.
+fn living(h: &H, p: PlayerId) -> Vec<usize> {
+    let a = h.arena_of(p);
+    npc::with(&h.zone, |n| {
+        n.arenas.get(&a).map(|st| {
+            st.world
+                .summary()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["alive"] == true)
+                .filter_map(|e| e["npc"].as_u64())
+                .map(|i| i as usize)
+                .collect()
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Despawns every NPC of the arena's world through the NPC module, as
+/// nothing else would.
+fn despawn_all(h: &mut H, p: PlayerId) {
+    let a = h.arena_of(p);
+    let all = living(h, p);
+    let mut npcs = npc::take(&h.zone).expect("the worlds");
+    if let Some(st) = npcs.arenas.get_mut(&a) {
+        for i in all {
+            npc::world::despawn(&mut h.zone, a, st, i);
+        }
+    }
+    npc::put(&mut h.zone, npcs);
+    assert!(living(h, p).is_empty(), "despawned");
+}
+
+/// A group spawns whole, as one numbered group the module finds by its
+/// number, and one the arena hasn't room for spawns none.
+#[test]
+fn a_group_spawns_whole_or_not_at_all() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz gr 2"), "2 1 1 2");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 2, "{:?}", h.alive(p));
+    // MaxPerArena is 3: two more don't fit, and neither spawns
+    assert_eq!(h.probe(p, "?riftz gr 2"), "nil full nil nil");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 2, "{:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?riftz gr 1"), "1 2 2 1");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 3, "{:?}", h.alive(p));
+}
+
+/// A group the module had room for when it called, but the world hasn't
+/// when the host spawns it, makes no NPC at all, not even one despawned
+/// again: the host checks the room for the whole group first. Two calls
+/// before the same tick both see three places; the first group takes two.
+#[test]
+fn a_group_the_world_has_no_room_for_when_spawned_makes_no_npc() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let a = h.arena_of(p);
+    for _ in 0..2 {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: b"?riftz gr 2".to_vec(),
+        })
+        .encode(&mut buf);
+        h.zone.handle_packet(p, &buf);
+    }
+    h.tick(5);
+    let said = h.chat(p);
+    assert_eq!(said.len(), 2, "both had room when they called: {said:?}");
+    assert!(
+        said.iter().all(|l| !l.contains("full")),
+        "both had room when they called: {said:?}"
+    );
+    // every NPC the world ever made, dead ones too
+    let made = npc::with(&h.zone, |n| {
+        n.arenas
+            .get(&a)
+            .map(|st| st.world.summary().as_array().map_or(0, Vec::len))
+    });
+    assert_eq!(
+        made,
+        Some(Some(2)),
+        "only the first group: {:?}",
+        h.alive(p)
+    );
+    // the world numbers its NPCs on and never again: one of the second
+    // group made and despawned would have taken the next number
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert_eq!(h.probe(p, "?riftz gr 1").split(' ').count(), 4);
+    h.tick(5);
+    assert_eq!(living(&h, p), [2], "no number taken by a group not made");
+}
+
+/// A spawner spawns in its area until stopped; a point is no area.
+#[test]
+fn a_spawner_spawns_in_its_area_until_it_is_stopped() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp home"), "nil unknown");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    let alive = h.alive(p);
+    assert_eq!(alive.len(), 1, "{alive:?}");
+    let (_, x, y, _) = &alive[0];
+    assert!(
+        (8000..8400).contains(x) && (8000..8400).contains(y),
+        "in the field: {alive:?}"
+    );
+    // running, it fills again
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "respawned: {:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?riftz spx"), "true");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "stopped: {:?}", h.alive(p));
+}
+
+/// A reload's old version has its spawners stopped: no module could stop
+/// them otherwise.
+#[test]
+fn a_reload_stops_the_old_versions_spawners() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    h.rewrite(&format!("{RIFT}\n-- a new version\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// The actions answer from the NPC's own file when called, and reach the
+/// world: a state it has is entered.
+#[test]
+fn actions_answer_from_the_npcs_file_and_reach_the_world() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    // a state it lacks, no skill zap and no [encounter]: refused (each
+    // call but the last answers its first value only, as Lua lists do)
+    assert_eq!(
+        h.probe(p, "?riftz act"),
+        "true nil true true nil nil unknown"
+    );
+    h.tick(5);
+    let handle = h.probe(p, "?h");
+    assert_eq!(handle.split(' ').nth(3), Some("rest"), "{handle}");
 }
 
 #[test]

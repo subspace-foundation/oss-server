@@ -469,7 +469,7 @@ then it is absent (`nil`), so a module can test for it:
 |---|---|
 | `quest` | oss-server#550 |
 | `npc.on`, `npc.on_group_cleared`, spawns that wait for room (`queue = true`) | oss-server#561 |
-| `npc.spawn_group`, `npc.spawner`, `npc.roll_loot`; the handle actions `set_state`, `use_skill`, `move_to`, `say`, `damage` and `set_encounter_open` | oss-server#579 |
+| `npc.roll_loot`, `h:damage` | oss-server#649 |
 
 Until those land this server still reports API 0.9.0, so a manifest that
 names `api = "0.10.0"` doesn't load; write `api = "0.9.0"` with the NPC
@@ -513,13 +513,41 @@ own pack, or `<pack_id>/<id>` in any pack the module may use.
   `unknown` (no such NPC or place), `missing_param`, `full` (the arena has
   no room) or `quota`. Until oss-server#561, `queue = true` changes
   nothing: a spawn at the limit is `nil, "full"` either way.
+- `npc.spawn_group(id, { count, at, params })` spawns `count` NPCs (1 to
+  16) as one group, the engine's spawn group, and returns a list of their
+  handles and the group's number (1, 2, 3 … for the module). It never
+  spawns part of a group: with no room for all of them it answers `nil,
+  "full"`, and the server checks the room for all of them again before it
+  spawns any. It costs 5 plus 1 per NPC.
+- `npc.spawner(id, { region, max_alive, respawn_s, group_size, params })`
+  starts a spawner, the engine's module spawner: it spawns the NPC at
+  random points of `region` (a circle, rectangle or polygon place, or a
+  map region), up to `max_alive` (1 to 64) at a time in groups of
+  `group_size` (1 to 16, default 1), each `respawn_s` seconds (0 to
+  86400) after one dies. It returns a handle whose `stop()` ends it; its
+  NPCs stay until they die. A region that is a point, or no area, is `nil,
+  "unknown"`, a spawn parameter left out `nil, "missing_param"`, and with
+  32 spawners running in the arena (of all its modules) `nil, "limit"`. A
+  spawner that can't spawn for lack of room waits in the zone's spawn
+  queue (`?npcstatus` shows it as a module spawner). A module that stops
+  or is reloaded has its spawners stopped, and an NPC world dropped or
+  built anew has none, so the module's spawners are gone with it. It
+  costs 10.
 - `npc.find({ id, alive, group })` returns the module's own NPCs that match,
   in the order they spawned.
 - A handle reads `h:id()` (also after death), `h:alive()`, `h:pending()`
   (always `false` for now), `h:pid()`, `h:hp()`, `h:hp_max()`, `h:pos()`,
-  `h:state()`, `h:phase()` and `h:group()` (`nil`: no groups yet). Its
-  actions are `h:signal(name)`, `h:heal(amount)` and `h:despawn()`. They
-  need `spawn` and answer `true`, or `nil, "dead"`.
+  `h:state()`, `h:phase()` and `h:group()` (its group's number, or `nil`).
+  Its actions are `h:signal(name)`, `h:heal(amount)`, `h:despawn()`,
+  `h:set_state(state)`, `h:say(text)` (1 to 200 bytes), `h:use_skill(skill,
+  pid)` (`pid` optional, the target), `h:move_to(x, y)` (it flies there and
+  holds) and `h:set_encounter_open(open)`. They need `spawn`, cost 1 and
+  answer `true`, or `nil, "dead"`, or `nil, "unknown"` for a state or skill
+  the NPC hasn't got, a skill a phase of it runs in the background, a
+  `pid` that is not a living player in the arena, or `set_encounter_open`
+  on an NPC with no `[encounter]`. They answer when called, from the NPC's
+  file and the arena as the module sees them; a refusal the engine makes
+  later (a `use_skill` or `move_to` it is too busy for) is not told.
 - An NPC flies as a player: its player table has `bot = true` and `npc`,
   its id as `<pack_id>/<id>`; every other player's `npc` is `nil`.
 

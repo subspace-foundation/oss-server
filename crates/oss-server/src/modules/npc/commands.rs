@@ -508,6 +508,7 @@ fn queue_line(zone: &Zone) -> String {
                 .unwrap_or_default();
             let what = match e.from {
                 Asker::Engine(SpawnFrom::Spawner(_)) => "spawner",
+                Asker::Engine(SpawnFrom::ModuleSpawner(_)) => "module spawner",
                 Asker::Engine(SpawnFrom::Respawn(_)) => "respawn",
                 Asker::Engine(_) => "engine",
                 Asker::Host { staff: true, .. } => "staff",
