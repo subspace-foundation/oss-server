@@ -392,6 +392,19 @@ text = "Spectate."
 goals = [ { id = "spec", on = "ship_change", if = "ship >= 9", text = "Spectating" } ]
 "#;
 
+/// Only for a spectator: the spectator ship is 9 (npc 0.27.0), however the
+/// player came to spectate.
+const LOOKOUT: &str = r#"format = 1
+id = "lookout"
+name = "Lookout"
+repeat = "always"
+requires = "ship >= 9"
+start = { on = "signal", name = "lookout" }
+[[stage]]
+id = "go"
+on_enter = [ { do = "complete" } ]
+"#;
+
 /// The host's actions, a `talk` and a `choice`, under a time limit.
 const MUSTER: &str = r#"format = 1
 id = "muster"
@@ -1419,6 +1432,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
         (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
         (format!("{h}/quests/spectate.quest.toml"), SPECTATE.into()),
+        (format!("{h}/quests/lookout.quest.toml"), LOOKOUT.into()),
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
         (format!("{h}/quests/raid.quest.toml"), RAID.into()),
         (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
@@ -2351,6 +2365,60 @@ fn going_into_spectator_mode_is_a_ship_change_to_nine() {
     let said = h.chats(p);
     assert!(has(&said, "Spectate: Spectating: done."), "{said:?}");
     assert!(has(&said, "Spectate: complete."), "{said:?}");
+}
+
+/// Sends `p` to `arena` already spectating.
+fn go_spectating(h: &mut H, p: PlayerId, arena: &str) {
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 8,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(arena.as_bytes()),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(20);
+}
+
+#[test]
+fn a_player_entering_already_spectating_has_ship_nine() {
+    // npc 0.27.0: added as on a ship, then a ship_change to 9
+    let mut h = H::new();
+    let p = h.login("crow-nest", false);
+    go_spectating(&mut h, p, "harbour");
+    let a = h.arena_of(p);
+    assert!(h.zone.players.get(p).is_some_and(|x| x.ship.is_spec()));
+    h.got(p);
+    h.start(a, p, "lookout");
+    let said = h.chats(p);
+    assert!(has(&said, "Lookout: complete."), "{said:?}");
+    // a player in a ship doesn't meet it
+    let q = h.join("deck-hand", false, "harbour");
+    h.got(q);
+    h.start(a, q, "lookout");
+    let said = h.chats(q);
+    assert!(!has(&said, "Lookout: complete."), "{said:?}");
+}
+
+#[test]
+fn a_player_spectating_when_the_engine_is_built_has_ship_nine() {
+    let mut h = H::new();
+    let p = h.join("mast-climber", false, "harbour");
+    let a = h.arena_of(p);
+    // into spectator mode while the arena has no engine to tell
+    quest::drop_arena(&mut h.zone, a);
+    let freq = h.zone.players.get(p).map_or(0, |x| x.freq);
+    game::set_ship_and_freq(&mut h.zone, p, Ship(8), freq);
+    h.tick(5);
+    quest::build(&mut h.zone, a);
+    h.tick(5);
+    h.got(p);
+    h.start(a, p, "lookout");
+    let said = h.chats(p);
+    assert!(has(&said, "Lookout: complete."), "{said:?}");
 }
 
 #[test]
