@@ -2433,10 +2433,7 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     // added as on a ship and then changes ship to 9, the spectator ship, at
     // the engine's next step, as a switch into spectator mode does
     if ship.is_spec() {
-        push(
-            zone,
-            In::Fire(arena, Trigger::ShipChange { pid, ship: 9 }),
-        );
+        push(zone, In::Fire(arena, Trigger::ShipChange { pid, ship: 9 }));
     }
     if any_run {
         // an end later than now (a clock that went back) is now
