@@ -3316,6 +3316,29 @@ fn fill_bots_give_way_to_bots_players_add_and_max_leaves_them_out() {
     assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::FULL)]);
 }
 
+/// The same, where the added bot's program fails to start: code 7, and the
+/// fill bot that would have made room plays on, its program still running.
+#[test]
+fn a_bot_that_fails_to_start_takes_no_fill_bots_place() {
+    let (_dir, mut h, staff) = fill_zone("Max = 2", 4);
+    h.tick(1600);
+    h.bot_arrives(0);
+    h.bot_arrives(1);
+    let before = fill_bots(&mut h, staff);
+    assert_eq!(
+        before.iter().map(|(_, s)| *s).collect::<Vec<_>>(),
+        [State::Playing, State::Playing]
+    );
+    bots::set_launcher(&mut h.zone, Box::new(Failing));
+    h.add(staff, 1, Behaviour::Idle, 2, "Bramble");
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::UNAVAILABLE));
+    assert_eq!(fill_bots(&mut h, staff), before, "both fill bots play on");
+    assert!(
+        (0..2).all(|i| h.started.get(i).1.load(Ordering::SeqCst)),
+        "neither program stopped"
+    );
+}
+
 #[test]
 fn an_arena_with_no_pilot_has_no_fill_bots() {
     let (_dir, mut h, staff) = fill_zone("", 3);
@@ -3418,6 +3441,31 @@ fn an_unnamed_bot_refused_for_its_region_takes_no_fill_bots_name() {
         vec![result(kind::ADD_REQ, code::NO_SUCH_REGION)]
     );
     assert_eq!(fill_bots(&mut h, staff), before, "every fill bot stays");
+}
+
+/// The same, where the added bot's program then fails to start: the
+/// request is answered code 7 and changes nothing, so the fill bot whose
+/// name it would have taken, and the one that would have made room in the
+/// full arena, are still there and still running, by the same names.
+#[test]
+fn an_unnamed_bot_that_fails_to_start_keeps_every_fill_bot() {
+    let (_dir, mut h, staff) = fill_zone("Max = 16", 8);
+    h.request(staff, &BotsMessage::MatchReq { team: 2, size: 9 });
+    h.take(staff);
+    // every fill bot's program starts and runs
+    h.tick(1600);
+    let before = fill_bots(&mut h, staff);
+    assert_eq!(before.len(), 16, "7 and 9");
+    let started = h.started.len();
+    assert_eq!(started, 16);
+    bots::set_launcher(&mut h.zone, Box::new(Failing));
+    h.add(staff, 1, Behaviour::Idle, 3, "");
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::UNAVAILABLE));
+    assert_eq!(fill_bots(&mut h, staff), before, "every fill bot stays");
+    assert!(
+        (0..started).all(|i| h.started.get(i).1.load(Ordering::SeqCst)),
+        "none of their programs stopped"
+    );
 }
 
 /// With every name taken and no fill bot holding one, an unnamed request
