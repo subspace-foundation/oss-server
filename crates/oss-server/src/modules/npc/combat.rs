@@ -71,6 +71,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use oss_formats::lvl::TileGrid;
+use oss_proto::common::Brick;
 
 use oss_proto::Packet;
 use oss_proto::position::{C2SPosition, status, weapon_type};
@@ -82,6 +83,8 @@ use oss_sim::{
 use crate::arena::ArenaId;
 use crate::player::{ClientKind, PlayerId};
 use crate::zone::Zone;
+
+use super::super::mapdata::{TILE_BRICK, brick_cells};
 
 use super::players::NpcDef;
 
@@ -184,6 +187,8 @@ pub struct Strike {
 /// arena's grid (`Brick:CountBricksAsWalls`), and [`Tap::sync`] brings them
 /// into the copy wherever its projectiles move: before each step, and in
 /// [`Tap::fire`], which flies a player's shot over the packet's age at once.
+/// Each brick comes in with its team, as clients place it, so a team's own
+/// bricks let its ships' shots (and its NPCs') through.
 pub struct Tap {
     sim: oss_sim::World,
     /// The arena's grid the copy's tile map was made from. Holding it keeps
@@ -203,6 +208,13 @@ fn settings(zone: &Zone, p: PlayerId) -> Option<ArenaSettings> {
     Some(ArenaSettings::from_client_settings(&cs))
 }
 
+/// Whether `grid` has a brick at tile `(x, y)`.
+fn is_brick(grid: &TileGrid, x: i32, y: i32) -> bool {
+    (0..1024).contains(&x)
+        && (0..1024).contains(&y)
+        && grid.cells()[y as usize * 1024 + x as usize] == TILE_BRICK
+}
+
 /// `arena`'s grid as it is now, bricks included.
 pub fn arena_grid(zone: &Zone, arena: ArenaId) -> Option<Arc<TileGrid>> {
     super::super::mapdata::arena_map(zone, arena).map(|m| m.grid.clone())
@@ -213,7 +225,26 @@ impl Tap {
     pub fn new(zone: &mut Zone, arena: ArenaId, p: PlayerId) -> Option<Tap> {
         let grid = arena_grid(zone, arena)?;
         let settings = settings(zone, p)?;
-        Some(Tap::of_grid(grid, settings))
+        let mut tap = Tap::of_grid(grid, settings);
+        tap.own_bricks(super::super::bricks::live_bricks(zone, arena));
+        Some(tap)
+    }
+
+    /// Places the bricks already drawn in the grid the copy was made from
+    /// with their teams, from `live` as [`Tap::sync`] takes it: the copy's
+    /// tile map was made with them as walls to everyone.
+    fn own_bricks(&mut self, live: &[Brick]) {
+        let grid = Arc::clone(&self.grid);
+        let mut drawn = Vec::new();
+        for b in live {
+            for (x, y) in brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into()) {
+                if is_brick(&grid, x, y) && self.sim.map.get(x, y) == TILE_BRICK {
+                    self.sim.map.set(x, y, 0);
+                    drawn.push((x, y));
+                }
+            }
+        }
+        self.place_bricks(&grid, live, drawn);
     }
 
     /// A copy of the arena whose grid is `grid`.
@@ -225,13 +256,23 @@ impl Tap {
         }
     }
 
-    /// Brings the arena's grid, as `grid` is now, into the copy. Nothing to
-    /// do while the arena's grid is the one the copy has (a pointer compare);
-    /// after a brick changed it, the changed tiles are written in.
-    pub fn sync(&mut self, grid: &Arc<TileGrid>) {
+    /// Brings the arena's grid, as `grid` is now, into the copy, with
+    /// `live`, the arena's live bricks oldest first, saying whose each brick
+    /// tile is. Nothing to do while the arena's grid is the one the copy has
+    /// (a pointer compare); after a brick changed it, the changed tiles are
+    /// written in and the copy's bricks are placed again with their teams.
+    ///
+    /// A tile two bricks cover is the older one's, as on clients, which
+    /// place a brick only on empty tiles. A brick tile no live brick covers
+    /// is a wall to every team. The copy never ages its bricks out itself:
+    /// they go when the arena's grid loses them.
+    pub fn sync(&mut self, grid: &Arc<TileGrid>, live: &[Brick]) {
         if Arc::ptr_eq(&self.grid, grid) {
             return;
         }
+        // the copy's bricks are placed again below, from `live`
+        let mut unowned: Vec<(i32, i32)> = self.sim.bricks().map(|(&t, _)| t).collect();
+        self.sim.clear_bricks();
         // Both are 1024x1024. A row at a time, so the rows a brick missed
         // cost a memcmp.
         let rows = self
@@ -244,12 +285,47 @@ impl Tap {
                 continue;
             }
             for (x, (&was, &is)) in a.iter().zip(b).enumerate() {
-                if was != is {
-                    self.sim.map.set(x as i32, y as i32, is);
+                if was == is {
+                    continue;
+                }
+                let (x, y) = (x as i32, y as i32);
+                if is == TILE_BRICK {
+                    unowned.push((x, y));
+                } else {
+                    self.sim.map.set(x, y, is);
                 }
             }
         }
+        self.place_bricks(grid, live, unowned);
         self.grid = Arc::clone(grid);
+    }
+
+    /// Places the brick tiles of `grid` that `live` covers with their teams,
+    /// oldest brick first, on tiles the copy has empty; then the tiles of
+    /// `unowned` that `grid` has as bricks and the copy still has empty, as
+    /// walls to every team.
+    fn place_bricks(&mut self, grid: &TileGrid, live: &[Brick], unowned: Vec<(i32, i32)>) {
+        // a brick end far in the copy's future: the copy doesn't expire it
+        let start = self
+            .sim
+            .tick
+            .wrapping_add(i32::MAX as u32)
+            .wrapping_sub(self.sim.settings.brick_time);
+        for b in live {
+            let cells = brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+            for (x, y) in cells {
+                // skips a tile an older brick already placed
+                if is_brick(grid, x, y) && self.sim.map.get(x, y) == 0 {
+                    self.sim
+                        .place_server_brick((x, y), (x, y), b.freq as u16, start);
+                }
+            }
+        }
+        for (x, y) in unowned {
+            if is_brick(grid, x, y) && self.sim.map.get(x, y) == 0 {
+                self.sim.map.set(x, y, TILE_BRICK);
+            }
+        }
     }
 
     /// Recreates a shot an NPC's fake `p` sent (`pos`, from
@@ -284,18 +360,21 @@ impl Tap {
 
     /// Recreates the shot `pos` fired by player `p` in `ship` (0–7) on
     /// `freq`, `age` ticks ago (the packet's age: see the module docs), in
-    /// the arena whose grid is now `grid`. The shot flies its age at once,
-    /// so the copy takes the arena's bricks in first.
+    /// the arena whose grid is now `grid` and whose live bricks are `live`.
+    /// The shot flies its age at once, so the copy takes the arena's bricks
+    /// in first.
+    #[allow(clippy::too_many_arguments)]
     pub fn fire(
         &mut self,
         grid: &Arc<TileGrid>,
+        live: &[Brick],
         p: PlayerId,
         ship: u8,
         freq: u16,
         pos: &C2SPosition,
         age: u32,
     ) {
-        self.sync(grid);
+        self.sync(grid, live);
         self.fire_at(p, ship, freq, pos, age);
     }
 
@@ -887,7 +966,8 @@ fn take_shot(
                 st.tap.get_or_insert(t);
             }
             if let Some(t) = st.tap.as_mut() {
-                t.fire(&grid, p, ship, freq, pos, age);
+                let live = super::super::bricks::live_bricks(zone, arena);
+                t.fire(&grid, live, p, ship, freq, pos, age);
             }
         }
     });
@@ -1081,13 +1161,13 @@ mod tests {
 
         // a vertical brick at x tile 65 (pixels 1040-1055), between them
         here.do_brick(true, 65, 60, 65, 65);
-        tap.sync(&here.grid);
-        other.sync(&there.grid);
+        tap.sync(&here.grid, &[]);
+        other.sync(&there.grid, &[]);
         assert!(struck_east(&mut tap).is_empty(), "the brick blocks it");
         assert_eq!(struck_east(&mut other), vec![1], "not in the other arena");
 
         here.do_brick(false, 65, 60, 65, 65);
-        tap.sync(&here.grid);
+        tap.sync(&here.grid, &[]);
         assert_eq!(struck_east(&mut tap), vec![1], "lifted");
     }
 
@@ -1095,7 +1175,19 @@ mod tests {
     /// hits the NPC at (1100, 1000), fired in the arena whose grid is
     /// `grid`. Nothing syncs the copy but [`Tap::fire`].
     fn player_hits_east(tap: &mut Tap, grid: &Arc<TileGrid>, age: u32) -> bool {
-        tap.fire(grid, PlayerId(7), 0, 0, &shot(1000, 1000, 10), age);
+        player_on_hits_east(tap, grid, &[], 0, age)
+    }
+
+    /// [`player_hits_east`] for a player on `freq`, in an arena whose live
+    /// bricks are `live`.
+    fn player_on_hits_east(
+        tap: &mut Tap,
+        grid: &Arc<TileGrid>,
+        live: &[Brick],
+        freq: u16,
+        age: u32,
+    ) -> bool {
+        tap.fire(grid, live, PlayerId(7), 0, freq, &shot(1000, 1000, 10), age);
         let targets = vec![target(0, (1100, 1000), vec![])];
         let mut hits = Vec::new();
         for _ in 0..200 {
@@ -1128,6 +1220,75 @@ mod tests {
             player_hits_east(&mut tap, &m.grid, 30),
             "a lifted brick doesn't"
         );
+    }
+
+    /// A live brick of team `freq` from tile `(x1, y1)` to `(x2, y2)`,
+    /// dropped at tick `start`.
+    fn live(freq: i16, (x1, y1, x2, y2): (i16, i16, i16, i16), start: u32) -> Brick {
+        Brick {
+            x1,
+            y1,
+            x2,
+            y2,
+            freq,
+            brick_id: 0,
+            start_time: start,
+        }
+    }
+
+    /// A brick lets its own team's shots through in the copy, as on
+    /// clients, and stops another team's: a player's shot through their
+    /// team's brick reaches the NPC behind it, and an NPC's through its
+    /// frequency's brick reaches the player. A tile two bricks cover is the
+    /// older one's, and a brick tile no live brick covers stops everyone.
+    #[test]
+    fn a_brick_lets_its_own_team_through_in_the_copy() {
+        use super::super::super::mapdata::ArenaMap;
+        let wall = (65, 60, 65, 65);
+        let mut m = ArenaMap::from_bytes(&[]);
+        m.do_brick(true, 65, 60, 65, 65);
+        let team_one = [live(1, wall, 10)];
+        let mut tap = Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default());
+        assert!(
+            player_on_hits_east(&mut tap, &m.grid, &team_one, 1, 0),
+            "through its own team's brick"
+        );
+        assert!(
+            !player_on_hits_east(&mut tap, &m.grid, &team_one, 2, 0),
+            "another team's stops it"
+        );
+        // the NPC's shots, from frequency 9999 (see `struck_east`)
+        let npcs = [live(9999, wall, 10)];
+        let mut tap = Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default());
+        tap.sync(&m.grid, &npcs);
+        assert_eq!(struck_east(&mut tap), vec![1], "the NPC's own brick");
+        // the brick changes hands: the copy follows the live list
+        let mut m2 = m.clone();
+        m2.do_brick(false, 65, 60, 65, 65);
+        m2.do_brick(true, 65, 60, 65, 65);
+        tap.sync(&m2.grid, &team_one);
+        assert!(struck_east(&mut tap).is_empty(), "now team 1's");
+        // the older of two bricks on the tiles owns them
+        let both = [live(1, wall, 10), live(9999, wall, 20)];
+        let mut tap = Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default());
+        tap.sync(&m.grid, &both);
+        assert!(struck_east(&mut tap).is_empty(), "the older brick's team");
+        // drawn with no live brick to say whose: a wall to every team
+        let mut tap = Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default());
+        tap.sync(&m.grid, &[]);
+        assert!(struck_east(&mut tap).is_empty(), "nobody's brick");
+        // a copy made from a grid the brick is already in
+        let mut tap = Tap::of_grid(m.grid.clone(), ArenaSettings::default());
+        tap.own_bricks(&npcs);
+        assert_eq!(struck_east(&mut tap), vec![1], "made with the brick in");
+        // and the copy doesn't age its bricks out, whatever its clock says
+        let mut tap = Tap::of_grid(Arc::new(TileGrid::new()), ArenaSettings::default());
+        tap.sync(&m.grid, &team_one);
+        let targets = vec![target(0, (2000, 2000), vec![])];
+        for _ in 0..13_000 {
+            tap.step(&targets, &[]);
+        }
+        assert!(struck_east(&mut tap).is_empty(), "past Brick:BrickTime");
     }
 
     fn shot(x: i16, y: i16, rotation: i8) -> C2SPosition {
