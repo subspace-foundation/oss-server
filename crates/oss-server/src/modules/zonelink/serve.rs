@@ -140,6 +140,22 @@ enum First {
     Fetch(Box<ToFetch>),
     /// An owner install, fetching first or not (zone-link 0.5.0).
     Owner(Box<OwnerGo>),
+    /// `set_arena_feature_graphics`, its pictures to fetch (zone-link
+    /// 0.29.0).
+    Graphics(Box<GraphicsGo>),
+}
+
+/// A `set_arena_feature_graphics` that passed its steps 1 to 6 before any
+/// fetch.
+struct GraphicsGo {
+    who: Who,
+    begun: FeatureBegun,
+    /// The installed bundle's graphics slots, which the pictures are
+    /// checked against.
+    slots: Vec<crate::modules::features::bundle::GraphicsSlot>,
+    /// `[Arenas] Sources`, as for the owner writes.
+    sources: Vec<String>,
+    fetcher: Arc<dyn Fetch>,
 }
 
 /// An `install_arena_feature` that passed its checks before any fetch.
@@ -336,6 +352,7 @@ async fn answer(
         First::Later(rx) => rx.await.unwrap_or_else(|_| Err(gone())),
         First::Fetch(f) => fetch_then(link, id, op, args, *f, emit).await,
         First::Owner(g) => owner_install(link, id, op, args, *g, emit, events).await,
+        First::Graphics(g) => owner_graphics(link, op, args, *g, events).await,
     };
     drop(guard);
     (answer, name)
@@ -682,6 +699,30 @@ fn owner_first(
             );
             First::Later(rx)
         }
+        "set_arena_feature_graphics" => {
+            let req = fops::OwnerGraphics {
+                arena: begun.arena.clone(),
+                id: begun.id.clone(),
+                picks: begun.picks.clone(),
+            };
+            match fops::owner_graphics_steps(z, &req, None) {
+                Err(e) => First::Done(Err(err(&e))),
+                Ok((_, _, slots)) => {
+                    let sources = arenaown::owner_policy(z).0.sources;
+                    let fetcher = z
+                        .res
+                        .get::<FetchWith>()
+                        .map_or_else(|| Arc::new(Https) as Arc<dyn Fetch>, |f| f.0.clone());
+                    First::Graphics(Box::new(GraphicsGo {
+                        who,
+                        begun,
+                        slots,
+                        sources,
+                        fetcher,
+                    }))
+                }
+            }
+        }
         _ => {
             let (arena, fid, player) =
                 (begun.arena.clone(), begun.id.clone(), begun.player.clone());
@@ -836,6 +877,83 @@ async fn owner_install(
                     Ok(_) => {
                         let change =
                             json!({"what": "feature_installed", "id": fid, "version": version});
+                        push(
+                            &events,
+                            arenaown::feature_changed(z, &arena, &player, change),
+                        );
+                        Ok(obj(json!({
+                            "arena": arena,
+                            "feature": owner_entry_of(z, &arena, &fid),
+                        })))
+                    }
+                    Err(e) => Err(lf::error(&op, &args, &e)),
+                };
+                let _ = tx.send(a);
+            }),
+        );
+    }));
+    if !ran {
+        return Err(gone());
+    }
+    rx.await.unwrap_or_else(|_| Err(gone()))
+}
+
+/// `set_arena_feature_graphics` from `fetching` on (zone-link 0.29.0): each
+/// picture fetched and checked, one after another, before the op's turn, so
+/// no feature change waits on them; then the turn, which asks steps 1 to 6
+/// and the pictures' checks again. No `progress` frames.
+async fn owner_graphics(
+    link: &Link,
+    op: &str,
+    args: &Map<String, Value>,
+    g: GraphicsGo,
+    events: &Events,
+) -> Answer {
+    let GraphicsGo {
+        who,
+        begun,
+        slots,
+        sources,
+        fetcher,
+    } = g;
+    let fetched = super::graphics::fetch_picks(&*fetcher, &sources, &slots, &begun.picks)
+        .await
+        .map_err(|e| fops::pick_error(e, None));
+    let (tx, rx) = oneshot::channel::<Answer>();
+    let (op, args, events) = (op.to_owned(), args.clone(), events.clone());
+    let ran = link.game.run(Box::new(move |z| {
+        let (arena, fid, player) = (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+        // the event's picks: each key as the request gave it, the picture's
+        // SHA-256 or null
+        let picks: Map<String, Value> = begun
+            .picks
+            .iter()
+            .map(|(k, v)| {
+                let sha = v
+                    .as_ref()
+                    .map_or(Value::Null, |pk| Value::String(pk.sha256.clone()));
+                (k.clone(), sha)
+            })
+            .collect();
+        let still = {
+            let (op, arena) = (op.clone(), arena.clone());
+            Box::new(move |z: &Zone| arenaown::feature_open(z, &op, &arena)) as fops::StillOpen
+        };
+        let req = fops::OwnerGraphics {
+            arena: begun.arena,
+            id: begun.id,
+            picks: begun.picks,
+        };
+        fops::owner_graphics(
+            z,
+            who,
+            req,
+            fetched,
+            still,
+            Box::new(move |z, r| {
+                let a = match r {
+                    Ok(_) => {
+                        let change = json!({"what": "feature_graphics", "id": fid, "picks": picks});
                         push(
                             &events,
                             arenaown::feature_changed(z, &arena, &player, change),

@@ -263,16 +263,22 @@ through the same fetch, signature and journal as any bundle:
   arena, whether it installs the pack or adds the arena to one installed,
   and refuses an NPC pack with hooks. Places and spawners are not
   merged or renamed: give each pack its own files.
-- **Progress** (experience, flags, standings, quest state, the HUD track) is
-  kept by the pack id of the arena's first NPC pack. A feature's NPC pack id
-  is its feature id: its folder `features/<id>/<version>` gives `<id>`, not
-  the version, so progress carries across updates, and two features keep
-  theirs apart. An arena's own pack listed first gives its id to the arena's
-  world, as before. Installing another feature never changes an arena's
-  pack id, since the new folder goes last. Removing the arena's first pack
-  does: the next one names the world. Progress kept under the old id stays,
-  but a pack installed again also goes last, so it names the arena again
-  only if no other pack is ahead of it.
+- **Results** (standings, flags and quest state) are kept by each NPC pack
+  under its own pack id, whichever pack in the arena earned them: two packs
+  with a faction of the same name keep two. Record times and experience are
+  the zone's, not any pack's: a record is each player's best time on a named
+  board, which every pack reads and adds to (the lower time wins), and
+  experience is one zone-wide total per player. A feature's NPC pack id is
+  its feature id: its folder `features/<id>/<version>` gives `<id>`, not the
+  version, so results carry across updates, and two features keep theirs
+  apart. Installing, removing or reordering an arena's packs moves no one's
+  results: a pack removed and installed again finds them where it left
+  them. The arena's first pack still names the arena's world, and quest
+  grants, its HUD track and `[Rpg] EntryFlag` go by that pack (#630).
+  Results the first pack kept for another pack's quests, before each pack
+  kept its own, move to that pack only if it has none of its own there;
+  record times kept in any pack's quest state are folded into the zone's
+  records once, the lowest winning.
 - **Updating** puts the new version's folder in place of the old in
   `[Npc] Packs`, and the world is built again from it. The rebuild ends the
   arena's live NPCs and quest runs, as any change to `[Npc] Packs` does: a
@@ -431,7 +437,11 @@ player change features. With `OwnerMay = listed`, the owner of an active
 features whose ids are on `[Features] OwnerList` (comma-separated) and whose
 manifests have an `[owner]` table, in that one arena, through the arena ops
 `install_arena_feature`, `set_arena_feature_settings` and
-`remove_arena_feature` ([Owner features](arenaown.md#owner-features)). Since
+`remove_arena_feature` ([Owner features](arenaown.md#owner-features)), and
+since zone-link 0.29.0 picks the pictures of a feature's graphics slots
+with `set_arena_feature_graphics` ([Feature
+graphics](arenaown.md#feature-graphics)); staff with `zonelink_features`
+may pick in any arena. Since
 zone-link 0.5.0 an owner's use of the scope-`features` ops is refused with
 `owner_route_removed`; staff use is unchanged. Since zone-link 0.30.0
 `set_arena_feature_settings` takes `dry_run`: the zone checks the settings
