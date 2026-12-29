@@ -1323,6 +1323,47 @@ fn brick_warp(brick_freq: i16, column: i32, to: (i16, i16)) -> Vec<Check> {
 /// [`brick_warp`], with the brick dropped `old` ticks before the ship's
 /// first packet instead of just before the jump, if given.
 fn brick_warp_after(brick_freq: i16, column: i32, to: (i16, i16), old: Option<u64>) -> Vec<Check> {
+    brick_warp_with(Warp {
+        brick_freq,
+        column,
+        to,
+        old,
+        ..Warp::default()
+    })
+}
+
+/// A brick warp as [`brick_warp`] makes it, with more to vary.
+struct Warp {
+    brick_freq: i16,
+    column: i32,
+    to: (i16, i16),
+    /// The brick drops this many ticks before the ship's first packet,
+    /// instead of between its last two.
+    old: Option<u64>,
+    /// Where the ship is, and its x velocity (pixels per 10 s), in its last
+    /// packet before the jump.
+    x: i16,
+    x_speed: i16,
+    /// Ticks the ship's packets stop for after its last one, before the
+    /// brick drops.
+    late: u64,
+}
+
+impl Default for Warp {
+    fn default() -> Self {
+        Warp {
+            brick_freq: 0,
+            column: 250,
+            to: SPAWN,
+            old: None,
+            x: 4000,
+            x_speed: 0,
+            late: 0,
+        }
+    }
+}
+
+fn brick_warp_with(w: Warp) -> Vec<Check> {
     let mut h = H::with_map(
         "Enabled = 1\nCooldown = 0\n",
         "[General]\nMap = test.lvl\n[Brick]\nCountBricksAsWalls = 1\nBrickTime = 100000\n\
@@ -1334,23 +1375,24 @@ fn brick_warp_after(brick_freq: i16, column: i32, to: (i16, i16), old: Option<u6
     let p = h.player("alice");
     set_freq(&mut h, p, 1);
     let a = arena_of(&h, p);
-    let seg = (column, 200, column, 300);
-    if let Some(old) = old {
-        oss_server::modules::bricks::drop_brick(&mut h.zone, a, brick_freq, seg);
+    let seg = (w.column, 200, w.column, 300);
+    if let Some(old) = w.old {
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
         h.tick(old);
     }
     // a ship's first packets on a team are not judged
     let t = h.t as u32;
-    h.send_pos(p, t, 4000, 4000, 0, 1000, 0, 0);
+    h.send_pos(p, t, w.x, 4000, 0, 1000, 0, 0);
     h.tick(10);
-    h.send_pos(p, t + 10, 4000, 4000, 0, 1000, 0, 0);
+    h.send_pos(p, t + 10, w.x, 4000, 0, 1000, 0, 0);
     h.tick(10);
-    h.send_pos(p, t + 20, 4000, 4000, 0, 1000, 0, 0);
-    if old.is_none() {
-        oss_server::modules::bricks::drop_brick(&mut h.zone, a, brick_freq, seg);
+    h.send_pos(p, t + 20, w.x, 4000, w.x_speed, 1000, 0, 0);
+    h.tick(w.late);
+    if w.old.is_none() {
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
     }
     h.tick(10);
-    h.flash_pos(p, t + 30, to.0, to.1, 1000);
+    h.flash_pos(p, t + 30, w.to.0, w.to.1, 1000);
     h.seen()
 }
 
@@ -1375,6 +1417,22 @@ fn a_brick_dropped_on_an_enemy_ship_warps_it_to_spawn() {
         brick_warp_after(0, 250, SPAWN, Some(600)).contains(&Check::Teleport),
         "an old brick"
     );
+    // older than this ship's grace (150 ticks with no ping measured) at its
+    // last packet, though younger than the longest grace any ship gets
+    assert!(
+        brick_warp_after(0, 250, SPAWN, Some(180)).contains(&Check::Teleport),
+        "older than the ship's grace"
+    );
+    // a brick dropped long after the ship's last packet is not judged from
+    // where that packet put it
+    assert!(
+        brick_warp_with(Warp {
+            late: 60,
+            ..Warp::default()
+        })
+        .contains(&Check::Teleport),
+        "a brick long after the last packet"
+    );
     assert_eq!(
         brick_warp(1, 250, SPAWN),
         vec![Check::Teleport],
@@ -1386,6 +1444,26 @@ fn a_brick_dropped_on_an_enemy_ship_warps_it_to_spawn() {
         vec![Check::Teleport],
         "not to a spawn"
     );
+}
+
+/// Clients test the overlap where the ship is when the brick reaches them,
+/// after its last packet: a ship short of the brick at its last packet,
+/// flying into it, is warped and excused; the same ship flying away from it
+/// is not.
+#[test]
+fn a_brick_warp_counts_where_the_ship_flew_after_its_last_packet() {
+    // at x 3970 the ship's box ends at 3984, short of column 250 (pixel
+    // 4000); 2 pixels a tick for the 10 ticks to the jump takes it to 4004
+    let flying = |x_speed| {
+        brick_warp_with(Warp {
+            x: 3970,
+            x_speed,
+            ..Warp::default()
+        })
+    };
+    assert!(flying(2000).is_empty(), "flying into it");
+    assert_eq!(flying(-2000), vec![Check::Teleport], "flying away");
+    assert_eq!(flying(0), vec![Check::Teleport], "sitting short of it");
 }
 
 /// Sets `[Brick] CountBricksAsWalls` in `p`'s arena and tells the arena.
