@@ -75,6 +75,15 @@
 //! logged (`target: "anticheat"`, info) even though it costs no trust, so a
 //! wall hack that spends a portal a hop still leaves a trail.
 //!
+//! **A brick dropped on a ship warps it.** Clients send a ship of another
+//! team that overlaps a new brick's tile to a spawn point, with the flash
+//! bit set and its energy as it was (nullspace's brick warp; oss-sim does
+//! the same). The energy then doesn't match a warp, so a flash jump that
+//! comes out in a spawn area is excused as a brick warp, costing no portal,
+//! when the ship's last position overlapped a tile of another team's brick
+//! that had dropped no longer before that position arrived than the longest
+//! grace a new brick gets, or after it.
+//!
 //! **Two kinds of check.** All eleven feed one score, but they are not one
 //! kind of evidence, and which kind a check is decides what its weight
 //! should be.
@@ -703,8 +712,9 @@ struct ArenaMotion {
 type LeftOut = Vec<(u16, u32)>;
 
 /// Copies kept at most per arena; past this the one used longest ago gives
-/// way, so an arena with more sets of bricks left out than this in use at
-/// once makes again only the ones it uses least.
+/// way. That keeps memory at this many copies per arena whatever happens;
+/// it saves no work when more sets than this are used in turn (round-robin),
+/// where every lookup can miss and make its copy again.
 const MOTION_COPIES: usize = 16;
 
 /// Ticks after a brick's start time before it counts against another
@@ -742,7 +752,9 @@ fn brick_grace(zone: &Zone, p: PlayerId) -> u32 {
 /// least `grace` ticks old already at `from`, and still younger than the
 /// arena's brick `life`time at `to`. A brick that only starts counting, or
 /// stops, partway through doesn't count: the ship may have crossed its line
-/// at the other end of the segment.
+/// at the other end of the segment. The price is that a new brick goes
+/// unenforced for up to one packet interval past its grace: the segment
+/// that starts just before the grace ends is judged without it.
 fn counts_against(
     b: &Brick,
     freq: i16,
@@ -1353,6 +1365,41 @@ fn flash_excuse(
     })
 }
 
+/// Whether a ship of team `freq` with radius `radius`, at `prev` when that
+/// position arrived at server tick `from`, overlapped a tile of another
+/// team's brick in `arena` that dropped within [`LONGEST_GRACE`] of `from`
+/// or after it: one its client warps it away from on receiving it. The
+/// overlap is the clients' own (a box of the ship's radius against the
+/// tile), and a brick's tiles are the ones the server drew, so not those
+/// the map itself holds.
+fn under_new_brick(
+    zone: &Zone,
+    arena: ArenaId,
+    freq: u16,
+    radius: i32,
+    prev: &Sample,
+    from: u32,
+) -> bool {
+    let Some(m) = super::mapdata::arena_map(zone, arena) else {
+        return false;
+    };
+    let freq = freq as i16;
+    let young = |b: &Brick| (from.wrapping_sub(b.start_time) as i32) < LONGEST_GRACE as i32;
+    super::bricks::live_bricks(zone, arena)
+        .iter()
+        .filter(|b| b.freq != freq && young(b))
+        .any(|b| {
+            super::mapdata::brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into())
+                .filter(|&(x, y)| m.base_tile(x, y) == 0)
+                .any(|(x, y)| {
+                    prev.x + radius >= x * 16
+                        && prev.x - radius < x * 16 + 16
+                        && prev.y + radius >= y * 16
+                        && prev.y - radius < y * 16 + 16
+                })
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn motion_checks(
     zone: &mut Zone,
@@ -1461,10 +1508,21 @@ fn motion_checks(
         Finding::ThroughWall | Finding::InsideWall => true,
         _ => false,
     };
-    let excuse = if flashed && verdict.findings().any(|f| jump_counts(&f)) {
-        flash_excuse(zone, p, lim, &map, &prev, &next, &context)
-    } else {
+    let excuse = if !flashed || !verdict.findings().any(|f| jump_counts(&f)) {
         None
+    } else if lim.spawns.contains(next.x, next.y, SPAWN_SLACK)
+        && under_new_brick(
+            zone,
+            arena,
+            freq,
+            lim.settings.radius_pixels(),
+            &prev,
+            seg_from,
+        )
+    {
+        Some("a brick warp".to_owned())
+    } else {
+        flash_excuse(zone, p, lim, &map, &prev, &next, &context)
     };
     if let Some(e) = &excuse {
         let name = zone

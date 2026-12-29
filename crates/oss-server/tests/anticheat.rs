@@ -1308,6 +1308,86 @@ fn a_brick_past_its_time_is_not_a_wall() {
     assert_eq!(h.seen(), vec![Check::Wall], "past its time");
 }
 
+/// Where a brick warp lands: the arena's spawn area, tile (300, 300) with
+/// radius 20, pixel (4800, 4800).
+const SPAWN: (i16, i16) = (4800, 4800);
+
+/// A ship on team 1 sits at pixel (4000, 4000), tile (250, 250); a brick for
+/// team `brick_freq` drops across column `column`, rows 200..=300; the
+/// client then reports the ship at `to` with the flash bit and its energy
+/// as it was, the brick warp clients do. The findings.
+fn brick_warp(brick_freq: i16, column: i32, to: (i16, i16)) -> Vec<Check> {
+    brick_warp_after(brick_freq, column, to, None)
+}
+
+/// [`brick_warp`], with the brick dropped `old` ticks before the ship's
+/// first packet instead of just before the jump, if given.
+fn brick_warp_after(brick_freq: i16, column: i32, to: (i16, i16), old: Option<u64>) -> Vec<Check> {
+    let mut h = H::with_map(
+        "Enabled = 1\nCooldown = 0\n",
+        "[General]\nMap = test.lvl\n[Brick]\nCountBricksAsWalls = 1\nBrickTime = 100000\n\
+         [Warbird]\nPortalMax = 0\nInitialPortal = 0\n\
+         [Spawn]\nTeam0-X = 300\nTeam0-Y = 300\nTeam0-Radius = 20\n\
+         Team1-X = 300\nTeam1-Y = 300\nTeam1-Radius = 20\n",
+        Some(Vec::new()),
+    );
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    let a = arena_of(&h, p);
+    let seg = (column, 200, column, 300);
+    if let Some(old) = old {
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, brick_freq, seg);
+        h.tick(old);
+    }
+    // a ship's first packets on a team are not judged
+    let t = h.t as u32;
+    h.send_pos(p, t, 4000, 4000, 0, 1000, 0, 0);
+    h.tick(10);
+    h.send_pos(p, t + 10, 4000, 4000, 0, 1000, 0, 0);
+    h.tick(10);
+    h.send_pos(p, t + 20, 4000, 4000, 0, 1000, 0, 0);
+    if old.is_none() {
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, brick_freq, seg);
+    }
+    h.tick(10);
+    h.flash_pos(p, t + 30, to.0, to.1, 1000);
+    h.seen()
+}
+
+/// Clients warp a ship of another team that a new brick lands on to a spawn
+/// point, with the flash bit and no change to its energy: that jump is not
+/// a finding and costs no portal. The same jump is a teleport when the
+/// brick is the ship's own team's, when it misses the ship, or when the
+/// ship doesn't come out in a spawn area. A brick older than any client's
+/// round trip warps nobody: a ship found in one got there some other way.
+#[test]
+fn a_brick_dropped_on_an_enemy_ship_warps_it_to_spawn() {
+    assert!(brick_warp(0, 250, SPAWN).is_empty(), "a brick warp");
+    // the ship's radius (14 pixels) reaches into the next column, pixels
+    // 3984..4000, and not the one past it
+    assert!(brick_warp(0, 249, SPAWN).is_empty(), "overlapping its edge");
+    assert_eq!(
+        brick_warp(0, 248, SPAWN),
+        vec![Check::Teleport],
+        "beside it"
+    );
+    assert!(
+        brick_warp_after(0, 250, SPAWN, Some(600)).contains(&Check::Teleport),
+        "an old brick"
+    );
+    assert_eq!(
+        brick_warp(1, 250, SPAWN),
+        vec![Check::Teleport],
+        "own team's"
+    );
+    assert_eq!(brick_warp(0, 240, SPAWN), vec![Check::Teleport], "missed");
+    assert_eq!(
+        brick_warp(0, 250, (9000, 4000)),
+        vec![Check::Teleport],
+        "not to a spawn"
+    );
+}
+
 /// Sets `[Brick] CountBricksAsWalls` in `p`'s arena and tells the arena.
 fn set_bricks_as_walls(h: &mut H, p: PlayerId, on: bool) {
     let arena = arena_of(h, p);
