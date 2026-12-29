@@ -86,6 +86,8 @@ pub struct Outbox {
     items: Vec<Outgoing>,
     disconnects: Vec<Disconnect>,
     sized: Vec<(PlayerId, std::sync::Arc<[u8]>)>,
+    /// Each sized transfer's tag, if it has one.
+    sized_tags: Vec<Option<u64>>,
     limits: Vec<(PlayerId, u16)>,
 }
 
@@ -168,11 +170,26 @@ impl Outbox {
     /// The bytes are shared, so many players can download one map cheaply.
     pub fn send_sized(&mut self, to: PlayerId, data: std::sync::Arc<[u8]>) {
         self.sized.push((to, data));
+        self.sized_tags.push(None);
+    }
+
+    /// Queues a sized transfer as [`Outbox::send_sized`] does, tagged `token`:
+    /// once the client has acknowledged all of it, or it will not go (the
+    /// transport dropped it), the transport raises [`SizedSent`] with the
+    /// token. Nothing is raised for a player whose connection closes first.
+    pub fn send_sized_tagged(&mut self, to: PlayerId, data: std::sync::Arc<[u8]>, token: u64) {
+        self.sized.push((to, data));
+        self.sized_tags.push(Some(token));
     }
 
     /// Queued sized transfers.
     pub fn sized(&self) -> &[(PlayerId, std::sync::Arc<[u8]>)] {
         &self.sized
+    }
+
+    /// The tag of the `i`th queued sized transfer, if it has one.
+    pub fn sized_tag(&self, i: usize) -> Option<u64> {
+        self.sized_tags.get(i).copied().flatten()
     }
 
     /// Asks the transport to switch a player's connection to the transport
@@ -203,6 +220,7 @@ impl Outbox {
         self.items.clear();
         self.disconnects.clear();
         self.sized.clear();
+        self.sized_tags.clear();
         self.limits.clear();
     }
 }
@@ -313,6 +331,18 @@ pub trait Transport: Send {
     }
 }
 
+/// Raised when a sized transfer queued with [`Outbox::send_sized_tagged`] has
+/// gone: the client acknowledged all of it, or the transport dropped it.
+#[derive(Debug, Clone, Copy)]
+pub struct SizedSent {
+    /// The player it was for.
+    pub player: PlayerId,
+    /// Its tag.
+    pub token: u64,
+}
+
+impl crate::registry::Event for SizedSent {}
+
 /// A transport with no network at all: queued packets are kept per player
 /// for inspection. Used by tests and by tools that drive the zone directly.
 #[derive(Default)]
@@ -331,14 +361,22 @@ impl Loopback {
                 .or_default()
                 .push((out.bytes(item).to_vec(), item.flags));
         }
-        for (to, data) in out.sized() {
+        let mut gone = Vec::new();
+        for (i, (to, data)) in out.sized().iter().enumerate() {
             self.sent
                 .entry(*to)
                 .or_default()
                 .push((data.to_vec(), SendFlags::RELIABLE));
+            if let Some(token) = out.sized_tag(i) {
+                gone.push(SizedSent { player: *to, token });
+            }
         }
         self.dropped.extend(out.disconnects().iter().cloned());
         zone.return_outbox(out);
+        // delivered at once: each is acknowledged as it is collected
+        for ev in gone {
+            zone.fire(&ev);
+        }
     }
 
     /// Takes everything sent to `player` so far.

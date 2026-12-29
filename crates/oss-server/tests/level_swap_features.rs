@@ -1,0 +1,453 @@
+//! Live swap (zone-link 0.45.0) through the features store: a graphics file
+//! the install builds, and the removal takes away, reaches a granted client
+//! in the arena only once the op can no longer be rolled back; until then
+//! the arena serves entering players the files as they were.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::ext::{self, Capabilities, Caps, Frame, LevelFile, LevelFileAction, Message, Via};
+use oss_proto::wire::FixedStr;
+use oss_server::arena::ArenaId;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::features::ops::{
+    self, Bundle, Install, OpError, Remove, Scope, Update, Who,
+};
+use oss_server::modules::features::{ModuleState, ModuleStatus, StatusSource};
+use oss_server::modules::level_swap::ArenaGraphics;
+use oss_server::modules::pack_archive;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use sha2::Digest;
+
+const SEED: [u8; 32] = [7; 32];
+const ID: &str = "example.beacon-hunt";
+/// A feature with two graphics slots, each with a stock picture.
+const BUNDLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/extensions/fixtures/zone-link/gfx-hunt-1.0.0.feature.zip"
+);
+/// The same feature, its second slot's pictures smaller: a different file.
+const BUNDLE_1_1: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/extensions/fixtures/zone-link/gfx-hunt-1.1.0.feature.zip"
+);
+
+fn key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&SEED).expect("seed")
+}
+
+fn sign(zip: &[u8]) -> String {
+    let h = pack_archive::hex(&pack_archive::sha256(zip));
+    let sig = key().sign(format!("feature-bundle/1 sign\n{h}\n").as_bytes());
+    format!(
+        "feature-bundle-signature 1\nkey {}\nsig {}\n",
+        pack_archive::hex(key().public_key().as_ref()),
+        pack_archive::hex(sig.as_ref())
+    )
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+fn temp_zone() -> TempDir {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-level-swap-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let public = pack_archive::hex(key().public_key().as_ref());
+    for (path, data) in [
+        ("conf/global.conf", format!("[Features]\nKeys = {public}\n")),
+        (
+            "conf/passwd.conf",
+            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".into(),
+        ),
+        ("conf/groupdef.conf", "[default]\ncmd_go\n".into()),
+        ("arenas/(default)/arena.conf", "[Lua]\nModules =\n".into()),
+        ("arenas/turf/arena.conf", "[Lua]\nModules =\n".into()),
+    ] {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    TempDir(dir)
+}
+
+/// Every module runs, once the host has said nothing for the number of looks
+/// the counter holds: an op that starts a module waits that long.
+struct Running(Arc<AtomicU32>);
+
+impl ModuleStatus for Running {
+    fn state(&self, _zone: &Zone, _arena: ArenaId, _module: &str) -> Option<ModuleState> {
+        // the zone runs on one thread: a load and a store are enough
+        let silent = self.0.load(Ordering::Relaxed);
+        if silent > 0 {
+            self.0.store(silent - 1, Ordering::Relaxed);
+            return None;
+        }
+        Some(ModuleState {
+            running: true,
+            last_error: None,
+        })
+    }
+}
+
+/// What a tick of an op saw while its journal was on disk.
+#[derive(Default)]
+struct DuringOp {
+    /// Moments, between ticks, with the journal on disk.
+    ticks: usize,
+    /// Packets that reached the client at those moments.
+    swaps: usize,
+    /// Moments at which the arena served graphics files other than before.
+    served_other: usize,
+}
+
+struct H {
+    dir: PathBuf,
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    got: Vec<(PlayerId, Vec<u8>)>,
+    /// Looks at a starting module that answer nothing yet.
+    silent: Arc<AtomicU32>,
+}
+
+impl H {
+    fn new(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "features", "lua"]);
+        let mut zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        let silent = Arc::new(AtomicU32::new(0));
+        zone.res
+            .insert(StatusSource(Arc::new(Running(silent.clone()))));
+        Self {
+            dir: dir.0.clone(),
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            got: Vec::new(),
+            silent,
+        }
+    }
+
+    fn tick(&mut self) {
+        self.t += 1;
+        self.zone.set_now(Ticks(self.t));
+        oss_server::timers::run_due(&mut self.zone);
+        self.lo.collect(&mut self.zone);
+        for id in self.zone.players.ids() {
+            for (d, _) in self.lo.take(id) {
+                if d.first() == Some(&ext::TYPE) {
+                    self.got.push((id, d));
+                }
+            }
+        }
+    }
+
+    fn ticks(&mut self, n: u64) {
+        for _ in 0..n {
+            self.tick();
+        }
+    }
+
+    /// Logs in as `name`, offers `level_file_swap` when `swap`, and enters
+    /// `arena`.
+    fn join(&mut self, name: &str, swap: bool, arena: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(10);
+        if let Some(pl) = self.zone.players.get_mut(p) {
+            pl.authenticated = true;
+        }
+        let caps = Frame::control(Message::Caps(Caps {
+            ext_protocol: 1,
+            api_version: 1,
+            caps: Capabilities {
+                level_file_swap: swap,
+                ..Capabilities::default()
+            },
+            packs: vec![],
+        }));
+        self.zone
+            .handle_packet(p, &caps.encode(Via::DATAGRAM).expect("encode"));
+        self.ticks(2);
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            optional_graphics: Some(1),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(20);
+        p
+    }
+
+    fn served(&self, arena: &str) -> BTreeMap<String, [u8; 32]> {
+        self.zone
+            .arenas
+            .iter()
+            .find(|a| a.name == arena)
+            .and_then(|a| a.ext.get::<ArenaGraphics>())
+            .map(|g| g.0.iter().map(|(n, f)| (n.clone(), f.sha256)).collect())
+            .unwrap_or_default()
+    }
+
+    /// `LEVEL_FILE` frames sent to `p` since the last call.
+    fn swaps(&mut self, p: PlayerId) -> Vec<LevelFile> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.got)
+            .into_iter()
+            .partition(|(to, _)| *to == p);
+        self.got = rest;
+        mine.into_iter()
+            .filter_map(|(_, d)| {
+                let f = Frame::decode(&d, Via::DATAGRAM)
+                    .or_else(|_| Frame::decode(&d, Via::Sized))
+                    .expect("valid frame");
+                match f.message {
+                    Message::LevelFile(m) => Some(m),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Ticks until `slot` holds the op's answer, noting what each tick saw
+    /// while the op's journal was on disk.
+    fn run_op(
+        &mut self,
+        watch: PlayerId,
+        slot: Arc<Mutex<Option<Result<(), OpError>>>>,
+    ) -> DuringOp {
+        let journal = self.dir.join("data/features/journal.json");
+        let before = self.served("turf");
+        let mut during = DuringOp::default();
+        for _ in 0..3000 {
+            if let Some(r) = slot.lock().expect("lock").take() {
+                r.expect("the op succeeds");
+                return during;
+            }
+            // the files changed on disk and the journal not yet gone: what
+            // the zone serves, and has sent, is still as before
+            if journal.exists() {
+                during.ticks += 1;
+                self.lo.collect(&mut self.zone);
+                during.swaps += self.lo.take(watch).len();
+                if self.served("turf") != before {
+                    during.served_other += 1;
+                }
+            }
+            self.tick();
+        }
+        panic!("the op never answered");
+    }
+
+    fn install(&mut self, watch: PlayerId) -> DuringOp {
+        let bytes = std::fs::read(BUNDLE).expect("bundle");
+        let req = Install {
+            id: ID.into(),
+            version: "1.0.0".into(),
+            bundle: Bundle {
+                sha256: pack_archive::hex(&pack_archive::sha256(&bytes)),
+                signature: sign(&bytes),
+                bytes,
+            },
+            scope: Scope::Arenas(vec!["turf".into()]),
+            settings: BTreeMap::new(),
+            pack_required: false,
+        };
+        let slot: Arc<Mutex<Option<Result<(), OpError>>>> = Default::default();
+        let s2 = slot.clone();
+        ops::install(
+            &mut self.zone,
+            Who::default(),
+            req,
+            Box::new(move |_, r| *s2.lock().expect("lock") = Some(r.map(|_| ()))),
+        );
+        self.run_op(watch, slot)
+    }
+
+    fn update(&mut self, watch: PlayerId) -> DuringOp {
+        let bytes = std::fs::read(BUNDLE_1_1).expect("bundle");
+        let req = Update {
+            id: ID.into(),
+            version: "1.1.0".into(),
+            bundle: Bundle {
+                sha256: pack_archive::hex(&pack_archive::sha256(&bytes)),
+                signature: sign(&bytes),
+                bytes,
+            },
+            settings: BTreeMap::new(),
+        };
+        let slot: Arc<Mutex<Option<Result<(), OpError>>>> = Default::default();
+        let s2 = slot.clone();
+        ops::update(
+            &mut self.zone,
+            Who::default(),
+            req,
+            Box::new(move |_, r| *s2.lock().expect("lock") = Some(r.map(|_| ()))),
+        );
+        self.run_op(watch, slot)
+    }
+
+    fn remove(&mut self, watch: PlayerId) -> DuringOp {
+        let req = Remove {
+            id: ID.into(),
+            delete_data: false,
+            confirm: None,
+        };
+        let slot: Arc<Mutex<Option<Result<(), OpError>>>> = Default::default();
+        let s2 = slot.clone();
+        ops::remove(
+            &mut self.zone,
+            Who::default(),
+            req,
+            Box::new(move |_, r| *s2.lock().expect("lock") = Some(r.map(|_| ()))),
+        );
+        self.run_op(watch, slot)
+    }
+}
+
+/// The `zlgfx-` file in `arenas/turf`, by name, with its bytes.
+fn built(dir: &TempDir) -> (String, Vec<u8>) {
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.0.join("arenas/turf"))
+        .expect("dir")
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("zlgfx-")
+                .then(|| (name, std::fs::read(e.path()).expect("read")))
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one graphics file");
+    found.remove(0)
+}
+
+fn swap(stay: u32, seq: u32, name: &str, bytes: &[u8]) -> LevelFile {
+    LevelFile {
+        version: 0,
+        stay,
+        seq,
+        name: name.into(),
+        action: LevelFileAction::Swap {
+            sha256: sha2::Sha256::digest(bytes).into(),
+            file: bytes.to_vec(),
+        },
+    }
+}
+
+fn removal(seq: u32, name: &str) -> LevelFile {
+    LevelFile {
+        version: 0,
+        stay: 1,
+        seq,
+        name: name.into(),
+        action: LevelFileAction::Remove,
+    }
+}
+
+#[test]
+fn graphics_files_go_out_once_settled_and_are_served_as_settled() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let ann = h.join("ann", true, "turf");
+    let bob = h.join("bob", false, "turf");
+    h.swaps(ann);
+    h.swaps(bob);
+
+    // the install builds the file
+    let during = h.install(ann);
+    assert_eq!(during.swaps, 0, "nothing goes before the op is settled");
+    h.ticks(2);
+    let (name, bytes) = built(&dir);
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    assert_eq!(
+        h.served("turf").get(&name),
+        Some(&sha),
+        "served once settled"
+    );
+    assert_eq!(h.swaps(ann), [swap(1, 1, &name, &bytes)]);
+    assert!(h.swaps(bob).is_empty(), "not granted");
+
+    // the update waits for its module to start in turf, with its journal on
+    // disk and the rebuilt file written: nothing changes for the arena yet
+    h.ticks(100);
+    let before = h.served("turf");
+    h.silent.store(3, Ordering::Relaxed);
+    let during = h.update(ann);
+    assert!(
+        during.ticks > 0,
+        "the update waited a tick with its journal"
+    );
+    assert_eq!(during.swaps, 0, "nothing goes before the update is settled");
+    assert_eq!(
+        during.served_other, 0,
+        "an entering player is served the files as they were settled"
+    );
+    h.ticks(2);
+    let (name2, bytes2) = built(&dir);
+    assert_ne!(bytes2, bytes, "the update rebuilt the file");
+    assert_ne!(h.served("turf"), before);
+    let got = h.swaps(ann);
+    if name2 == name {
+        assert_eq!(got, [swap(1, 2, &name, &bytes2)]);
+    } else {
+        let mut want = vec![removal(2, &name), swap(1, 1, &name2, &bytes2)];
+        want.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(got, want);
+    }
+
+    // the removal takes it away
+    h.ticks(100);
+    let during = h.remove(ann);
+    assert_eq!(during.swaps, 0);
+    h.ticks(2);
+    assert!(h.served("turf").is_empty());
+    let seq = if name2 == name { 3 } else { 2 };
+    assert_eq!(h.swaps(ann), [removal(seq, &name2)]);
+}

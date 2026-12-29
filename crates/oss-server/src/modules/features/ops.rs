@@ -4381,7 +4381,8 @@ fn write_outside(
     }
     store::delete_journal(p)?;
     packsettings::reload(zone, &stores);
-    reload_graphics(zone, writes.iter().map(|(path, _)| path.as_path()));
+    // past rolling back: arenas serve the graphics files as written now
+    crate::modules::mapnewsdl::settle_graphics(zone);
     Ok(())
 }
 
@@ -4536,7 +4537,6 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     arenaman::reload_config(zone);
     let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
     packsettings::reload(zone, &stores);
-    reload_graphics(zone, writes.iter().map(|(path, _)| path.as_path()));
     if let Err(e) = changed {
         let e = OpError::internal(STAGE, e);
         return roll_back(zone, &p, &tx, &journal, e, finish);
@@ -4770,6 +4770,9 @@ fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish
     let gone = store::delete_journal(p);
     match &gone {
         Ok(()) => {
+            // past rolling back: arenas serve the graphics files as written
+            // now, and live swaps send what changed (zone-link, Live swap)
+            crate::modules::mapnewsdl::settle_graphics(zone);
             for d in remove_after {
                 if let Err(e) = store::remove_dir(d) {
                     tracing::warn!(target: "features", dir = %d.display(), "can't delete an old feature folder: {e}");
@@ -4850,36 +4853,7 @@ pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<(
     sync_grants(zone, &store::read_records(p)?);
     arenaman::reload_config(zone);
     packsettings::reload(zone, stores);
-    reload_graphics(zone, j.snapshot.iter().map(|s| s.path.as_path()));
     store::delete_journal(p)
-}
-
-/// Each running arena whose graphics file is among `paths`, written or
-/// removed, reads its level files again, so a player who enters it from
-/// now on gets the file as it is (zone-link 0.29.0).
-fn reload_graphics<'a>(zone: &mut Zone, paths: impl Iterator<Item = &'a Path>) {
-    let dirs: BTreeSet<&Path> = paths
-        .filter(|path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| graphics::is_reserved(n) && n.ends_with(".lvz"))
-        })
-        .filter_map(Path::parent)
-        .collect();
-    if dirs.is_empty() {
-        return;
-    }
-    let names: Vec<String> = zone
-        .arenas
-        .iter()
-        .map(|a| a.name.clone())
-        .filter(|n| {
-            gfx_dir(zone, &crate::arena::basename(n)).is_some_and(|d| dirs.contains(d.as_path()))
-        })
-        .collect();
-    for n in names {
-        crate::modules::mapnewsdl::reload_arena(zone, &n);
-    }
 }
 
 fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, finish: Done<()>) {
@@ -5434,6 +5408,8 @@ pub fn recover(zone: &mut Zone) {
     // enters: unless the zone is blocked now
     if !store::is_blocked(&p) {
         start_zone_packs(zone, &p);
+        // the graphics files as recovery left them are settled
+        crate::modules::mapnewsdl::settle_graphics(zone);
     }
 }
 
@@ -5505,6 +5481,8 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
     };
     store::clear_blocked(&p)
         .map_err(|e| OpError::internal(None, format!("can't clear blocked: {e}")))?;
+    // no journal is left: the graphics files on disk are settled
+    crate::modules::mapnewsdl::settle_graphics(zone);
     // the host's holds too: a features module reloaded while blocked has
     // none of its own on record (only this store holds modules)
     let mut held = zone

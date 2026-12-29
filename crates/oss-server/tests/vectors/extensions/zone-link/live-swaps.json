@@ -1,0 +1,1507 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.46.0",
+  "description": "Live swap (0.45.0): the LEVEL_FILE frames a zone sends when an arena's graphics file is rebuilt or removed, at most one send a second in each arena, and since 0.46.0 the catch-up send that completes a client's entry.",
+  "cases": [
+    {
+      "id": "live-swaps-one",
+      "description": "One commit: the swap goes at once to the granted clients in the arena, not to the client without level_file_swap nor to the one in another arena.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-coalesce",
+      "description": "Three commits within a second: the first goes at once, the next two wait for the second to end and only the latest is sent.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1200,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          },
+          {
+            "at": 1500,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-back-as-sent",
+      "description": "A file that is back, when the second ends, as every client in the arena holds it is not sent again, and that moment starts no second: a commit just after it goes at once.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1300,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          },
+          {
+            "at": 1600,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 2100,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 2100,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-same-as-entry",
+      "description": "A commit that leaves the file as the clients already hold it sends nothing; the next change goes at once.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {
+          "duel": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        },
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1100,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1100,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-remove",
+      "description": "A file a transaction took away is sent as a removal.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {
+          "duel": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        },
+        "commits": [
+          {
+            "at": 5000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": null
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 5000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "remove",
+              "sha256": null,
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-remove-then-rebuild",
+      "description": "A removal and a later rebuild of the same name go on with one count: seq 1, then seq 2.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {
+          "duel": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        },
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": null
+          },
+          {
+            "at": 3000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "remove",
+              "sha256": null,
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 3000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-arenas-apart",
+      "description": "Each arena has its own second: a commit in race just after one in duel goes at once.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1100,
+            "arena": "race",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 1100,
+              "arena": "race",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                3
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-two-files",
+      "description": "Two files in one arena share its second: the beacon's file, changed after the flag's was sent, waits for the second to end.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1500,
+            "arena": "duel",
+            "name": "zlgfx-996020291b38eda4.lvz",
+            "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-996020291b38eda4.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-two-files-one-moment",
+      "description": "Two files changed while a send waits go together when the second ends, each with its own seq.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1200,
+            "arena": "duel",
+            "name": "zlgfx-996020291b38eda4.lvz",
+            "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4"
+          },
+          {
+            "at": 1400,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                4
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-996020291b38eda4.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-same-moment",
+      "description": "Two commits at the same moment count together: only the later file is sent.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 3,
+            "granted": true,
+            "arena": "race",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-who-is-in",
+      "description": "A client who entered while the send waited got the settled file at entry, so it is not sent it again; one who enters at the moment of the send gets it at entry instead, and one who left at or before that moment is not sent it.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1200,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 1500,
+            "left": null
+          },
+          {
+            "pid": 6,
+            "granted": true,
+            "arena": "duel",
+            "entered": 2000,
+            "left": null
+          },
+          {
+            "pid": 7,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": 2000
+          },
+          {
+            "pid": 8,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": 1100
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1,
+                7,
+                8
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-nobody",
+      "description": "With nobody in the arena nothing is sent, and no second starts.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1500,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": []
+      },
+      "expect": {
+        "ok": {
+          "sends": []
+        }
+      }
+    },
+    {
+      "id": "live-swaps-entered-with-replaced",
+      "description": "A is sent; B waits for the second to end; a client enters with B; A again before the second ends. The client that was there all along holds A and is sent nothing, but the one that entered holds B and is sent A.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1200,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          },
+          {
+            "at": 1700,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 1500,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                5
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-entered-with-added",
+      "description": "The beacon's file is added and taken away again within a wait. A client there all along never held it and is sent nothing for it; one that entered between got it at entry and is sent its removal.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1200,
+            "arena": "duel",
+            "name": "zlgfx-996020291b38eda4.lvz",
+            "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4"
+          },
+          {
+            "at": 1600,
+            "arena": "duel",
+            "name": "zlgfx-996020291b38eda4.lvz",
+            "sha256": null
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 1400,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-996020291b38eda4.lvz",
+              "seq": 1,
+              "action": "remove",
+              "sha256": null,
+              "to": [
+                5
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-only-who-differs",
+      "description": "Each send goes only to the clients whose file differs: a client that entered after the beacon file was added and before the flag changed is sent only the flag's.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1500,
+            "arena": "duel",
+            "name": "zlgfx-996020291b38eda4.lvz",
+            "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4"
+          },
+          {
+            "at": 1600,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 1550,
+            "left": null
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                5
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-996020291b38eda4.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4",
+              "to": [
+                1
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-catch-up",
+      "description": "Since 0.46.0. A client's entry files were taken at 900, before the commit at 1000, and its entry completed at 1100: it is sent the flag's file at 1100, alone, at once; the commit at 1300 still waits for the second the 1000 send started, which the catch-up did not move.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1300,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 1100,
+            "left": null,
+            "taken": 900
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1
+              ]
+            },
+            {
+              "at": 1100,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                5
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 3,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1,
+                5
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-catch-up-during-wait",
+      "description": "Since 0.46.0. A send waits for the second to end at 2000 when a client whose files were taken at 1100 completes its entry at 1500: it is caught up at once with the file settled at 1200, and the waiting send at 2000 then goes to the client there all along only.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          },
+          {
+            "at": 1200,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 1500,
+            "left": null,
+            "taken": 1100
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1
+              ]
+            },
+            {
+              "at": 1500,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 2,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                5
+              ]
+            },
+            {
+              "at": 2000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 3,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-catch-up-removal",
+      "description": "Since 0.46.0. The beacon's file is removed between the moment a client's entry files were taken and the end of its entry: the catch-up sends it the removal, and the flag's file, unchanged, is not sent.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {
+          "duel": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+            "zlgfx-996020291b38eda4.lvz": "7aab5ff5bc67fcd494c583c1d8009c5d81f87d138dd8c03416d9b87d0b74c6e4"
+          }
+        },
+        "commits": [
+          {
+            "at": 5000,
+            "arena": "duel",
+            "name": "zlgfx-996020291b38eda4.lvz",
+            "sha256": null
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 5200,
+            "left": null,
+            "taken": 4900
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 5000,
+              "arena": "duel",
+              "name": "zlgfx-996020291b38eda4.lvz",
+              "seq": 1,
+              "action": "remove",
+              "sha256": null,
+              "to": [
+                1
+              ]
+            },
+            {
+              "at": 5200,
+              "arena": "duel",
+              "name": "zlgfx-996020291b38eda4.lvz",
+              "seq": 2,
+              "action": "remove",
+              "sha256": null,
+              "to": [
+                5
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-catch-up-nothing",
+      "description": "Since 0.46.0. A client whose entry files were taken before its entry completed, with no commit between, is sent nothing at entry.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {
+          "duel": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        },
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 5,
+            "granted": true,
+            "arena": "duel",
+            "entered": 3000,
+            "left": null,
+            "taken": 2000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "136b965d549da15e51b454ee6c849141a7b022ee0562d1046ceb722c376c136d",
+              "to": [
+                1
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "live-swaps-catch-up-not-granted",
+      "description": "Since 0.46.0. A client without level_file_swap is never caught up: it keeps the files it got until it next enters.",
+      "section": "live-swap",
+      "op": "live_swaps",
+      "input": {
+        "files": {},
+        "commits": [
+          {
+            "at": 1000,
+            "arena": "duel",
+            "name": "zlgfx-7e0b85a43e645ceb.lvz",
+            "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10"
+          }
+        ],
+        "clients": [
+          {
+            "pid": 1,
+            "granted": true,
+            "arena": "duel",
+            "entered": 0,
+            "left": null
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "arena": "duel",
+            "entered": 1100,
+            "left": null,
+            "taken": 900
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "sends": [
+            {
+              "at": 1000,
+              "arena": "duel",
+              "name": "zlgfx-7e0b85a43e645ceb.lvz",
+              "seq": 1,
+              "action": "swap",
+              "sha256": "3a8bb8194ff791470c5381a9dde698e82bd6c0e2b7be843adecc5b7263a69b10",
+              "to": [
+                1
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

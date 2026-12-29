@@ -262,6 +262,15 @@ impl Zone {
         }
     }
 
+    /// Queues a sized transfer tagged `token`: the transport raises
+    /// [`crate::net::SizedSent`] with it once the transfer has gone, or will
+    /// not go (see [`Outbox::send_sized_tagged`]).
+    pub fn send_sized_tagged(&mut self, to: PlayerId, data: Arc<[u8]>, token: u64) {
+        if !self.text.is_text(to) {
+            self.outbox.send_sized_tagged(to, data, token);
+        }
+    }
+
     /// Switches a player's connection to the transport limits of a granted
     /// `max_datagram` of `n` bytes (see [`Outbox::use_limits`]).
     pub fn use_limits(&mut self, player: PlayerId, n: u16) {

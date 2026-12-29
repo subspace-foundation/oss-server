@@ -646,7 +646,11 @@ removed with the feature.
   `arenas/turf/` and gets `turf`'s graphics files, and every public arena
   (`0`, `1`, …) reads `arenas/(public)/`, where the zone puts their files
   even when that folder has no `arena.conf` of its own. Each feature has
-  one graphics file there, listed once, for all of them.
+  one graphics file there, listed once, for all of them. When more than one
+  of those arenas has picks for the feature, the picks of the arena named
+  for the folder win (`turf`'s, for `arenas/turf/`); without them, those of
+  the first, in name order, of the arenas that read the folder (`0` before
+  `1`, `turf2` before `turf3`).
 - **A `zlgfx-*.lvz` file put by hand in the folder of an arena where a
   feature with graphics slots runs** is deleted the next time the zone
   builds that folder's graphics files: the names are the zone's. List a level file of your own under another name.
@@ -680,7 +684,23 @@ removed with the feature.
   deleted when the zone next starts. A zone whose features were installed
   before it built graphics files builds them at its first start, and an
   arena made later gets its files when the zone makes it; a player already
-  in a running arena gets a new file when they next enter it.
+  in a running arena gets a new file when they next enter it, unless their
+  client takes live swaps (below).
+- **Only once it can't be rolled back.** Players entering an arena get its
+  graphics files as the last feature change left them once that change
+  could no longer be rolled back (after a restart, as the zone's recovery
+  of an interrupted change left them), never a file a change still under
+  way has written.
+- **Live swap.** A client that offers `level_file_swap` (extension-packet
+  0.19.0) is granted it and gets a change to its arena's graphics files at
+  once, without entering again (zone-link 0.45.0, Live swap): the rebuilt
+  file, or its removal, in `LEVEL_FILE`, once the change can no longer be
+  rolled back. An arena gets at most one such send a second: changes made
+  within it wait for it to end, and only the latest of each file goes, to
+  each granted client that doesn't already hold it. A client whose entry
+  was under way when a change settled is sent it as its entry completes.
+  Every other client, Continuum included, keeps the files it got on entry
+  until it next enters.
 
 ## Owner scripts
 
