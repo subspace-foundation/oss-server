@@ -25,16 +25,23 @@
 //!   to 2 takes `XpFirst` experience, and each later level `XpGrowth`
 //!   percent of the one before, up to `MaxLevel` ([`Curve`]).
 //! - **HUD.** Each gain goes to the player as `HUD_PROGRESS`, showing their
-//!   total and level, on the track [`label`] of their arena's pack: the pack
-//!   id, or when that is longer than 16 bytes its last `.`-separated part cut
-//!   to 16. An arena runs one pack, so its HUD host
-//!   sees one track; two packs whose labels match never share a host. On
+//!   total and level, on the track [`label`] of their arena's first pack:
+//!   the pack id, or when that is longer than 16 bytes its last
+//!   `.`-separated part cut to 16. An arena running several packs still has
+//!   the one track, its first pack's: experience is one total in the zone,
+//!   kept by no pack, so another pack's track would show the same numbers
+//!   under another name. Its HUD host sees one track; two packs whose
+//!   labels match never share a host. On
 //!   entering an arena with a pack the player is sent their standing on its
 //!   track with no gain. A player without the HUD is told of a level-up in a
 //!   chat message to them alone.
 //! - **Entry flag.** An arena whose config sets `[Rpg] EntryFlag` admits
-//!   only players holding that flag of its pack's progress (as a quest's
-//!   `set_flag` or a dialogue gives it). Anyone else is told "You can't
+//!   only players holding that flag of its first pack's progress (as a
+//!   quest's `set_flag` or a dialogue gives it). `<pack>/<flag>` names the
+//!   flag of any pack the arena runs, the first included, at that pack's
+//!   own scope, as quest conditions name it. A name whose part before the
+//!   `/` is no pack the arena runs is read whole as the first pack's flag,
+//!   and warned of, since hardly anyone holds such a flag. Anyone else is told "You can't
 //!   enter `arena` yet." (the arena's name) and sent back to the last arena
 //!   they were let into, or, if none (or it is this one), to a public
 //!   arena; they take no part in its quests meanwhile. Let in regardless:
@@ -494,14 +501,48 @@ fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
     if is_entry_staff(zone, p) {
         return true;
     }
+    let (key, flag) = entry_flag(zone, arena, &track, &flag);
     // `None`: a fake player or a bot
     with_held(zone, p, |h| {
-        h.failed
-            || h.recs
-                .get(&track.key)
-                .is_some_and(|r| r.flags.contains(&flag))
+        h.failed || h.recs.get(&key).is_some_and(|r| r.flags.contains(flag))
     })
     .unwrap_or(true)
+}
+
+/// The progress record and bare flag `[Rpg] EntryFlag` value `flag` reads
+/// in `arena` (its `track`): `<pack>/<flag>` names the flag of any of the
+/// arena's packs, the first included, kept at that pack's own scope, as
+/// quest conditions name it. A bare name is the first pack's; so is a name
+/// whose part before the `/` is no pack the arena runs, read whole and
+/// warned of, as it keeps out everyone but staff unless someone holds a
+/// flag of that very name.
+fn entry_flag<'a>(zone: &Zone, arena: ArenaId, track: &Track, flag: &'a str) -> (Key, &'a str) {
+    let Some((pack, bare)) = flag.split_once('/') else {
+        return (track.key.clone(), flag);
+    };
+    if pack == track.key.pack {
+        return (track.key.clone(), bare);
+    }
+    let Some(&per_arena) = track.packs.get(pack) else {
+        let name = zone
+            .arenas
+            .get(arena)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        tracing::warn!(target: "npc", arena = name, flag, pack, "Rpg:EntryFlag names a pack the arena doesn't run: read whole as the first pack's flag, which only staff are likely to get past");
+        return (track.key.clone(), flag);
+    };
+    let scope = per_arena
+        .then(|| store::arena_scope(zone, arena))
+        .flatten()
+        .unwrap_or_else(|| ZONE.to_owned());
+    (
+        Key {
+            pack: pack.to_owned(),
+            scope,
+        },
+        bare,
+    )
 }
 
 /// Whether `p` is staff `[Rpg] EntryFlag` lets in to the arena they are

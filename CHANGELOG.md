@@ -23,6 +23,16 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **`[Rpg] EntryFlag` can name any of the arena's NPC packs' flags**
+  (oss-server#630). In an arena running several NPC packs,
+  `EntryFlag = <pack>/<flag>` admits players holding that pack's flag, kept
+  at that pack's own progress scope, for any pack the arena runs, the first
+  included. A bare name still reads the first pack's flag. A `<pack>/` the
+  arena doesn't run is read whole as the first pack's flag, and the zone
+  warns of it. The HUD progress
+  track stays the first pack's: experience is one total in the zone, so it
+  shows the same under any pack's name. A second pack's quest grants
+  (titles, looks, banners) still go by the first pack until oss-server#653.
 - **Lua NPC modules: groups, spawners and the NPC actions** (oss-server#579,
   lua-server-api 0.17.1). An admitted module can now use these calls:
   - `npc.spawn_group(id, { count, at, params })`: 1 to 16 NPCs as one

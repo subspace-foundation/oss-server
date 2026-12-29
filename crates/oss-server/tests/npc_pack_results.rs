@@ -167,7 +167,12 @@ fn arena_conf(packs: &[&str]) -> String {
 }
 
 /// A zone whose arena `duo` runs both packs, the first one first, and whose
-/// arena `solo` runs only the first; the second pack's `feature.toml` is
+/// arena `solo` runs only the first. `gate`, `bare`, `own`, `stray` and
+/// `kin` run both and set `[Rpg] EntryFlag`: `gate` the second pack's lamp
+/// (`beta.npcs/lamp`), `bare` and `own` the first pack's (`lamp`,
+/// `alpha.npcs/lamp`), `stray` a pack no arena runs (`nowhere.npcs/lamp`),
+/// and `kin` the second pack's lamp in `duo`'s arena group
+/// (`ScoreGroup = duo`). The second pack's `feature.toml` is
 /// `beta_feature` (none if `None`).
 fn zone(beta_feature: Option<&str>) -> TempDir {
     let nanos = std::time::SystemTime::now()
@@ -226,6 +231,43 @@ fn zone(beta_feature: Option<&str>) -> TempDir {
             arena_conf(&[ALPHA, BETA]).into(),
         ),
         ("arenas/solo/arena.conf".into(), arena_conf(&[ALPHA]).into()),
+        (
+            "arenas/gate/arena.conf".into(),
+            format!(
+                "{}[Rpg]\nEntryFlag = {BETA}/lamp\n",
+                arena_conf(&[ALPHA, BETA])
+            )
+            .into(),
+        ),
+        (
+            "arenas/bare/arena.conf".into(),
+            format!("{}[Rpg]\nEntryFlag = lamp\n", arena_conf(&[ALPHA, BETA])).into(),
+        ),
+        (
+            "arenas/own/arena.conf".into(),
+            format!(
+                "{}[Rpg]\nEntryFlag = {ALPHA}/lamp\n",
+                arena_conf(&[ALPHA, BETA])
+            )
+            .into(),
+        ),
+        (
+            "arenas/stray/arena.conf".into(),
+            format!(
+                "{}[Rpg]\nEntryFlag = nowhere.npcs/lamp\n",
+                arena_conf(&[ALPHA, BETA])
+            )
+            .into(),
+        ),
+        (
+            "arenas/kin/arena.conf".into(),
+            format!(
+                "{}[Rpg]\nEntryFlag = {BETA}/lamp\n",
+                arena_conf(&[ALPHA, BETA])
+            )
+            .replacen("Map = duo.lvl\n", "Map = duo.lvl\nScoreGroup = duo\n", 1)
+            .into(),
+        ),
     ];
     if let Some(f) = beta_feature {
         files.push((format!("packs/{BETA}/feature.toml"), f.into()));
@@ -347,6 +389,12 @@ impl H {
         self.tick(5);
     }
 
+    /// The name of the arena `p` is in.
+    fn arena_name(&self, p: PlayerId) -> String {
+        let a = self.arena_of(p);
+        self.zone.arenas.get(a).expect("arena").name.clone()
+    }
+
     fn arena_of(&self, p: PlayerId) -> ArenaId {
         self.zone
             .players
@@ -462,6 +510,71 @@ fn two_packs_with_a_faction_of_one_name_keep_two_standings_and_their_own_flags()
         "{envoy:?}"
     );
     assert!(!envoy.iter().any(|l| l.contains("[Dark]")), "{envoy:?}");
+}
+
+#[test]
+fn an_entry_flag_names_a_pack_s_flag_as_pack_slash_flag() {
+    let mut h = H::new();
+    // the first pack's lamp only
+    let p = h.join("dock-pilot", "duo");
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "1");
+    h.talk(p, "Warden", "2");
+    h.talk(p, "Warden", "bye");
+    assert_eq!(h.flags(p, ALPHA), vec!["lamp".to_owned()]);
+    h.go(p, "gate");
+    assert_eq!(h.arena_name(p), "duo", "the second pack's lamp isn't held");
+    h.go(p, "bare");
+    assert_eq!(h.arena_name(p), "bare", "a bare name is the first pack's");
+    h.go(p, "own");
+    assert_eq!(
+        h.arena_name(p),
+        "own",
+        "the first pack named as alpha.npcs/lamp"
+    );
+    h.go(p, "stray");
+    assert_eq!(
+        h.arena_name(p),
+        "own",
+        "a pack the arena doesn't run: its whole name, which no one holds"
+    );
+    // the second pack's lamp only
+    let q = h.join("lamp-pilot", "duo");
+    h.talk(q, "Envoy", "hi");
+    h.talk(q, "Envoy", "1");
+    h.talk(q, "Envoy", "2");
+    h.talk(q, "Envoy", "bye");
+    assert_eq!(h.flags(q, BETA), vec!["lamp".to_owned()]);
+    assert_eq!(h.flags(q, ALPHA), Vec::<String>::new());
+    h.go(q, "bare");
+    assert_eq!(h.arena_name(q), "duo", "the first pack's lamp isn't held");
+    h.go(q, "own");
+    assert_eq!(h.arena_name(q), "duo", "nor named as alpha.npcs/lamp");
+    h.go(q, "gate");
+    assert_eq!(h.arena_name(q), "gate", "the second pack's lamp is held");
+}
+
+#[test]
+fn an_entry_flag_reads_a_per_arena_pack_s_flag_in_its_own_arena_group() {
+    let mut h = H::with(Some("progress = \"arena\"\n"));
+    let q = h.join("lamp-pilot", "duo");
+    h.talk(q, "Envoy", "hi");
+    h.talk(q, "Envoy", "1");
+    h.talk(q, "Envoy", "2");
+    h.talk(q, "Envoy", "bye");
+    assert_eq!(
+        h.flags(q, BETA),
+        vec!["lamp".to_owned()],
+        "kept for duo's group"
+    );
+    h.go(q, "gate");
+    assert_eq!(h.arena_name(q), "duo", "gate's own group has no lamp");
+    h.go(q, "kin");
+    assert_eq!(
+        h.arena_name(q),
+        "kin",
+        "kin shares duo's group, and its lamp"
+    );
 }
 
 #[test]
