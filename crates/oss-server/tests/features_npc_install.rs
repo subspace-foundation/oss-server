@@ -1032,6 +1032,40 @@ fn a_zone_wide_pack_with_no_public_folder_installs_and_runs_in_arena_zero() {
     assert_eq!(h.alive(a, "drone"), 1);
 }
 
+/// With no `arenas/(default)/arena.conf` and no fallback `arena.conf`, the
+/// check of the public arenas still reads the `Npc:Packs` line the install
+/// would write there (oss-server#642): a zone-wide pack clashing with one
+/// already installed zone-wide is refused for `(public)`, and nothing is
+/// written.
+#[test]
+fn the_public_check_reads_the_default_config_the_install_would_create() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let wide = "example.npc-wide";
+    let mut req = install_in(
+        wide,
+        npc_bundle_of(wide, "1.0.0", 1, DRONE, false, &[]),
+        "1.0.0",
+        ARENA,
+    );
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed zone-wide");
+    // the file the install wrote is gone (an operator removed it, say), and
+    // there is no other `arena.conf` for (public) to fall back on: the next
+    // install writes it again, with both packs on its `Npc:Packs` line
+    std::fs::remove_file(dir.0.join("arenas/(default)/arena.conf")).expect("rm");
+    assert!(!dir.0.join("arena.conf").exists() && !dir.0.join("conf/arena.conf").exists());
+    let before = tree(&dir);
+    let mut req = install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0");
+    req.scope = Scope::Zone;
+    let e = h.install(req).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some("(public)"));
+    assert!(e.message.contains("more than one pack"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+    assert!(!dir.0.join("arenas/(default)/arena.conf").exists());
+}
+
 /// A config folder of its own for an arena that reads another's: a stray
 /// `arenas/<name>/arena.conf` no arena loads (oss-server#583).
 fn stray_conf(dir: &TempDir, name: &str) {
