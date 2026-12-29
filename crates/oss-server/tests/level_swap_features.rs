@@ -80,6 +80,7 @@ fn temp_zone() -> TempDir {
         ("conf/groupdef.conf", "[default]\ncmd_go\n".into()),
         ("arenas/(default)/arena.conf", "[Lua]\nModules =\n".into()),
         ("arenas/turf/arena.conf", "[Lua]\nModules =\n".into()),
+        ("arenas/hall/arena.conf", "[Lua]\nModules =\n".into()),
     ] {
         let p = dir.join(path);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
@@ -288,6 +289,17 @@ impl H {
     }
 
     fn install(&mut self, watch: PlayerId) -> DuringOp {
+        self.install_in(watch, &["turf"])
+    }
+
+    fn install_in(&mut self, watch: PlayerId, arenas: &[&str]) -> DuringOp {
+        let slot = self.start_install(arenas);
+        self.run_op(watch, slot)
+    }
+
+    /// Starts the install of 1.0.0 in `arenas`; its answer goes in the slot
+    /// returned.
+    fn start_install(&mut self, arenas: &[&str]) -> Arc<Mutex<Option<Result<(), OpError>>>> {
         let bytes = std::fs::read(BUNDLE).expect("bundle");
         let req = Install {
             id: ID.into(),
@@ -297,7 +309,7 @@ impl H {
                 signature: sign(&bytes),
                 bytes,
             },
-            scope: Scope::Arenas(vec!["turf".into()]),
+            scope: Scope::Arenas(arenas.iter().map(|a| a.to_string()).collect()),
             settings: BTreeMap::new(),
             pack_required: false,
         };
@@ -309,10 +321,16 @@ impl H {
             req,
             Box::new(move |_, r| *s2.lock().expect("lock") = Some(r.map(|_| ()))),
         );
-        self.run_op(watch, slot)
+        slot
     }
 
     fn update(&mut self, watch: PlayerId) -> DuringOp {
+        let slot = self.start_update();
+        self.run_op(watch, slot)
+    }
+
+    /// Starts the update to 1.1.0; its answer goes in the slot returned.
+    fn start_update(&mut self) -> Arc<Mutex<Option<Result<(), OpError>>>> {
         let bytes = std::fs::read(BUNDLE_1_1).expect("bundle");
         let req = Update {
             id: ID.into(),
@@ -332,7 +350,22 @@ impl H {
             req,
             Box::new(move |_, r| *s2.lock().expect("lock") = Some(r.map(|_| ()))),
         );
-        self.run_op(watch, slot)
+        slot
+    }
+
+    /// Ticks until `slot` holds the op's answer.
+    fn answer(&mut self, slot: &Mutex<Option<Result<(), OpError>>>) -> Result<(), OpError> {
+        for _ in 0..3000 {
+            if let Some(r) = slot.lock().expect("lock").take() {
+                return r;
+            }
+            self.tick();
+        }
+        panic!("the op never answered");
+    }
+
+    fn journal(&self) -> bool {
+        self.dir.join("data/features/journal.json").exists()
     }
 
     fn remove(&mut self, watch: PlayerId) -> DuringOp {
@@ -355,7 +388,12 @@ impl H {
 
 /// The `zlgfx-` file in `arenas/turf`, by name, with its bytes.
 fn built(dir: &TempDir) -> (String, Vec<u8>) {
-    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.0.join("arenas/turf"))
+    built_in(dir, "turf")
+}
+
+/// The `zlgfx-` file in `arenas/<folder>`, by name, with its bytes.
+fn built_in(dir: &TempDir, folder: &str) -> (String, Vec<u8>) {
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.0.join("arenas").join(folder))
         .expect("dir")
         .flatten()
         .filter_map(|e| {
@@ -450,4 +488,81 @@ fn graphics_files_go_out_once_settled_and_are_served_as_settled() {
     assert!(h.served("turf").is_empty());
     let seq = if name2 == name { 3 } else { 2 };
     assert_eq!(h.swaps(ann), [removal(seq, &name2)]);
+}
+
+#[test]
+fn an_arena_made_while_an_op_waits_gets_the_settled_files_and_keeps_them_after_a_rollback() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let ann = h.join("ann", true, "turf");
+    h.install_in(ann, &["turf", "hall"]);
+    h.ticks(2);
+    let sha = |b: &[u8]| -> [u8; 32] { sha2::Sha256::digest(b).into() };
+    let (name, bytes) = built_in(&dir, "hall");
+    let hall = BTreeMap::from([(name, sha(&bytes))]);
+    let turf = h.served("turf");
+    assert!(!turf.is_empty());
+    h.ticks(100);
+    h.swaps(ann);
+
+    // the update waits for its module to start in turf, and never hears
+    // that it did; meanwhile it has written hall's file
+    h.silent.store(u32::MAX, Ordering::Relaxed);
+    let slot = h.start_update();
+    h.ticks(1);
+    assert!(h.journal(), "the update waits with its journal on disk");
+    assert_ne!(built_in(&dir, "hall").1, bytes, "hall's file is rewritten");
+
+    // nobody was in hall: the arena is made now, while the op may still
+    // roll back, and serves the files as settled
+    let dan = h.join("dan", true, "hall");
+    assert!(h.journal(), "still waiting");
+    assert_eq!(h.served("hall"), hall);
+    assert_eq!(h.served("turf"), turf);
+
+    // the module never reports: the update rolls back
+    let r = h.answer(&slot);
+    assert!(r.is_err(), "the update fails");
+    h.silent.store(0, Ordering::Relaxed);
+    h.ticks(2);
+    assert!(!h.journal());
+    assert_eq!(built_in(&dir, "hall").1, bytes, "hall's file is put back");
+    assert_eq!(h.served("hall"), hall);
+    assert_eq!(h.served("turf"), turf);
+    assert!(h.swaps(dan).is_empty(), "dan holds the settled file");
+    assert!(h.swaps(ann).is_empty(), "nothing changed in turf");
+}
+
+#[test]
+fn a_folder_without_graphics_files_when_an_op_began_has_none_until_it_settles() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let ann = h.join("ann", true, "turf");
+    h.swaps(ann);
+
+    // the install waits for its module to start in turf, and never hears
+    // that it did; meanwhile it has written the files of turf and hall
+    h.silent.store(u32::MAX, Ordering::Relaxed);
+    let slot = h.start_install(&["turf", "hall"]);
+    h.ticks(1);
+    assert!(h.journal(), "the install waits with its journal on disk");
+    built_in(&dir, "hall");
+
+    // hall is made now: it had no graphics files when the op began, so it
+    // serves none while the op may still roll back
+    let dan = h.join("dan", true, "hall");
+    assert!(h.journal(), "still waiting");
+    assert!(h.served("hall").is_empty());
+    assert!(h.served("turf").is_empty());
+
+    // the module never reports: the install rolls back
+    let r = h.answer(&slot);
+    assert!(r.is_err(), "the install fails");
+    h.silent.store(0, Ordering::Relaxed);
+    h.ticks(2);
+    assert!(!h.journal());
+    assert!(h.served("hall").is_empty());
+    assert!(h.served("turf").is_empty());
+    assert!(h.swaps(dan).is_empty());
+    assert!(h.swaps(ann).is_empty());
 }

@@ -124,12 +124,29 @@ fn settled_graphics(zone: &mut Zone, base: &str) -> Vec<SettledFile> {
     {
         return files.clone();
     }
-    let files = read_graphics(zone, base);
+    // while an op's journal is on disk the files there may still be rolled
+    // back: a folder the op did not find with graphics files when it began
+    // (`hold_graphics`) had none settled
+    let files = if crate::modules::features::ops::op_under_way(zone) {
+        Vec::new()
+    } else {
+        read_graphics(zone, base)
+    };
     zone.res
         .get_or_default::<SettledGraphics>()
         .0
         .insert(base.to_owned(), files.clone());
     files
+}
+
+/// A features op is about to write its journal, and then the store's
+/// files: the graphics files of every folder that has them now are kept as
+/// settled, if they are not kept already, so that nothing the op writes is
+/// taken for settled before it is.
+pub fn hold_graphics(zone: &mut Zone) {
+    for base in crate::modules::features::ops::graphics_bases(zone) {
+        settled_graphics(zone, &base);
+    }
 }
 
 /// The features module's change to graphics files can no longer be rolled
@@ -274,8 +291,14 @@ pub fn lvz_files(zone: &Zone, arena: ArenaId) -> Vec<(PathBuf, bool)> {
         .get::<SettledGraphics>()
         .and_then(|s| s.0.get(&a.basename))
         .map(|files| files.iter().map(|f| f.path.clone()).collect());
-    let gfx: Vec<PathBuf> =
-        settled.unwrap_or_else(|| crate::modules::features::ops::graphics_files(zone, &a.name));
+    let gfx: Vec<PathBuf> = settled.unwrap_or_else(|| {
+        // none settled while an op may still roll back (`settled_graphics`)
+        if crate::modules::features::ops::op_under_way(zone) {
+            Vec::new()
+        } else {
+            crate::modules::features::ops::graphics_files(zone, &a.name)
+        }
+    });
     for path in gfx {
         if out.len() >= MAX_LVZ_FILES {
             tracing::warn!(target: "mapnewsdl", arena = arena.0, file = %path.display(), "more than {MAX_LVZ_FILES} LVZ files: graphics file left out");

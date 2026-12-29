@@ -3862,6 +3862,32 @@ pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The folders (`arena::basename`) that have graphics files now: those
+/// [`graphics_files`] lists, in name order.
+pub fn graphics_bases(zone: &Zone) -> Vec<String> {
+    if zone.res.get::<Store>().is_none() {
+        return Vec::new();
+    }
+    let p = paths(zone);
+    let Ok(records) = store::read_records(&p) else {
+        return Vec::new();
+    };
+    let mut bases: Vec<String> = gfx_plan(zone, &p, &records, None)
+        .into_iter()
+        .filter(|f| f.built() && f.path().is_file())
+        .map(|f| f.base)
+        .collect();
+    bases.sort();
+    bases.dedup();
+    bases
+}
+
+/// Whether an op's journal is on disk: what the store's files hold may
+/// still be rolled back.
+pub fn op_under_way(zone: &Zone) -> bool {
+    zone.res.get::<Store>().is_some() && paths(zone).journal().exists()
+}
+
 /// `file_too_large` (0.45.0): the first arena, in name order, where a
 /// graphics file the op would build, one that `old` did not decide the
 /// same, holds pictures adding up to more than 7 MiB.
@@ -4381,6 +4407,8 @@ fn write_outside(
         modules: Vec::new(),
         stores: stores.clone(),
     };
+    // the graphics files as they are now are the settled ones
+    crate::modules::mapnewsdl::hold_graphics(zone);
     store::write_journal(p, &journal)?;
     let written = writes.iter().try_for_each(|(path, bytes)| match bytes {
         Some(b) => store::write_durably(path, b),
@@ -4523,6 +4551,8 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
         Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
     };
     tx.looks = looks;
+    // the graphics files as they are now are the settled ones
+    crate::modules::mapnewsdl::hold_graphics(zone);
     if let Err(e) = store::write_journal(&p, &journal) {
         return fail(
             zone,
@@ -4866,7 +4896,11 @@ pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<(
     sync_grants(zone, &store::read_records(p)?);
     arenaman::reload_config(zone);
     packsettings::reload(zone, stores);
-    store::delete_journal(p)
+    store::delete_journal(p)?;
+    // nothing is left to roll back: the graphics files as put back are
+    // settled, and an arena whose files differ reads them again
+    crate::modules::mapnewsdl::settle_graphics(zone);
+    Ok(())
 }
 
 fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, finish: Done<()>) {

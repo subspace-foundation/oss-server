@@ -649,8 +649,8 @@ removed with the feature.
   one graphics file there, listed once, for all of them. When more than one
   of those arenas has picks for the feature, the picks of the arena named
   for the folder win (`turf`'s, for `arenas/turf/`); without them, those of
-  the first, in name order, of the arenas that read the folder (`0` before
-  `1`, `turf2` before `turf3`).
+  the first, in name order, of the arenas that read the folder and have
+  picks for it (`0` before `1`, `turf2` before `turf3`).
 - **A `zlgfx-*.lvz` file put by hand in the folder of an arena where a
   feature with graphics slots runs** is deleted the next time the zone
   builds that folder's graphics files: the names are the zone's. List a level file of your own under another name.
@@ -700,7 +700,8 @@ removed with the feature.
   each granted client that doesn't already hold it. A client whose entry
   was under way when a change settled is sent it as its entry completes.
   Every other client, Continuum included, keeps the files it got on entry
-  until it next enters.
+  until it next enters, and so does a granted client that took no level
+  files on entry (optional graphics off).
 
 ## Owner scripts
 

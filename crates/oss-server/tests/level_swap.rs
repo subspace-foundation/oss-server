@@ -42,6 +42,8 @@ struct H {
     t: u64,
     /// Frames sent to each player and not yet looked at.
     got: BTreeMap<u16, Vec<(Vec<u8>, bool)>>,
+    /// The `optional_graphics` of the next entries.
+    optional_graphics: u8,
 }
 
 /// One `LEVEL_FILE`, and whether it came in a sized transfer.
@@ -79,6 +81,7 @@ impl H {
             lo: Loopback::default(),
             t: 0,
             got: BTreeMap::new(),
+            optional_graphics: 1,
         }
     }
 
@@ -169,8 +172,8 @@ impl H {
             y_res: 768,
             arena_type: c2s::arena_type::NAMED,
             arena: FixedStr::new(arena.as_bytes()),
-            // listed every level file at entry, graphics files included
-            optional_graphics: Some(1),
+            // 1: listed every level file at entry, graphics files included
+            optional_graphics: Some(self.optional_graphics),
             ..Default::default()
         }
         .encode(&mut buf);
@@ -396,7 +399,7 @@ fn a_client_entering_gets_the_settled_files_and_is_not_sent_them_again() {
     // the settled files are what an entering client holds
     let bob = h.join("bob", Client::Swap, "duel");
     h.swaps(ann);
-    h.swaps(bob);
+    assert!(h.swaps(bob).is_empty(), "nothing at entry: it got b listed");
     h.tick(100);
     assert_eq!(files(&h.swaps(ann)), [swap(1, 2, NAME, &b)]);
     assert!(h.swaps(bob).is_empty(), "it got b at entry");
@@ -437,4 +440,50 @@ fn a_client_that_left_is_sent_nothing() {
     h.swaps(ann);
     h.settle("duel", &[(NAME, &file(1, 50))]);
     assert!(h.swaps(ann).is_empty());
+}
+
+#[test]
+fn a_removal_replaces_a_waiting_sized_swap_of_the_same_file() {
+    let mut h = H::new();
+    let ann = h.join("ann", Client::Swap, "duel");
+    h.swaps(ann);
+    let (x, y) = (file(1, 20_000), file(2, 20_000));
+    // x is handed to the transport and stays on its way; y waits behind it;
+    // then the file is removed, in a datagram
+    h.settle("duel", &[(NAME, &x)]);
+    h.tick_uncollected(100);
+    h.settle("duel", &[(NAME, &y)]);
+    h.tick_uncollected(100);
+    h.settle("duel", &[]);
+    let mut got = Vec::new();
+    for _ in 0..5 {
+        got.extend(files(&h.swaps(ann)));
+        h.tick_uncollected(1);
+    }
+    got.sort_by_key(|f| f.seq);
+    // y never goes: the removal is the file's latest send
+    assert_eq!(got, [swap(1, 1, NAME, &x), removal(1, 3, NAME)]);
+}
+
+#[test]
+fn a_granted_client_that_took_no_level_files_is_sent_no_swaps() {
+    let mut h = H::new();
+    let ann = h.join("ann", Client::Swap, "duel");
+    let a = file(1, 50);
+    h.settle("duel", &[(NAME, &a)]);
+    h.tick(100);
+    // cid declines optional graphics: listed only the map at entry
+    h.optional_graphics = 0;
+    let cid = h.join("cid", Client::Swap, "duel");
+    assert_eq!(h.granted(cid), Some(true));
+    h.swaps(ann);
+    assert!(h.swaps(cid).is_empty(), "no catch-up of files it declined");
+    let b = file(2, 50);
+    h.settle("duel", &[(NAME, &b)]);
+    h.tick(100);
+    assert_eq!(files(&h.swaps(ann)), [swap(1, 2, NAME, &b)]);
+    assert!(h.swaps(cid).is_empty(), "nor a change to them");
+    // and on entering again, likewise
+    h.go(cid, "duel");
+    assert!(h.swaps(cid).is_empty());
 }

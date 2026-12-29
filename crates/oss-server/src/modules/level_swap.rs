@@ -14,7 +14,10 @@
 //!   left them, and calls [`arena_files`] when an arena's files change.
 //! - **What each client holds.** For each granted client in the arena the
 //!   zone keeps each graphics file's state as the client holds it: as it got
-//!   it at entry, or as it was last sent to it.
+//!   it at entry, or as it was last sent to it. A granted client that was
+//!   not listed the arena's level files at entry (optional graphics off, and
+//!   not Continuum) took none of its graphics files, and is sent none of
+//!   them that stay, as it declined them.
 //! - **At most one send a second.** In each arena a send starts at least
 //!   1000 ms after the last one started there. A change within that second
 //!   waits for it to end; then each granted client in the arena is sent, for
@@ -31,8 +34,8 @@
 //! - **Transport.** `LEVEL_FILE` is always reliable: a removal, and a swap
 //!   that fits the session's frame limit, in reliable datagrams; a larger
 //!   swap in a sized transfer. A client is handed at most one swap in a sized
-//!   transfer at a time; a newer send of a file it has not been handed yet
-//!   replaces the waiting one, so only the latest goes.
+//!   transfer at a time; a newer send of a file it has not been handed yet,
+//!   a removal included, replaces the waiting one, so only the latest goes.
 //!
 //! [`Swaps`] is the schedule on its own, driven by a millisecond clock, as
 //! zone-link's `live_swaps` operation describes it; the rest wires it to the
@@ -372,7 +375,7 @@ pub fn entered(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     };
     let stays = p.ext.get::<Stays>().copied().unwrap_or_default().0;
     p.ext.insert(Stays(stays.saturating_add(1)));
-    let held = p.ext.remove::<Taken>().map(|t| t.0).unwrap_or_default();
+    let taken = p.ext.remove::<Taken>();
     // a queue for the arena it left is of no use: a frame for another stay
     // is dropped
     p.ext.remove::<Waiting>();
@@ -381,10 +384,13 @@ pub fn entered(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     let Some(s) = zone.res.get_mut::<State>() else {
         return;
     };
-    if !granted {
+    // a client that was not listed the arena's level files at entry (one
+    // with optional graphics off, not Continuum) takes no graphics files
+    // this stay: none are swapped either
+    let Some(Taken(held)) = taken.filter(|_| granted) else {
         s.0.leave(player.0);
         return;
-    }
+    };
     let sends = s.0.enter(now, player.0, &name, held);
     deliver(zone, sends);
 }
@@ -468,6 +474,15 @@ fn deliver(zone: &mut Zone, sends: Vec<Send>) {
 /// sized transfer, one at a time, a newer one of the same file replacing one
 /// that waits.
 fn send_one(zone: &mut Zone, player: PlayerId, name: &str, message: Message) {
+    // a newer send of the file replaces one still waiting, whichever way it
+    // goes: a removal in a datagram too
+    if let Some(w) = zone
+        .players
+        .get_mut(player)
+        .and_then(|p| p.ext.get_mut::<Waiting>())
+    {
+        w.queue.retain(|(n, _)| n != name);
+    }
     if super::extension::send_control_datagram_if_fits(zone, player, &message) {
         return;
     }
@@ -475,7 +490,6 @@ fn send_one(zone: &mut Zone, player: PlayerId, name: &str, message: Message) {
         return;
     };
     let w = p.ext.get_or_default::<Waiting>();
-    w.queue.retain(|(n, _)| n != name);
     w.queue.push_back((name.to_owned(), message));
     pump(zone, player);
 }
