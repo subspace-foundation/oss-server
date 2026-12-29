@@ -5,8 +5,35 @@ notes on GitHub cover what is listed under its version here.
 
 ## Unreleased
 
+### Changed
+
+- **Built against oss-core b58b6bb** (oss-server#645). The new oss-core brings:
+  - NPC host calls at run time (npc 0.29.0–0.32.0), which no module can make yet;
+  - spawn points bound to the map;
+  - point and path values that are malformed or off the map give no place instead of a panic;
+  - the quest engine's `record` event naming its quest.
+  
+  No server change was needed.
+- **NPC pack settings: a key spelled twice keeps the first spelling's value**
+  (oss-server#645). An arena section with `HpScale = 2` and `hpscale = 3`
+  now uses 2 and reports `hpscale` as unknown; before, both were dropped
+  and the default applied. The log no longer says a default applies to a
+  value that wasn't used, since a map-bound setting may have none, and an
+  `invalid` warning always names the setting as the pack declares it.
+
 ### Added
 
+- **NPC packs: an arena's map-bound settings reach the NPCs** (oss-server#385,
+  npc spec "Setting references"). A place field that refers to a pack's
+  `region`, `point` or `path` setting (`{ setting = "Route" }`) now takes the
+  arena's value, read from the map as the module API reads it. Each tile
+  becomes the pixel at its centre (`16 × t + 8`), so an NPC patrols the
+  arena's route. A value not valid for its setting or the map falls back to
+  the setting's own default. With neither, the field is as if not given,
+  where before every such reference resolved as having no value. A pack
+  whose place field refers to a `regions`, `staged_regions` or `stops`
+  setting now fails its check (`setting_type`) instead of passing with a
+  warning.
 - **oss-biller: drop a connected zone by its key** (oss-server#596).
   `Biller::drop_zone` and `BillerHandle::drop_zone` end a zone's link the
   way a disconnect does: its sessions end with play time saved, and the zone
@@ -141,9 +168,14 @@ notes on GitHub cover what is listed under its version here.
 - **Quests see a player go into spectator mode** (oss-server#574, npc
   0.27.0). Going into spectator mode is now a `ship_change` to ship 9, the
   spectator ship, so it ends the player's quest carries even when they keep
-  their frequency, and a condition such as `ship >= 9` holds while they
-  spectate. Before, it was not reported to quests at all. Ships 1–8 are
-  unchanged.
+  their frequency. A player who enters an arena already spectating, or is
+  spectating when its quest engine is built, is added as on a ship and
+  then changes to ship 9 at the engine's next step (oss-server#633), so a
+  condition such as `ship >= 9` holds for every spectator, however they
+  came to spectate. The NPC world sees a spectator as ship 9 too, for a
+  dialogue condition on `ship`, where before it saw ship 8, the Shark.
+  Before, going into spectator mode was not reported to quests at all.
+  Ships 1–8 are unchanged.
 - **NPC hit estimates see the arena's bricks as they stand**
   (oss-server#621). With `Brick:CountBricksAsWalls`, an NPC's shots in the
   estimate are now stopped by the arena's live bricks, and no longer by
