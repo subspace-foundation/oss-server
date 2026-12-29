@@ -275,9 +275,10 @@ through the same fetch, signature and journal as any bundle:
   results: a pack removed and installed again finds them where it left
   them. The arena's first pack still names the arena's world and its HUD
   progress track: the track shows the zone's one experience total, so it
-  would show the same under any pack's name. `[Rpg] EntryFlag` reads the
-  first pack's flag, or another of the arena's packs' as `<pack>/<flag>`
-  (at that pack's own scope), as quest conditions name it. Quest grants
+  would show the same under any pack's name. `[Rpg] EntryFlag` reads a
+  bare name as the first pack's flag, and `<pack>/<flag>` as that pack's,
+  for any pack the arena runs (at that pack's own scope), as quest
+  conditions name it. Quest grants
   still go by the first pack (oss-server#653).
   Results the first pack kept for another pack's quests, before each pack
   kept its own, move to that pack only if it has none of its own there;

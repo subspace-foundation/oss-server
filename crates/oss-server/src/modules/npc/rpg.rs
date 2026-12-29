@@ -38,9 +38,10 @@
 //! - **Entry flag.** An arena whose config sets `[Rpg] EntryFlag` admits
 //!   only players holding that flag of its first pack's progress (as a
 //!   quest's `set_flag` or a dialogue gives it). `<pack>/<flag>` names the
-//!   flag of another pack the arena runs, at that pack's own scope, as
-//!   quest conditions name it; a name whose part before the `/` is no pack
-//!   the arena runs is the first pack's, whole. Anyone else is told "You can't
+//!   flag of any pack the arena runs, the first included, at that pack's
+//!   own scope, as quest conditions name it. A name whose part before the
+//!   `/` is no pack the arena runs is read whole as the first pack's flag,
+//!   and warned of, since hardly anyone holds such a flag. Anyone else is told "You can't
 //!   enter `arena` yet." (the arena's name) and sent back to the last arena
 //!   they were let into, or, if none (or it is this one), to a public
 //!   arena; they take no part in its quests meanwhile. Let in regardless:
@@ -509,18 +510,28 @@ fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
 }
 
 /// The progress record and bare flag `[Rpg] EntryFlag` value `flag` reads
-/// in `arena` (its `track`): `<pack>/<flag>` names the flag of another of
-/// the arena's packs, kept at that pack's own scope, as quest conditions
-/// name it; any other name (a bare one, or one whose part before the `/`
-/// is no pack the arena runs) is the first pack's.
+/// in `arena` (its `track`): `<pack>/<flag>` names the flag of any of the
+/// arena's packs, the first included, kept at that pack's own scope, as
+/// quest conditions name it. A bare name is the first pack's; so is a name
+/// whose part before the `/` is no pack the arena runs, read whole and
+/// warned of, as it keeps out everyone but staff unless someone holds a
+/// flag of that very name.
 fn entry_flag<'a>(zone: &Zone, arena: ArenaId, track: &Track, flag: &'a str) -> (Key, &'a str) {
-    let Some((pack, bare)) = flag
-        .split_once('/')
-        .filter(|(pack, _)| *pack != track.key.pack && track.packs.contains_key(*pack))
-    else {
+    let Some((pack, bare)) = flag.split_once('/') else {
         return (track.key.clone(), flag);
     };
-    let per_arena = track.packs.get(pack).copied().unwrap_or(false);
+    if pack == track.key.pack {
+        return (track.key.clone(), bare);
+    }
+    let Some(&per_arena) = track.packs.get(pack) else {
+        let name = zone
+            .arenas
+            .get(arena)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        tracing::warn!(target: "npc", arena = name, flag, pack, "Rpg:EntryFlag names a pack the arena doesn't run: read whole as the first pack's flag, which only staff are likely to get past");
+        return (track.key.clone(), flag);
+    };
     let scope = per_arena
         .then(|| store::arena_scope(zone, arena))
         .flatten()
