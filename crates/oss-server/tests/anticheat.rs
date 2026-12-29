@@ -1004,12 +1004,17 @@ fn bricks_arena() -> H {
 
 /// [`bricks_arena`] with bricks lasting `ticks` (`Brick:BrickTime`).
 fn bricks_arena_lasting(ticks: u32) -> H {
+    bricks_arena_on(ticks, Vec::new())
+}
+
+/// [`bricks_arena_lasting`] on `map`, a raw `.lvl` tile list.
+fn bricks_arena_on(ticks: u32, map: Vec<u8>) -> H {
     H::with_map(
         "Enabled = 1\nCooldown = 0\n",
         &format!(
             "[General]\nMap = test.lvl\n[Brick]\nCountBricksAsWalls = 1\nBrickTime = {ticks}\n"
         ),
-        Some(Vec::new()),
+        Some(map),
     )
 }
 
@@ -1029,6 +1034,11 @@ fn settle(h: &mut H, p: PlayerId) {
 /// back on the left (a jump it knows of and excuses), so a later crossing
 /// isn't preceded by an unexcused jump back through the brick.
 fn cross(h: &mut H, p: PlayerId) {
+    cross_at(h, p, 4800);
+}
+
+/// [`cross`] at pixel row `y`.
+fn cross_at(h: &mut H, p: PlayerId, y: i16) {
     oss_server::modules::anticheat::excuse(
         &mut h.zone,
         p,
@@ -1036,9 +1046,9 @@ fn cross(h: &mut H, p: PlayerId) {
     );
     h.tick(10);
     let t = h.t as u32;
-    h.send_pos(p, t, 4790, 4800, 1600, 1000, 0, 0);
+    h.send_pos(p, t, 4790, y, 1600, 1000, 0, 0);
     h.tick(20);
-    h.send_pos(p, t + 20, 4822, 4800, 1600, 1000, 0, 0);
+    h.send_pos(p, t + 20, 4822, y, 1600, 1000, 0, 0);
     h.tick(10);
 }
 
@@ -1107,6 +1117,66 @@ fn an_own_brick_over_an_enemy_brick_still_stops_the_ship() {
     oss_server::modules::bricks::drop_brick(&mut h.zone, a, 1, BRICK);
     oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
     h.tick(SEEN);
+    cross(&mut h, p);
+    assert_eq!(h.seen(), vec![Check::Wall]);
+}
+
+/// A tile 250 the map itself holds is a wall to everyone: a team's own brick
+/// laid over it doesn't open it for that team's ships, even where the brick
+/// does open the tiles it drew.
+#[test]
+fn an_own_brick_over_the_maps_own_tile_250_still_stops_the_ship() {
+    // tile 250 in column 300 from row 300 down; the brick covers rows
+    // 200..=400, so it draws rows 200..300 itself. Each crossing is 50 rows
+    // from either end of what it meets, too far to fly round.
+    let mut map = Vec::new();
+    for y in 300u32..=400 {
+        map.extend_from_slice(&(300u32 | (y << 12) | (250u32 << 24)).to_le_bytes());
+    }
+    let mut h = bricks_arena_on(100_000, map);
+    let p = h.player("alice");
+    set_freq(&mut h, p, 0);
+    settle(&mut h, p);
+    let a = arena_of(&h, p);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(SEEN);
+    // row 350 (pixel 5600): the map's own tile
+    cross_at(&mut h, p, 5600);
+    assert_eq!(h.seen(), vec![Check::Wall], "the map's tile");
+    // row 250 (pixel 4000): only the brick, which is the ship's own team's
+    cross_at(&mut h, p, 4000);
+    assert_eq!(h.seen(), vec![Check::Wall], "the brick's own tile");
+}
+
+/// A brick is judged over the whole of a stretch between two position
+/// packets: one dropped after the first of them doesn't count against the
+/// stretch, even once it is older than the ship's grace when the next
+/// arrives, since the ship may have crossed its line before it was there.
+#[test]
+fn a_brick_dropped_between_two_packets_is_not_a_wall_for_that_stretch() {
+    // a 10 ms round trip: the grace is 51 ticks
+    const GAP: u64 = 60;
+    let mut h = bricks_arena();
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    settle(&mut h, p);
+    oss_server::modules::lagdata::transport(&mut h.zone, p, 10, 0, 0, None);
+    let a = arena_of(&h, p);
+    oss_server::modules::anticheat::excuse(
+        &mut h.zone,
+        p,
+        oss_server::modules::anticheat::Excuse::Jump,
+    );
+    h.tick(10);
+    let t = h.t as u32;
+    h.send_pos(p, t, 4790, 4800, 1600, 1000, 0, 0);
+    h.tick(1);
+    oss_server::modules::bricks::drop_brick(&mut h.zone, a, 0, BRICK);
+    h.tick(GAP);
+    h.send_pos(p, t + 1 + GAP as u32, 4822, 4800, 1600, 1000, 0, 0);
+    h.tick(10);
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    // a stretch that starts once the brick is old enough is judged by it
     cross(&mut h, p);
     assert_eq!(h.seen(), vec![Check::Wall]);
 }
