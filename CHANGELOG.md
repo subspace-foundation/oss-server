@@ -23,6 +23,28 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Lua NPC modules: groups, spawners and the NPC actions** (oss-server#579,
+  lua-server-api 0.17.1). An admitted module can now use these calls:
+  - `npc.spawn_group(id, { count, at, params })`: 1 to 16 NPCs as one
+    group, spawned whole or not at all. `h:group()` and `npc.find({ group })`
+    find them.
+  - `npc.spawner(id, { region, max_alive, respawn_s, group_size, params })`:
+    keeps NPCs coming in an area, up to 32 spawners per arena. Its handle's
+    `stop()` ends it.
+  - The handle actions `set_state`, `say`, `use_skill`, `move_to` and
+    `set_encounter_open`. They answer `nil, "unknown"` at once for a state
+    or skill the NPC hasn't got, a background skill, a target that isn't a
+    living player, or an NPC with no `[encounter]`.
+
+  The spawner's region must be an area of the world: a circle, rectangle or
+  polygon place of the module's packs, or a map region. A rectangle the
+  arena's owner gave the module is `nil, "unknown"`. When a module stops or
+  reloads, its spawners stop; its NPCs stay until they die. A module spawner
+  without room waits in the spawn queue like a pack's spawner, and
+  `?npcstatus` lists it as a module spawner (oss-server#643).
+
+  `npc.roll_loot` and `h:damage` are still absent (oss-server#649). This
+  server still reports API 0.9.0.
 - **NPC packs: an arena's map-bound settings reach the NPCs** (oss-server#385,
   npc spec "Setting references"). A place field that refers to a pack's
   `region`, `point` or `path` setting (`{ setting = "Route" }`) now takes the

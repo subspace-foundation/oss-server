@@ -665,7 +665,8 @@ fn step_worlds(zone: &mut Zone) {
 
 /// Updates the queue for `arena` after its step, at zone tick `now`, with
 /// the ids its spawners spawned in it and whether they try again:
-/// - a spawner's entry stays until it spawns and is not refused again (it
+/// - a spawner's entry (a pack's spawner, or a module's, npc 0.31.0, which
+///   the engine runs as one) stays until it spawns and is not refused again (it
 ///   tries again only at its respawn period), or until it has missed two of
 ///   its retries, as the ticks between its listings measure them; a
 ///   spawner that doesn't try again (`RespawnScale` 0) doesn't wait. The
@@ -685,7 +686,8 @@ fn requeue(
     let listed = |f: SpawnFrom| waiting.iter().any(|w| w.from == f);
     for e in queue.iter_mut() {
         if e.arena == arena
-            && let limits::Asker::Engine(f @ SpawnFrom::Spawner(_)) = e.from
+            && let limits::Asker::Engine(f @ (SpawnFrom::Spawner(_) | SpawnFrom::ModuleSpawner(_))) =
+                e.from
             && listed(f)
         {
             e.every = Some(now.saturating_sub(e.seen));
@@ -694,7 +696,7 @@ fn requeue(
     }
     queue.retain(|e| match e.from {
         limits::Asker::Engine(f) if e.arena == arena => match f {
-            SpawnFrom::Spawner(_) => {
+            SpawnFrom::Spawner(_) | SpawnFrom::ModuleSpawner(_) => {
                 let missed = e.every.is_some_and(|p| now > e.seen + 2 * p + 100);
                 listed(f) || (!tried.contains(&e.id) && !missed)
             }
@@ -704,7 +706,7 @@ fn requeue(
     });
     for w in waiting {
         match w.from {
-            SpawnFrom::Spawner(_) if retry => {}
+            SpawnFrom::Spawner(_) | SpawnFrom::ModuleSpawner(_) if retry => {}
             SpawnFrom::Respawn(_) => {}
             _ => continue,
         }
@@ -841,6 +843,31 @@ mod tests {
         requeue(&mut q, a, &[refused(sp)], (&none, true), 900);
         let tried: BTreeSet<String> = ["drone".to_string()].into();
         requeue(&mut q, a, &[], (&tried, true), 1000);
+        assert!(q.is_empty());
+    }
+
+    /// A module spawner's refusal (npc 0.31.0) waits and is retried as a
+    /// pack spawner's is, and goes once the engine stops listing it: a
+    /// stopped module spawner's waiting spawns are dropped there.
+    #[test]
+    fn a_module_spawner_s_entry_waits_as_a_pack_spawner_s_does() {
+        let a = ArenaId(0);
+        let none = BTreeSet::new();
+        let mut q = Vec::new();
+        let sp = SpawnFrom::ModuleSpawner(7);
+        requeue(&mut q, a, &[refused(sp)], (&none, true), 100);
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].from, limits::Asker::Engine(sp));
+        // refused again: its period is measured
+        requeue(&mut q, a, &[refused(sp)], (&none, true), 300);
+        assert_eq!((q[0].seen, q[0].every), (300, Some(200)));
+        requeue(&mut q, a, &[], (&none, true), 800);
+        assert_eq!(q.len(), 1, "within two periods");
+        // stopped: the engine lists it no more, and it misses its retries
+        requeue(&mut q, a, &[], (&none, true), 801);
+        assert!(q.is_empty(), "two retries missed");
+        // one that doesn't try again doesn't wait
+        requeue(&mut q, a, &[refused(sp)], (&none, false), 900);
         assert!(q.is_empty());
     }
 

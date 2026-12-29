@@ -1009,6 +1009,19 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
                 st.tried.insert(id.to_owned());
             }
         }
+        if ev.ev == "call_refused" {
+            // a queued call the engine turned down in this step: the asker
+            // already had its answer, so this is only worth a debug line
+            tracing::debug!(
+                target: "npc",
+                arena = ?arena,
+                call = ev.get("do").as_str().unwrap_or(""),
+                npc = ev.get("npc").as_int(),
+                number = ev.get("number").as_int(),
+                why = ev.get("why").as_str().unwrap_or(""),
+                "engine refused a queued call"
+            );
+        }
         match (ev.ev, npc) {
             ("spawn", Some(n)) => on_spawn(
                 zone,

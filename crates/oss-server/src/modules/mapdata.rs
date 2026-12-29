@@ -138,6 +138,16 @@ impl ArenaMap {
         }
     }
 
+    /// The map's own tile at `(x, y)`, as loaded, without bricks (0 outside
+    /// the map).
+    pub fn base_tile(&self, x: i32, y: i32) -> u8 {
+        if (0..1024).contains(&x) && (0..1024).contains(&y) {
+            self.base.get(x as u32, y as u32)
+        } else {
+            0
+        }
+    }
+
     /// The security map checksum for `key` (ASSS `GetChecksum`).
     pub fn checksum(&self, key: u32) -> u32 {
         oss_proto::checksum::map_checksum(key, |x, y| self.tile(x, y))
@@ -246,14 +256,8 @@ impl ArenaMap {
     /// there when it goes. ASSS writes the brick over any tile and clears
     /// it to empty, opening the wall on the server's map.
     pub fn do_brick(&mut self, drop: bool, x1: i32, y1: i32, x2: i32, y2: i32) {
-        if x1 == x2 {
-            for y in y1..=y2 {
-                self.brick_tile(drop, x1, y);
-            }
-        } else if y1 == y2 {
-            for x in x1..=x2 {
-                self.brick_tile(drop, x, y1);
-            }
+        for (x, y) in brick_cells(x1, y1, x2, y2) {
+            self.brick_tile(drop, x, y);
         }
     }
 
@@ -267,6 +271,18 @@ impl ArenaMap {
             self.set_tile(x, y, if drop { TILE_BRICK } else { 0 });
         }
     }
+}
+
+/// The tiles [`ArenaMap::do_brick`] walks for a brick from `(x1, y1)` to
+/// `(x2, y2)`: a vertical line when `x1 == x2`, else a horizontal one when
+/// `y1 == y2`, from the first end to the second; none for any other brick.
+pub fn brick_cells(x1: i32, y1: i32, x2: i32, y2: i32) -> impl Iterator<Item = (i32, i32)> {
+    let vertical = (x1 == x2).then(|| (y1..=y2).map(move |y| (x1, y)));
+    let horizontal = (x1 != x2 && y1 == y2).then(|| (x1..=x2).map(move |x| (x, y1)));
+    vertical
+        .into_iter()
+        .flatten()
+        .chain(horizontal.into_iter().flatten())
 }
 
 /// Mutable access to an arena's map.
@@ -302,5 +318,29 @@ mod tests {
         assert!((x - 10).abs() <= 2 && (y - 10).abs() <= 2);
         let turf = map(&[(5, 5, 170), (6, 6, 170)]);
         assert_eq!(turf.turf_flags, 2);
+    }
+
+    #[test]
+    fn a_brick_walks_one_straight_line() {
+        let cells = |x1, y1, x2, y2| brick_cells(x1, y1, x2, y2).collect::<Vec<_>>();
+        assert_eq!(cells(4, 1, 4, 3), vec![(4, 1), (4, 2), (4, 3)]);
+        assert_eq!(cells(1, 7, 3, 7), vec![(1, 7), (2, 7), (3, 7)]);
+        assert_eq!(cells(5, 5, 5, 5), vec![(5, 5)]);
+        // do_brick draws nothing for these
+        assert!(cells(0, 0, 900, 900).is_empty());
+        assert!(cells(4, 3, 4, 1).is_empty());
+        assert!(cells(3, 7, 1, 7).is_empty());
+    }
+
+    #[test]
+    fn the_maps_own_tile_outlasts_a_brick() {
+        let mut m = map(&[(4, 2, 250)]);
+        m.do_brick(true, 4, 1, 4, 3);
+        assert_eq!((m.tile(4, 1), m.tile(4, 2), m.tile(4, 3)), (250, 250, 250));
+        assert_eq!((m.base_tile(4, 1), m.base_tile(4, 2)), (0, 250));
+        m.do_brick(false, 4, 1, 4, 3);
+        assert_eq!((m.tile(4, 1), m.tile(4, 2), m.tile(4, 3)), (0, 250, 0));
+        assert_eq!(m.base_tile(-1, 2), 0);
+        assert_eq!(m.base_tile(4, 1024), 0);
     }
 }
