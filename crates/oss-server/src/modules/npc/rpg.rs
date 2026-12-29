@@ -25,16 +25,22 @@
 //!   to 2 takes `XpFirst` experience, and each later level `XpGrowth`
 //!   percent of the one before, up to `MaxLevel` ([`Curve`]).
 //! - **HUD.** Each gain goes to the player as `HUD_PROGRESS`, showing their
-//!   total and level, on the track [`label`] of their arena's pack: the pack
-//!   id, or when that is longer than 16 bytes its last `.`-separated part cut
-//!   to 16. An arena runs one pack, so its HUD host
-//!   sees one track; two packs whose labels match never share a host. On
+//!   total and level, on the track [`label`] of their arena's first pack:
+//!   the pack id, or when that is longer than 16 bytes its last
+//!   `.`-separated part cut to 16. An arena running several packs still has
+//!   the one track, its first pack's: experience is one total in the zone,
+//!   kept by no pack, so another pack's track would show the same numbers
+//!   under another name. Its HUD host sees one track; two packs whose
+//!   labels match never share a host. On
 //!   entering an arena with a pack the player is sent their standing on its
 //!   track with no gain. A player without the HUD is told of a level-up in a
 //!   chat message to them alone.
 //! - **Entry flag.** An arena whose config sets `[Rpg] EntryFlag` admits
-//!   only players holding that flag of its pack's progress (as a quest's
-//!   `set_flag` or a dialogue gives it). Anyone else is told "You can't
+//!   only players holding that flag of its first pack's progress (as a
+//!   quest's `set_flag` or a dialogue gives it). `<pack>/<flag>` names the
+//!   flag of another pack the arena runs, at that pack's own scope, as
+//!   quest conditions name it; a name whose part before the `/` is no pack
+//!   the arena runs is the first pack's, whole. Anyone else is told "You can't
 //!   enter `arena` yet." (the arena's name) and sent back to the last arena
 //!   they were let into, or, if none (or it is this one), to a public
 //!   arena; they take no part in its quests meanwhile. Let in regardless:
@@ -494,14 +500,38 @@ fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
     if is_entry_staff(zone, p) {
         return true;
     }
+    let (key, flag) = entry_flag(zone, arena, &track, &flag);
     // `None`: a fake player or a bot
     with_held(zone, p, |h| {
-        h.failed
-            || h.recs
-                .get(&track.key)
-                .is_some_and(|r| r.flags.contains(&flag))
+        h.failed || h.recs.get(&key).is_some_and(|r| r.flags.contains(flag))
     })
     .unwrap_or(true)
+}
+
+/// The progress record and bare flag `[Rpg] EntryFlag` value `flag` reads
+/// in `arena` (its `track`): `<pack>/<flag>` names the flag of another of
+/// the arena's packs, kept at that pack's own scope, as quest conditions
+/// name it; any other name (a bare one, or one whose part before the `/`
+/// is no pack the arena runs) is the first pack's.
+fn entry_flag<'a>(zone: &Zone, arena: ArenaId, track: &Track, flag: &'a str) -> (Key, &'a str) {
+    let Some((pack, bare)) = flag
+        .split_once('/')
+        .filter(|(pack, _)| *pack != track.key.pack && track.packs.contains_key(*pack))
+    else {
+        return (track.key.clone(), flag);
+    };
+    let per_arena = track.packs.get(pack).copied().unwrap_or(false);
+    let scope = per_arena
+        .then(|| store::arena_scope(zone, arena))
+        .flatten()
+        .unwrap_or_else(|| ZONE.to_owned());
+    (
+        Key {
+            pack: pack.to_owned(),
+            scope,
+        },
+        bare,
+    )
 }
 
 /// Whether `p` is staff `[Rpg] EntryFlag` lets in to the arena they are
