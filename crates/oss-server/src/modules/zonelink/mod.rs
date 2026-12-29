@@ -40,6 +40,7 @@ pub mod conn;
 pub mod controls;
 pub mod features;
 pub mod fetch;
+pub mod graphics;
 pub mod live;
 pub mod ops;
 pub mod proto;

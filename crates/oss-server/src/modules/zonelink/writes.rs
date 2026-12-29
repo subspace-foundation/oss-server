@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::arenas::{self, ArenaWorld, Book, Event, Kind, SCOPE, State};
 use super::proto::{ErrorObj, Frame};
+use crate::modules::features::graphics::{self, PickRequest};
 
 /// The owner writes and `arena_content`, in the order of the spec's
 /// headings, with the timer ops (zone-link 0.32.0) last: `zone_info` lists
@@ -57,6 +58,7 @@ pub const COMOD_OPS: &[&str] = &["set_arena_settings", "arena_content"];
 pub const FEATURE_OPS: &[&str] = &[
     "install_arena_feature",
     "set_arena_feature_settings",
+    "set_arena_feature_graphics",
     "remove_arena_feature",
 ];
 
@@ -1261,6 +1263,14 @@ pub fn begin(
         "add_arena_file" => {
             let file = a.file.clone().unwrap_or_default();
             let owned = content.owner_files.iter().any(|f| f.name == file);
+            // names beginning zlgfx- are the zone's graphics files (zone-link
+            // 0.29.0), even where an owner file was given one before
+            if graphics::is_reserved(&file) {
+                return done(err(
+                    "name_taken",
+                    "Names beginning zlgfx- are the zone's graphics files.",
+                ));
+            }
             if !owned
                 && content
                     .level_files
@@ -1496,6 +1506,10 @@ pub struct FeatureBegun {
     pub fetch: Option<FeatureFetch>,
     /// The `settings` argument; `None` removes a key.
     pub settings: BTreeMap<String, Option<String>>,
+    /// `set_arena_feature_graphics`' `picks` (zone-link 0.29.0): slot id
+    /// as the request spelled it → the picture, or `None` to go back to the
+    /// slot's stock picture.
+    pub picks: BTreeMap<String, Option<PickRequest>>,
     /// `set_arena_feature_settings`' `dry_run` (zone-link 0.30.0): not
     /// begun, not counted, nothing changed.
     pub dry_run: bool,
@@ -1530,6 +1544,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             ("settings", true),
             ("dry_run", false),
         ],
+        "set_arena_feature_graphics" => &[("name", true), ("id", true), ("picks", true)],
         _ => &[("name", true), ("id", true)],
     };
     let dry_run = match args.get("dry_run") {
@@ -1589,6 +1604,10 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             settings.insert(k.clone(), v);
         }
     }
+    let picks = match args.get("picks") {
+        Some(v) => picks_arg(v)?,
+        None => BTreeMap::new(),
+    };
     Some((
         name.clone(),
         FeatureBegun {
@@ -1597,9 +1616,52 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             id: id.to_owned(),
             fetch,
             settings,
+            picks,
             dry_run,
         },
     ))
+}
+
+/// `set_arena_feature_graphics`' `picks` (zone-link 0.29.0): an object of
+/// 1 to 16 keys, each a slot id → a picture, `{"url", "sha256", "size",
+/// "type"}` (`url` a string; `sha256` 64 lower-case hex digits; `size` a
+/// whole number from 1; `type` `"png"` or `"bmp"`) and nothing else, or
+/// `null`. Anything else is `None`, `bad_request`. Whether a key names a
+/// slot is the op's step 2 (`unknown_slot`), and a picture's size its
+/// step 3 (`too_large`).
+fn picks_arg(v: &Value) -> Option<BTreeMap<String, Option<PickRequest>>> {
+    let o = v.as_object()?;
+    if o.is_empty() || o.len() > graphics::MAX_PICKS {
+        return None;
+    }
+    let mut picks = BTreeMap::new();
+    for (k, v) in o {
+        let pick = match v {
+            Value::Null => None,
+            Value::Object(p) => {
+                const MEMBERS: [&str; 4] = ["url", "sha256", "size", "type"];
+                if p.len() != MEMBERS.len() || !MEMBERS.iter().all(|m| p.contains_key(*m)) {
+                    return None;
+                }
+                let url = p["url"].as_str()?;
+                let sha256 = p["sha256"].as_str()?;
+                let size = p["size"].as_u64().filter(|n| *n >= 1)?;
+                let kind = graphics::Kind::of(p["type"].as_str()?)?;
+                if url.chars().count() > MAX_URL || !is_sha(sha256) {
+                    return None;
+                }
+                Some(PickRequest {
+                    url: url.to_owned(),
+                    sha256: sha256.to_owned(),
+                    size,
+                    kind,
+                })
+            }
+            _ => return None,
+        };
+        picks.insert(k.clone(), pick);
+    }
+    Some(picks)
 }
 
 /// Whether an owner feature op may change the arena of `record` now:
@@ -2421,6 +2483,83 @@ pub fn set_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn graphics_args(picks: Value) -> Map<String, Value> {
+        json!({"name": "duel", "id": "example.beacon-hunt", "picks": picks})
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn a_pick() -> Value {
+        json!({"url": "https://example.com/b.png", "sha256": "ab".repeat(32), "size": 3188, "type": "png"})
+    }
+
+    #[test]
+    fn graphics_picks_parse() {
+        let op = "set_arena_feature_graphics";
+        let (_, b) = feature_args(
+            op,
+            &graphics_args(json!({"beacon": a_pick(), "flag": null})),
+        )
+        .expect("parses");
+        assert_eq!(b.picks.len(), 2);
+        assert_eq!(b.picks["flag"], None);
+        let p = b.picks["beacon"].clone().expect("a pick");
+        assert_eq!(p.size, 3188);
+        assert_eq!(p.kind, graphics::Kind::Png);
+        // a key that is no slot is the op's own step, not bad_request
+        assert!(feature_args(op, &graphics_args(json!({"no such slot": null}))).is_some());
+        // a size over 1 MiB is step 3 (too_large), not bad_request
+        let mut big = a_pick();
+        big["size"] = json!(2_000_000);
+        assert!(feature_args(op, &graphics_args(json!({"beacon": big}))).is_some());
+        // picks is required
+        let mut a = graphics_args(json!({}));
+        a.remove("picks");
+        assert!(feature_args(op, &a).is_none());
+    }
+
+    #[test]
+    fn graphics_picks_that_are_bad_requests() {
+        let op = "set_arena_feature_graphics";
+        let seventeen: Map<String, Value> =
+            (0..17).map(|i| (format!("s{i}"), Value::Null)).collect();
+        let sixteen: Map<String, Value> = (0..16).map(|i| (format!("s{i}"), Value::Null)).collect();
+        assert!(feature_args(op, &graphics_args(Value::Object(sixteen))).is_some());
+        let mut bad = vec![
+            json!({}),
+            Value::Object(seventeen),
+            json!([]),
+            json!({"beacon": 1}),
+        ];
+        for (k, v) in [
+            ("type", json!("gif")),
+            ("sha256", json!("AB".repeat(32))),
+            ("sha256", json!("ab".repeat(31))),
+            ("size", json!(0)),
+            ("size", json!(-1)),
+            ("size", json!(1.5)),
+            ("url", json!(5)),
+            ("url", json!("u".repeat(MAX_URL + 1))),
+        ] {
+            let mut p = a_pick();
+            p[k] = v;
+            bad.push(json!({ "beacon": p }));
+        }
+        let mut extra = a_pick();
+        extra["extra"] = json!(1);
+        bad.push(json!({ "beacon": extra }));
+        let mut short = a_pick();
+        short.as_object_mut().map(|o| o.remove("type"));
+        bad.push(json!({ "beacon": short }));
+        for picks in bad {
+            assert!(
+                feature_args(op, &graphics_args(picks.clone())).is_none(),
+                "{picks}"
+            );
+        }
+    }
 
     #[test]
     fn int_values() {
