@@ -1117,7 +1117,9 @@ fn npc_pack_clash(
     Ok(())
 }
 
-/// The zone's config files as [`render`] would write them, over the rest.
+/// The zone's config files as [`render`] would write them, over the rest:
+/// a file it would write is found and read from what it would write, one it
+/// would remove is neither, and any other comes from `inner`.
 struct Rendered<'a> {
     inner: &'a dyn crate::config::ConfSource,
     root: &'a Path,
@@ -1126,7 +1128,18 @@ struct Rendered<'a> {
 
 impl crate::config::ConfSource for Rendered<'_> {
     fn find(&self, search_path: &str, repls: &[(char, &str)]) -> Option<PathBuf> {
-        self.inner.find(search_path, repls)
+        // each place on the path in turn, so a file the install would
+        // create (`arenas/(default)/arena.conf` for the first zone-wide
+        // pack) is found where `inner` would find a later one or none
+        search_path.split(':').find_map(|place| {
+            let rel = crate::config::search::expand_template(place, repls)?;
+            let full = self.root.join(&rel);
+            match self.files.get(&full) {
+                Some(Some(_)) => Some(full),
+                Some(None) => None,
+                None => self.inner.find(place, repls),
+            }
+        })
     }
 
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
