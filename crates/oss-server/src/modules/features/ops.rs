@@ -5647,3 +5647,35 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfSource, MemSource};
+
+    /// A file the install would remove is skipped: the search goes on to the
+    /// next place on the path, where `inner` alone would have found it.
+    #[test]
+    fn rendered_find_skips_a_file_the_install_removes() {
+        let inner = MemSource::new([
+            ("arenas/turf/arena.conf", "[Misc]\n"),
+            ("conf/arena.conf", "[Misc]\n"),
+        ]);
+        let root = Path::new("/zone");
+        let src = Rendered {
+            inner: &inner,
+            root,
+            files: BTreeMap::from([(root.join("arenas/turf/arena.conf"), None)]),
+        };
+        let repls = [('b', "turf"), ('n', "arena.conf")];
+        assert_eq!(
+            src.find(crate::config::search::CONFIG_SEARCH_PATH, &repls),
+            Some(PathBuf::from("conf/arena.conf"))
+        );
+        assert_eq!(src.read(Path::new("arenas/turf/arena.conf")), None);
+        // and with nothing later on the path, nothing is found
+        let only = "arenas/%b/%n";
+        assert_eq!(src.find(only, &repls), None);
+        assert!(inner.find(only, &repls).is_some());
+    }
+}
