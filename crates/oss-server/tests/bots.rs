@@ -3445,8 +3445,9 @@ fn an_unnamed_bot_refused_for_its_region_takes_no_fill_bots_name() {
 
 /// The same, where the added bot's program then fails to start: the
 /// request is answered code 7 and changes nothing, so the fill bot whose
-/// name it would have taken, and the one that would have made room in the
-/// full arena, are still there and still running, by the same names.
+/// name it would have taken is still there and still running, by the same
+/// name. Giving up its name also makes the room (16 bots become 15), so no
+/// other fill bot is set aside; the next test sets aside two.
 #[test]
 fn an_unnamed_bot_that_fails_to_start_keeps_every_fill_bot() {
     let (_dir, mut h, staff) = fill_zone("Max = 16", 8);
@@ -3465,6 +3466,69 @@ fn an_unnamed_bot_that_fails_to_start_keeps_every_fill_bot() {
     assert!(
         (0..started).all(|i| h.started.get(i).1.load(Ordering::SeqCst)),
         "none of their programs stopped"
+    );
+}
+
+/// Two fill bots set aside for one request, from the middle of the list:
+/// arena `reef` fills first, then the default arena, so the list holds
+/// reef's fill bots before the default arena's. An unnamed request in the
+/// full default arena takes its name from reef's `leaving` fill bot (one in
+/// the middle of the list) and makes room by setting aside the default
+/// arena's last fill bot. When the added bot's program fails to start, both
+/// go back where they were: each arena lists its bots in the same order as
+/// before, every program still running.
+#[test]
+fn a_failed_start_puts_two_fill_bots_back_in_their_places() {
+    let dir = temp_zone(true, "IdleLeave = 600\nPerPlayer = 0\n");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nBurst = 50\nFillTeams = yes\nMax = 8\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    // reef: one pilot on team 1 of 9, so eight fill bots (its Max)
+    let reef_pilot = h.join("reef-pilot", true);
+    h.go(reef_pilot, 8, "reef");
+    h.fly(reef_pilot, 0, 1);
+    h.request(reef_pilot, &BotsMessage::MatchReq { team: 1, size: 9 });
+    h.take(reef_pilot);
+    // the default arena: the same, so all sixteen names are held
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 1);
+    h.request(staff, &BotsMessage::MatchReq { team: 1, size: 9 });
+    h.take(staff);
+    h.tick(1600);
+    assert_eq!(h.started.len(), 16);
+    for i in 0..16 {
+        // each bot program enters the arena it was started for
+        let (l, _) = h.started.get(i);
+        let p = h.login(&l.name, &l.password).expect("bot logged in");
+        h.go(p, l.ship - 1, &l.arena);
+    }
+    // a second pilot in reef: one of its fill bots steps aside, `leaving`
+    let second = h.join("second-pilot", true);
+    h.go(second, 8, "reef");
+    h.fly(second, 0, 1);
+    let order = |h: &mut H, p: PlayerId| -> Vec<(String, State)> {
+        h.list(p).0.into_iter().map(|b| (b.name, b.state)).collect()
+    };
+    let reef = order(&mut h, reef_pilot);
+    let home = order(&mut h, staff);
+    assert_eq!((reef.len(), home.len()), (8, 8));
+    assert_eq!(
+        reef.iter().filter(|(_, s)| *s == State::Leaving).count(),
+        1,
+        "{reef:?}"
+    );
+    assert!(home.iter().all(|(_, s)| *s == State::Playing), "{home:?}");
+    bots::set_launcher(&mut h.zone, Box::new(Failing));
+    h.add(staff, 1, Behaviour::Idle, 3, "");
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::UNAVAILABLE));
+    assert_eq!(order(&mut h, reef_pilot), reef, "reef as it was");
+    assert_eq!(order(&mut h, staff), home, "the default arena as it was");
+    assert!(
+        (0..16).all(|i| h.started.get(i).1.load(Ordering::SeqCst)),
+        "no program stopped"
     );
 }
 
