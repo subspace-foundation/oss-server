@@ -156,6 +156,11 @@ local z = {
   end,
   spx = function(p) say(p, sp:stop()) end,
   spl = function() sp:stop(); while true do end end,
+  spd = function()
+    npc.spawner('drone', { region = 'field', max_alive = 1, respawn_s = 0 })
+    while true do end
+  end,
+  loop = function() while true do end end,
   spn = function(p) spawners(10); say(p, #sps) end,
   cnt = function(p) say(p, #sps) end,
   act = function(p)
@@ -228,7 +233,7 @@ fn zone_dir() -> TempDir {
         (
             "conf/groupdef.conf",
             b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
-              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_riftz = 1\ncmd_luareload = 1\n"
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_riftz = 1\ncmd_npcstatus = 1\nmanagenpcs\ncmd_luareload = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf", Vec::new()),
@@ -656,6 +661,70 @@ fn a_spawner_stopped_in_module_unload_stops() {
     assert!(h.alive(p).is_empty(), "stopped: {:?}", h.alive(p));
 }
 
+/// A spawner started in a call that then ends in a budget error never
+/// runs, and its number is free: the arena's 32 are not used up by them.
+#[test]
+fn a_spawner_dropped_by_a_budget_error_frees_its_number() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.say(p, "?riftz spd");
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "never started: {:?}", h.alive(p));
+    h.tick(100);
+    // the arena's 32 are all there: ten a second, the quota's worth
+    for n in [10, 20, 30, 32] {
+        assert_eq!(h.probe(p, "?riftz spn"), n.to_string());
+        h.tick(100);
+    }
+}
+
+/// A spawner asked for and not yet started when its module is disabled
+/// never starts: no stop would follow it, so nothing could stop it.
+#[test]
+fn a_spawner_its_module_lost_before_it_started_never_starts() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    // asked for, then disabled for overruns, before the tick that starts it
+    for text in ["?riftz sp field"].into_iter().chain(["?riftz loop"; 10]) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        h.zone.handle_packet(p, &buf);
+    }
+    let disabled = oss_server::lua::host::module_state(&h.zone, h.arena_of(p), "riftmode")
+        .is_some_and(|s| !s.running);
+    assert!(disabled, "disabled for overruns");
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// A module disabled for repeated overruns has its spawners stopped, as
+/// one that stops does: nothing else could stop them.
+#[test]
+fn a_module_disabled_for_overruns_stops_its_spawners() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz sp field"), "started nil");
+    h.tick(20);
+    assert_eq!(h.alive(p).len(), 1, "{:?}", h.alive(p));
+    for _ in 0..10 {
+        h.say(p, "?riftz loop");
+        h.tick(1);
+    }
+    let disabled = oss_server::lua::host::module_state(&h.zone, h.arena_of(p), "riftmode")
+        .is_some_and(|s| !s.running);
+    assert!(disabled, "disabled for overruns");
+    h.tick(5);
+    despawn_all(&mut h, p);
+    h.tick(20);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
 /// A spawner's stop is made even when the call that asked for it ends in a
 /// budget error, which drops its other effects: it has freed its number.
 #[test]
@@ -702,6 +771,13 @@ fn a_stopped_module_spawner_leaves_the_spawn_queue() {
         })
     };
     assert_eq!(waiting(&h), Some(1), "refused, it waits");
+    let status = h.say(p, "?npcstatus");
+    assert!(
+        status
+            .iter()
+            .any(|l| l.contains("Spawn queue: 1 waiting:") && l.contains("drone (module spawner)")),
+        "{status:?}"
+    );
     assert_eq!(h.probe(p, "?riftz spx"), "true");
     h.tick(5);
     assert_eq!(waiting(&h), Some(0), "stopped, it waits no more");

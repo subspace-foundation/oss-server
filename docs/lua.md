@@ -532,8 +532,10 @@ own pack, or `<pack_id>/<id>` in any pack the module may use.
   with 32 spawners running in the arena (of all its modules) `nil,
   "limit"`. A spawner that can't spawn for lack of room waits in the
   zone's spawn queue (`?npcstatus` shows it as a module spawner), and
-  leaves it when stopped. A module that stops or is reloaded has its
-  spawners stopped; `stop()` works in `module.unload` too. A reload's new
+  leaves it when stopped. A module that stops, is reloaded or is disabled
+  for overruns has its spawners stopped; `stop()` works in `module.unload`
+  too. A spawner asked for in a call that then fails on its budget or
+  memory never starts, and takes none of the 32. A reload's new
   version can start as many as the old one had, since the old one's stop
   before the new one's start. An NPC world dropped or built anew has
   none, so the module's spawners are gone with it. It costs 10. A stop is

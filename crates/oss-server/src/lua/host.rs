@@ -1696,6 +1696,12 @@ fn npc_spawner(
     sp: &oss_npc::engine::ModuleSpawner,
 ) {
     use crate::modules::npc as m;
+    let number = u32::try_from(sp.number).unwrap_or(u32::MAX);
+    // freed since it was asked for (its module disabled or stopped, a
+    // version that ended): no stop would follow, so it doesn't start
+    if !view.borrow().mine.contains_key(&number) {
+        return;
+    }
     let now = zone.now().0 as i64;
     let started = if m::ensure_world(zone, arena, false).is_ok()
         && let Some(mut npcs) = m::take(zone)
@@ -1714,7 +1720,6 @@ fn npc_spawner(
         .get(arena)
         .map(|a| a.name.clone())
         .unwrap_or_default();
-    let number = u32::try_from(sp.number).unwrap_or(u32::MAX);
     let mut v = view.borrow_mut();
     match started {
         Some(born) => {
@@ -1727,7 +1732,7 @@ fn npc_spawner(
         None => {
             tracing::warn!(target: "lua", arena = %arena_name, module, number, id = %sp.id, "npc spawner not started: no NPC world, or a value out of range");
             if v.mine.remove(&number).is_some() {
-                v.spawners.borrow_mut().running.remove(&number);
+                v.spawners.borrow_mut().free(number);
             }
         }
     }
@@ -2232,6 +2237,15 @@ fn apply(zone: &mut Zone, mut d: Done) {
         with_zone(zone, |zl| {
             zl.drop_hud(d.arena, &d.module);
         });
+        // nor spawners (0.17.0), which nothing else could stop until it
+        // reloads or stops
+        let view = with_running(zone, d.arena, &d.module, |r| {
+            r.engine.shared().borrow().npc.clone()
+        })
+        .flatten();
+        if let Some(view) = view {
+            stop_spawners(zone, d.arena, &d.module, &view);
+        }
         // an economy module stopped: staff are told once
         let why = with_running(zone, d.arena, &d.module, |r| {
             let used = r.engine.shared().borrow().used_ledger;

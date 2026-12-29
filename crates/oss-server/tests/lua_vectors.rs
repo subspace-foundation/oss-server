@@ -34,7 +34,7 @@ const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchm
 const GRANTS: &str = include_str!("vectors/extensions/lua-server-api/grants.json");
 const GRANTS_FAILED: &str = include_str!("vectors/extensions/lua-server-api/grants-failed.json");
 /// Copied unchanged from subspace-extensions at commit
-/// `2f85243282cb58abb22015a2f96dd67482234ec4` (lua-server-api 0.10.0).
+/// `2cdd6eece1024ab245f1a47ed4fc309f76b97ec0` (lua-server-api 0.17.1).
 const NPC: &str = include_str!("vectors/extensions/lua-server-api/npc.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (

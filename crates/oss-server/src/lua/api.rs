@@ -972,7 +972,7 @@ impl ServerApi {
     /// finished: the match is over for the module already.
     pub fn take(&self, effects: &[Effect], hard: bool) -> Vec<Out> {
         let mine = std::mem::take(&mut self.version.borrow_mut().effects);
-        effects
+        let kept = effects
             .iter()
             .filter_map(|e| match e {
                 Effect::Print(line) => Some(Out::Print(line.clone())),
@@ -982,7 +982,17 @@ impl ServerApi {
                     .cloned(),
                 _ => None,
             })
-            .collect()
+            .collect();
+        // a spawner whose start is dropped never runs: its number is free
+        if hard && let Some(view) = self.shared.borrow().npc.clone() {
+            let mut view = view.borrow_mut();
+            for o in &mine {
+                if let Out::NpcSpawner { number, .. } = o {
+                    view.unask_spawner(*number);
+                }
+            }
+        }
+        kept
     }
 }
 

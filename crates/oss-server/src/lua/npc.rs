@@ -165,7 +165,7 @@ impl SpawnerBook {
     }
 
     /// Frees number `n`, running or leaving.
-    fn free(&mut self, n: u32) {
+    pub(crate) fn free(&mut self, n: u32) {
         self.running.remove(&n);
         self.leaving.remove(&n);
     }
@@ -422,6 +422,15 @@ impl NpcView {
                 born.map(|_| n)
             })
             .collect()
+    }
+
+    /// Forgets spawner `number`, asked for in a call whose effects were
+    /// dropped (a budget or memory error): it never starts, so its number
+    /// is free.
+    pub fn unask_spawner(&mut self, number: u32) {
+        if self.mine.remove(&number).is_some() {
+            self.spawners.borrow_mut().free(number);
+        }
     }
 
     /// Marks this version's spawners as leaving while its successor loads
