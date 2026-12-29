@@ -368,12 +368,13 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   logins through a biller, the trusted-login marker, which
   `oss_server::modules::billing_ssc::trusted_login` implements;
   `tests/trusted_login_vectors.rs` runs every case (oss-server#473).
-- `lua-server-api/npc.json` (copied at commit
-  `2f85243282cb58abb22015a2f96dd67482234ec4`, lua-server-api 0.10.0): the
-  NPC script API, `npc.*` and `rpg.*`. `tests/lua_vectors.rs`
-  (`server_npc_vectors`) runs the cases this server implements and checks
-  the count; the rest are listed in `NPC_LATER` with the issue for each
-  (oss-server#549).
+- `lua-server-api/npc.json` (copied again at commit
+  `2cdd6eece1024ab245f1a47ed4fc309f76b97ec0`, lua-server-api 0.17.1; first
+  copied at `2f85243282cb58abb22015a2f96dd67482234ec4`, 0.10.0): the NPC
+  script API, `npc.*` and `rpg.*`, now with groups, spawners and the handle
+  actions. `tests/lua_vectors.rs` (`server_npc_vectors`) runs the cases this
+  server implements and checks the count; the rest are listed in
+  `NPC_LATER` with the issue for each (oss-server#549, oss-server#579).
 - `feature-bundle/graphics.json` (copied at
   commit `9e9082e54e5ef923889b1afb87f51dfe873d0dad`, feature-bundle 0.12.1
   vectors for the 0.12.0 rules): graphics slots, stock pictures and their

@@ -692,12 +692,19 @@ struct ArenaMotion {
     /// The map's wormholes, from [`WormholeScans`]; set with `grid`.
     holes: Option<Wormholes>,
     /// By the bricks left out, as `(brick_id, start_time)` in the order the
-    /// arena keeps them: empty for the grid as it is.
-    copies: HashMap<Vec<(u16, u32)>, Arc<TileMap>>,
+    /// arena keeps them: empty for the grid as it is. Each with the
+    /// [`ArenaMotion::uses`] count it was last used at.
+    copies: HashMap<LeftOut, (Arc<TileMap>, u64)>,
+    /// Counts lookups, to tell which copy was used longest ago.
+    uses: u64,
 }
 
-/// Copies kept at most per arena; past this they are all made again as
-/// needed.
+/// The bricks left out of a motion copy, as `(brick_id, start_time)`.
+type LeftOut = Vec<(u16, u32)>;
+
+/// Copies kept at most per arena; past this the one used longest ago gives
+/// way, so an arena with more sets of bricks left out than this in use at
+/// once makes again only the ones it uses least.
 const MOTION_COPIES: usize = 16;
 
 /// Ticks after a brick's start time before it counts against another
@@ -730,18 +737,29 @@ fn brick_grace(zone: &Zone, p: PlayerId) -> u32 {
     BRICK_GRACE + rtt.min(MAX_RTT)
 }
 
-/// Whether brick `b` is a wall to a ship of team `freq` at `now`: not the
-/// ship's own team's, at least `grace` ticks old, and younger than the
-/// arena's brick `life`time.
-fn counts_against(b: &Brick, freq: i16, now: u32, grace: u32, life: Option<u32>) -> bool {
-    let age = now.wrapping_sub(b.start_time) as i32;
+/// Whether brick `b` is a wall to a ship of team `freq` over the whole of a
+/// segment from server tick `from` to `to`: not the ship's own team's, at
+/// least `grace` ticks old already at `from`, and still younger than the
+/// arena's brick `life`time at `to`. A brick that only starts counting, or
+/// stops, partway through doesn't count: the ship may have crossed its line
+/// at the other end of the segment.
+fn counts_against(
+    b: &Brick,
+    freq: i16,
+    (from, to): (u32, u32),
+    grace: u32,
+    life: Option<u32>,
+) -> bool {
+    let age_from = from.wrapping_sub(b.start_time) as i32;
+    let age_to = to.wrapping_sub(b.start_time) as i32;
     b.freq != freq
-        && age >= i32::try_from(grace).unwrap_or(i32::MAX)
-        && life.is_none_or(|l| age < i32::try_from(l).unwrap_or(i32::MAX))
+        && age_from >= i32::try_from(grace).unwrap_or(i32::MAX)
+        && life.is_none_or(|l| age_to < i32::try_from(l).unwrap_or(i32::MAX))
 }
 
 /// The tile map and wormholes `p`'s ship, on team `freq`, is judged against
-/// in `arena` at `now`.
+/// in `arena` for a segment from server tick `from` (the previous position
+/// packet's arrival) to `to` (this one's).
 ///
 /// Runs on every position packet, so an unchanged grid costs a pointer
 /// compare, a pass over the live bricks and a lookup: the grid's `Arc` is
@@ -751,7 +769,7 @@ fn motion_tiles(
     arena: ArenaId,
     p: PlayerId,
     freq: u16,
-    now: u32,
+    (from, to): (u32, u32),
 ) -> Option<(Arc<TileMap>, Wormholes)> {
     let freq = freq as i16;
     let grid_now = Arc::as_ptr(&super::mapdata::arena_map(zone, arena)?.grid);
@@ -762,14 +780,14 @@ fn motion_tiles(
         let life = super::bricks::brick_lifetime(zone, arena);
         // a player's ping is read only while some other team's brick is
         // young enough for it to matter
-        let young = |b: &Brick| (now.wrapping_sub(b.start_time) as i32) < LONGEST_GRACE as i32;
+        let young = |b: &Brick| (from.wrapping_sub(b.start_time) as i32) < LONGEST_GRACE as i32;
         let grace = if live.iter().any(|b| b.freq != freq && young(b)) {
             brick_grace(zone, p)
         } else {
             0
         };
         live.iter()
-            .filter(|b| !counts_against(b, freq, now, grace, life))
+            .filter(|b| !counts_against(b, freq, (from, to), grace, life))
             .map(|b| (b.brick_id, b.start_time))
             .collect()
     };
@@ -779,8 +797,11 @@ fn motion_tiles(
             .get_mut(arena)?
             .ext
             .get_or_default::<ArenaMotion>();
+        st.uses += 1;
+        let uses = st.uses;
         if st.grid.as_ref().is_some_and(|g| Arc::as_ptr(g) == grid_now) {
-            if let Some(t) = st.copies.get(&key) {
+            if let Some((t, used)) = st.copies.get_mut(&key) {
+                *used = uses;
                 return Some((t.clone(), st.holes.clone()?));
             }
             true
@@ -809,6 +830,7 @@ fn motion_tiles(
         let left_out = |b: &Brick| key.contains(&(b.brick_id, b.start_time));
         take_out_bricks(
             &mut tiles,
+            super::mapdata::arena_map(zone, arena)?,
             super::bricks::live_bricks(zone, arena),
             left_out,
         );
@@ -824,27 +846,44 @@ fn motion_tiles(
         st.holes = Some(holes);
         st.copies.clear();
     }
-    if st.copies.len() >= MOTION_COPIES {
-        st.copies.clear();
-    }
-    st.copies.insert(key, tiles.clone());
+    st.keep(key, tiles.clone());
     Some((tiles, st.holes.clone()?))
 }
 
+impl ArenaMotion {
+    /// Keeps `tiles` as the copy for `key`, making way first for it, when
+    /// [`MOTION_COPIES`] are kept already, by dropping the copy used longest
+    /// ago.
+    fn keep(&mut self, key: LeftOut, tiles: Arc<TileMap>) {
+        if self.copies.len() >= MOTION_COPIES && !self.copies.contains_key(&key) {
+            let oldest = self
+                .copies
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                self.copies.remove(&k);
+            }
+        }
+        self.copies.insert(key, (tiles, self.uses));
+    }
+}
+
 /// Takes the `left_out` bricks out of `tiles`, leaving a tile another live
-/// brick that isn't left out also covers, and any tile that holds no brick
-/// (with `Brick:CountBricksAsWalls` off, bricks are never drawn in).
-fn take_out_bricks(tiles: &mut TileMap, live: &[Brick], left_out: impl Fn(&Brick) -> bool) {
-    let cells = |b: &Brick| {
-        let (x1, y1, x2, y2) = (
-            i32::from(b.x1),
-            i32::from(b.y1),
-            i32::from(b.x2),
-            i32::from(b.y2),
-        );
-        let (xs, ys) = (x1.min(x2)..=x1.max(x2), y1.min(y2)..=y1.max(y2));
-        xs.flat_map(move |x| ys.clone().map(move |y| (x, y)))
-    };
+/// brick that isn't left out also covers, any tile that holds no brick (with
+/// `Brick:CountBricksAsWalls` off, bricks are never drawn in), and any tile
+/// the map itself holds: a brick is never drawn over one
+/// ([`ArenaMap::do_brick`](super::mapdata::ArenaMap::do_brick)), so a tile
+/// 250 there is the map's own wall. Each brick's tiles are the ones
+/// `do_brick` walks.
+fn take_out_bricks(
+    tiles: &mut TileMap,
+    map: &super::mapdata::ArenaMap,
+    live: &[Brick],
+    left_out: impl Fn(&Brick) -> bool,
+) {
+    let cells =
+        |b: &Brick| super::mapdata::brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
     let kept: std::collections::HashSet<(i32, i32)> = live
         .iter()
         .filter(|b| !left_out(b))
@@ -852,7 +891,10 @@ fn take_out_bricks(tiles: &mut TileMap, live: &[Brick], left_out: impl Fn(&Brick
         .collect();
     for b in live.iter().filter(|b| left_out(b)) {
         for (x, y) in cells(b) {
-            if tiles.get(x, y) == oss_sim::tile::BRICK && !kept.contains(&(x, y)) {
+            if tiles.get(x, y) == oss_sim::tile::BRICK
+                && map.base_tile(x, y) == 0
+                && !kept.contains(&(x, y))
+            {
                 tiles.set(x, y, 0);
             }
         }
@@ -1381,6 +1423,7 @@ fn motion_checks(
     };
     a.clock.observe(next.time, server_now);
     let (jumped, refilled) = (a.jumped, a.refilled);
+    let seg_from = a.prev_at.map_or(server_now, |t| t.0 as u32);
     let anchor = a.anchor;
     let (anchor_spent, anchor_refilled) = (a.anchor_spent, a.anchor_refilled || refilled);
     if !reordered {
@@ -1390,7 +1433,7 @@ fn motion_checks(
         a.refilled = false;
     }
     let repelled = repelled_near(zone, arena, lim, freq, [(prev.x, prev.y), (next.x, next.y)]);
-    let Some((tiles, holes)) = motion_tiles(zone, arena, p, freq, server_now) else {
+    let Some((tiles, holes)) = motion_tiles(zone, arena, p, freq, (seg_from, server_now)) else {
         return;
     };
     let map = MotionMap::with_wormholes(&tiles, &holes);
@@ -1782,6 +1825,26 @@ impl Module for AntiCheatModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_motion_cache_drops_the_copy_used_longest_ago() {
+        let mut st = ArenaMotion::default();
+        let key = |i: usize| vec![(i as u16, 0)];
+        let tiles = Arc::new(TileMap::empty());
+        for i in 0..MOTION_COPIES {
+            st.uses += 1;
+            st.keep(key(i), tiles.clone());
+        }
+        // the first one is used again, so the second is now the oldest
+        st.uses += 1;
+        st.copies.get_mut(&key(0)).expect("kept").1 = st.uses;
+        st.uses += 1;
+        st.keep(key(MOTION_COPIES), tiles.clone());
+        assert_eq!(st.copies.len(), MOTION_COPIES);
+        assert!(st.copies.contains_key(&key(0)), "used lately");
+        assert!(!st.copies.contains_key(&key(1)), "used longest ago");
+        assert!(st.copies.contains_key(&key(MOTION_COPIES)));
+    }
 
     #[test]
     fn defaults_are_safe() {
