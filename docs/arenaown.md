@@ -614,6 +614,74 @@ Since zone-link 0.5.0, an owner's use of the old route (the feature ops of
 scope `features`) is refused with `owner_route_removed`. Staff use is
 unchanged.
 
+### Feature graphics
+
+A feature whose bundle declares graphics slots (feature-bundle 0.12.0)
+wears a picture for each slot in each arena it runs in: the arena's pick,
+else the slot's own stock picture, else none. The arena's owner picks with
+`set_arena_feature_graphics` (zone-link 0.29.0), with the same rights as
+`set_arena_feature_settings`. Each picture is fetched only from an origin
+on `[Arenas] Sources`, is at most 1 MiB, and is checked as the bundle's own
+stock pictures are: a readable PNG or BMP that fits its slot.
+
+The zone builds each feature's pictures in an arena into one level file,
+the arena's **graphics file**, `zlgfx-` and 16 hex digits `.lvz`, in that
+arena's folder. Players get it as they get any level file, listed after
+the arena's other level files, the features' files in the order the
+features were first installed there (a feature staff placed there comes
+after the owner's, by id), all within the 16 level files an arena may
+list. A `sheet` slot's picture replaces that stock
+sheet for everyone in the arena; an `object` slot's picture is a map object
+of the slot's number that the feature's module shows, hides and moves. The
+file is rebuilt with every change to the feature's pictures there and
+removed with the feature.
+
+- **It is the zone's, not the owner's.** It doesn't count towards
+  `FilesMax`, isn't in `arena_content`'s `files`, and `remove_arena_file`
+  doesn't find it. Names beginning `zlgfx-` are refused in
+  `add_arena_file`. `FileMaxBytes` limits only owner files: with it `0`, an
+  owner adds no level file, and graphics files are built all the same.
+- **Arenas that share a folder share the file.** An arena reads the folder
+  of its base name, the name less any trailing digits: `turf2` reads
+  `arenas/turf/` and gets `turf`'s graphics files, and every public arena
+  (`0`, `1`, …) reads `arenas/(public)/`, where the zone puts their files
+  even when that folder has no `arena.conf` of its own. Each feature has
+  one graphics file there, listed once, for all of them.
+- **A `zlgfx-*.lvz` file put by hand in the folder of an arena where a
+  feature with graphics slots runs** is deleted the next time the zone
+  builds that folder's graphics files: the names are the zone's. List a level file of your own under another name.
+- **An older owner file with such a name** stays an owner file, and the
+  owner may remove it. While it is there the zone builds no graphics file
+  of that name, says so in the log, and refuses picks for that feature in
+  that arena (`name_taken`).
+- **Size.** A graphics file is at most 8 MiB, and its pictures may add up
+  to at most 7 MiB. A pick or an install that would go over is refused with
+  `file_too_large`; one the zone would build by itself is not built, and the
+  log says so.
+- **Clashes.** Two features running in one arena may not use the same
+  object number or slots for the same stock sheet. An owner's install or
+  pick that would is refused (`slot_clash`); when a sysop's installs make
+  one anyway, the zone leaves that object or sheet out of both files until
+  one feature goes. The arena's other level files aren't checked: a feature
+  whose object number one of them also uses moves that object too.
+- **Files a client can't tell apart.** When two features' graphics files
+  in one arena would be listed under the same entry name, only the one
+  listed first is built; an owner's install, or a pick, that would bring
+  the other one in is refused (`name_taken`). When the first one goes, the
+  other is built.
+- **Removing a feature** is never refused for its graphics, even when the
+  files left behind would be over a limit: those are left unbuilt, and the
+  log says so.
+- **Where the pictures are kept.** Each picked picture is kept once, by its
+  SHA-256, under the features store's `graphics` folder
+  (`data/features/graphics` by default), and the graphics files are built
+  from those and the bundles' stock pictures with every feature change,
+  journaled and rolled back with it. A picture no arena picks any more is
+  deleted when the zone next starts. A zone whose features were installed
+  before it built graphics files builds them at its first start, and an
+  arena made later gets its files when the zone makes it; a player already
+  in a running arena gets a new file when they next enter it.
+
 ## Owner scripts
 
 Since zone-link 0.27.0 the owner of an active arena, and staff, may keep up
