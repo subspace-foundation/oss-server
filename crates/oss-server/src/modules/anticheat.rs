@@ -81,7 +81,8 @@
 //! the same). The energy then doesn't match a warp, so a flash jump that
 //! comes out in a spawn area is excused as a brick warp, costing no portal,
 //! when the ship, flown on from its last position at its reported velocity
-//! for up to 30 ticks before the jump, overlapped a tile of another team's
+//! (cut to the fastest an honest ship can report) for up to 30 ticks before
+//! the jump, overlapped a tile of another team's
 //! brick that dropped less than the ship's grace before that position
 //! arrived and at most those 30 ticks after it. A server with no `[Spawn]`
 //! areas and `Radar:RadarMode` 0 makes the spawn area a circle of
@@ -1374,6 +1375,23 @@ fn flash_excuse(
 /// after that position's arrival such a brick may have dropped.
 const WARP_SWEEP: u32 = 30;
 
+/// The fastest a ship can honestly report moving, in pixels per 10 s, as
+/// oss-sim's speed check works it out: its top speed (gravity's on a map
+/// with wormholes, a repel's when one was near), plus a bomb's recoil, times
+/// what a wall bounce can gain, with `percent` the margin over that which a
+/// reading may show before the check counts it.
+fn honest_speed(limits: &Limits, map: &MotionMap, repelled: bool, percent: u32) -> i64 {
+    let mut top = i64::from(limits.speed);
+    if map.has_wormholes() {
+        top = top.max(i64::from(limits.gravity_speed));
+    }
+    if repelled {
+        top = top.max(i64::from(limits.repel_speed));
+    }
+    let travel = top + i64::from(limits.recoil);
+    travel * i64::from(limits.bounce_gain) / 256 * i64::from(percent) / 100
+}
+
 /// Whether `p`'s ship, of team `freq` with radius `radius`, could have
 /// overlapped a tile of another team's new brick in `arena` when the brick
 /// reached its client, on the way from `prev` (which arrived at server tick
@@ -1381,8 +1399,11 @@ const WARP_SWEEP: u32 = 30;
 ///
 /// Clients test the overlap where the ship is when the brick arrives, which
 /// is after `prev`, so the ship is flown on from `prev` at its reported
-/// velocity for the ticks up to `next`, at most [`WARP_SWEEP`], and the
-/// box it sweeps is what counts. The brick must have dropped less than
+/// velocity, a tick at a time, for the ticks up to `next`, at most
+/// [`WARP_SWEEP`], and its box at any of those ticks counts. The velocity
+/// is first cut to `top_speed` (see [`honest_speed`]) keeping its
+/// direction: a reading no honest ship can show would otherwise reach any
+/// brick for many tiles round. The brick must have dropped less than
 /// `p`'s [`brick_grace`] before `from` (its client could not have had it
 /// longer) and at most [`WARP_SWEEP`] ticks after it (a later one is not
 /// judged from a position that old). The overlap is the clients' own (a box
@@ -1398,6 +1419,7 @@ fn under_new_brick(
     prev: &Sample,
     next: &Sample,
     from: u32,
+    top_speed: i64,
 ) -> bool {
     let Some(m) = super::mapdata::arena_map(zone, arena) else {
         return false;
@@ -1409,28 +1431,47 @@ fn under_new_brick(
         let age = from.wrapping_sub(b.start_time) as i32;
         (-sweep..grace).contains(&age)
     };
-    // the box the ship sweeps flying on from `prev` (velocity is in pixels
-    // per 10 s); nothing for a sample older than `prev`
+    let tiles: Vec<(i32, i32)> = super::bricks::live_bricks(zone, arena)
+        .iter()
+        .filter(|b| b.freq != freq && fresh(b))
+        .flat_map(|b| {
+            super::mapdata::brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into())
+        })
+        .filter(|&(x, y)| m.base_tile(x, y) == 0)
+        .collect();
+    if tiles.is_empty() {
+        return false;
+    }
+    // the ship flown on from `prev` (velocity is in pixels per 10 s), its
+    // speed cut to `top_speed`; not at all for a sample older than `prev`
     let dt = next.time.wrapping_sub(prev.time);
     let ticks = if dt >= 0x8000_0000 {
         0
     } else {
         i64::from(dt.min(WARP_SWEEP))
     };
-    let span = |at: i32, speed: i32| {
-        let to = i64::from(at) + i64::from(speed) * ticks / 1000;
-        let to = i32::try_from(to).unwrap_or(at);
-        (at.min(to) - radius, at.max(to) + radius)
-    };
-    let ((x0, x1), (y0, y1)) = (span(prev.x, prev.x_speed), span(prev.y, prev.y_speed));
-    super::bricks::live_bricks(zone, arena)
-        .iter()
-        .filter(|b| b.freq != freq && fresh(b))
-        .any(|b| {
-            super::mapdata::brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into())
-                .filter(|&(x, y)| m.base_tile(x, y) == 0)
-                .any(|(x, y)| x1 >= x * 16 && x0 < x * 16 + 16 && y1 >= y * 16 && y0 < y * 16 + 16)
+    let (mut vx, mut vy) = (i64::from(prev.x_speed), i64::from(prev.y_speed));
+    let speed = (vx * vx + vy * vy).isqrt();
+    let top = top_speed.max(0);
+    if speed > top {
+        (vx, vy) = (vx * top / speed, vy * top / speed);
+    }
+    // a tick's flight is far less than the box is wide, so its box at each
+    // tick covers the path without the corners of a diagonal's bounding box
+    (0..=ticks).any(|k| {
+        let x = i64::from(prev.x) + vx * k / 1000;
+        let y = i64::from(prev.y) + vy * k / 1000;
+        let (x, y) = (
+            i32::try_from(x).unwrap_or(prev.x),
+            i32::try_from(y).unwrap_or(prev.y),
+        );
+        tiles.iter().any(|&(tx, ty)| {
+            x + radius >= tx * 16
+                && x - radius < tx * 16 + 16
+                && y + radius >= ty * 16
+                && y - radius < ty * 16 + 16
         })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1553,6 +1594,7 @@ fn motion_checks(
             &prev,
             &next,
             seg_from,
+            honest_speed(&lim.motion, &map, repelled, over),
         )
     {
         Some("a brick warp".to_owned())

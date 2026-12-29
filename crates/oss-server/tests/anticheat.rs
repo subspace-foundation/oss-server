@@ -1340,13 +1340,18 @@ struct Warp {
     /// The brick drops this many ticks before the ship's first packet,
     /// instead of between its last two.
     old: Option<u64>,
-    /// Where the ship is, and its x velocity (pixels per 10 s), in its last
+    /// Where the ship is, and its velocity (pixels per 10 s), in its last
     /// packet before the jump.
     x: i16,
     x_speed: i16,
+    y_speed: i16,
     /// Ticks the ship's packets stop for after its last one, before the
     /// brick drops.
     late: u64,
+    /// Ticks from the ship's last packet before the jump to the jump.
+    jump_after: u32,
+    /// The brick's tiles, `(x1, y1, x2, y2)`, if not the column's.
+    tiles: Option<(i32, i32, i32, i32)>,
 }
 
 impl Default for Warp {
@@ -1358,7 +1363,10 @@ impl Default for Warp {
             old: None,
             x: 4000,
             x_speed: 0,
+            y_speed: 0,
             late: 0,
+            jump_after: 10,
+            tiles: None,
         }
     }
 }
@@ -1375,7 +1383,7 @@ fn brick_warp_with(w: Warp) -> Vec<Check> {
     let p = h.player("alice");
     set_freq(&mut h, p, 1);
     let a = arena_of(&h, p);
-    let seg = (w.column, 200, w.column, 300);
+    let seg = w.tiles.unwrap_or((w.column, 200, w.column, 300));
     if let Some(old) = w.old {
         oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
         h.tick(old);
@@ -1386,13 +1394,25 @@ fn brick_warp_with(w: Warp) -> Vec<Check> {
     h.tick(10);
     h.send_pos(p, t + 10, w.x, 4000, 0, 1000, 0, 0);
     h.tick(10);
-    h.send_pos(p, t + 20, w.x, 4000, w.x_speed, 1000, 0, 0);
+    let mut buf = Vec::new();
+    C2SPosition {
+        time: t + 20,
+        x: w.x,
+        y: 4000,
+        x_speed: w.x_speed,
+        y_speed: w.y_speed,
+        energy: 1000,
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.zone.handle_packet(p, &buf);
+    h.lo.collect(&mut h.zone);
     h.tick(w.late);
     if w.old.is_none() {
         oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
     }
-    h.tick(10);
-    h.flash_pos(p, t + 30, w.to.0, w.to.1, 1000);
+    h.tick(w.jump_after.into());
+    h.flash_pos(p, t + 20 + w.jump_after, w.to.0, w.to.1, 1000);
     h.seen()
 }
 
@@ -1464,6 +1484,53 @@ fn a_brick_warp_counts_where_the_ship_flew_after_its_last_packet() {
     assert!(flying(2000).is_empty(), "flying into it");
     assert_eq!(flying(-2000), vec![Check::Teleport], "flying away");
     assert_eq!(flying(0), vec![Check::Teleport], "sitting short of it");
+}
+
+/// The ship is flown on from its last packet only as fast as an honest
+/// ship can report, only along its path, and for at most 30 ticks.
+#[test]
+fn a_brick_warp_flies_the_ship_on_only_as_far_as_it_honestly_could() {
+    // a claimed 32000 (320 pixels in the 10 ticks) toward a brick at column
+    // 260, 176 pixels past the ship's box: a warbird reports at most about
+    // 5 pixels a tick
+    let claimed = brick_warp_with(Warp {
+        x: 3970,
+        x_speed: 32000,
+        column: 260,
+        ..Warp::default()
+    });
+    assert!(claimed.contains(&Check::Teleport), "{claimed:?}");
+    // diagonally up and right, 2 pixels a tick each way, past a one-tile
+    // brick at (250, 250): its box reaches x 4000 only from the 8th tick,
+    // by which time it has risen above y 4000, so only the corner of the
+    // path's bounding box touches the tile
+    let diagonal = |tiles| {
+        brick_warp_with(Warp {
+            x: 3970,
+            x_speed: 2000,
+            y_speed: -2000,
+            tiles: Some(tiles),
+            ..Warp::default()
+        })
+    };
+    assert_eq!(
+        diagonal((250, 250, 250, 250)),
+        vec![Check::Teleport],
+        "a corner off the path"
+    );
+    assert!(
+        diagonal((250, 249, 250, 249)).is_empty(),
+        "a tile on the path"
+    );
+    // half a pixel a tick: 16 pixels to the brick takes 32 ticks, and the
+    // jump comes 40 after the last packet
+    let slow = brick_warp_with(Warp {
+        x: 3970,
+        x_speed: 500,
+        jump_after: 40,
+        ..Warp::default()
+    });
+    assert!(slow.contains(&Check::Teleport), "{slow:?}");
 }
 
 /// Sets `[Brick] CountBricksAsWalls` in `p`'s arena and tells the arena.
