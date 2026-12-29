@@ -1055,6 +1055,15 @@ fn room(zone: &mut Zone, arena: ArenaId, player: &str) -> spec::Room {
 /// added last (for the zone, in whichever arena). Returns the arenas that
 /// lost one.
 fn make_room(zone: &mut Zone, arena: ArenaId) -> Vec<ArenaId> {
+    let mut aside = SetAside::default();
+    let out = make_room_aside(zone, arena, &mut aside);
+    aside.retire(zone);
+    out
+}
+
+/// [`make_room`], setting the fill bots it takes out `aside` (still running)
+/// instead of removing them.
+fn make_room_aside(zone: &mut Zone, arena: ArenaId, aside: &mut SetAside) -> Vec<ArenaId> {
     let arena_limit = usize::from(arena_max(zone, arena));
     let zone_limit = usize::from(zone_max(zone));
     let mut out = Vec::new();
@@ -1078,12 +1087,43 @@ fn make_room(zone: &mut Zone, arena: ArenaId) -> Vec<ArenaId> {
         };
         let (name, a) = (b.list[i].name.clone(), b.list[i].arena);
         tracing::info!(target: "bots", bot = %name, arena = a.0, "a fill bot gives way to a bot a player added");
-        remove_where(zone, true, |x| x.fill && x.name == name);
+        aside.take(zone, i);
         if !out.contains(&a) {
             out.push(a);
         }
     }
     out
+}
+
+/// Fill bots taken out of the list for a bot a player adds, each with the
+/// place it held, still running until [`SetAside::retire`] removes them for
+/// good or [`SetAside::put_back`] returns them as they were.
+#[derive(Default)]
+struct SetAside(Vec<(usize, Bot)>);
+
+impl SetAside {
+    /// Takes the bot at `i` out of the list.
+    fn take(&mut self, zone: &mut Zone, i: usize) {
+        let bot = bots(zone).list.remove(i);
+        self.0.push((i, bot));
+    }
+
+    /// Removes the bots set aside, as [`remove_where`] does.
+    fn retire(self, zone: &mut Zone) {
+        let gone = self.0.into_iter().map(|(_, b)| b).collect();
+        retire(zone, true, gone);
+    }
+
+    /// Puts the bots set aside back where each was, last taken first, so
+    /// the list is as it was before the first.
+    fn put_back(self, zone: &mut Zone) {
+        for (i, bot) in self.0.into_iter().rev() {
+            tracing::info!(target: "bots", bot = %bot.name, arena = %bot.arena_name, "a fill bot stays: the bot added did not start");
+            let list = &mut bots(zone).list;
+            let i = i.min(list.len());
+            list.insert(i, bot);
+        }
+    }
 }
 
 /// A random whole number of seconds in `range`, in ticks, from now.
@@ -1639,8 +1679,14 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
             return;
         }
     }
-    // Every check that can refuse comes first: taking a fill bot's name
-    // removes that bot, so a request refused after it would lose it.
+    // Every check that can refuse comes first. The fill bots that give a
+    // name or make room are only set aside, still running, until the new
+    // bot is in: a request refused after that (its program fails to start)
+    // puts them back as they were.
+    let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
+        return;
+    };
+    let mut aside = SetAside::default();
     let mut gave_name: Option<ArenaId> = None;
     let name = if ask.name.is_empty() {
         let free = NAMES
@@ -1649,7 +1695,7 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
             .find(|n| !name_taken(zone, n))
             .map(str::to_owned);
         match free.or_else(|| {
-            take_fill_name(zone).map(|(n, a)| {
+            take_fill_name(zone, &mut aside).map(|(n, a)| {
                 gave_name = Some(a);
                 n
             })
@@ -1663,12 +1709,9 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
     } else {
         ask.name
     };
-    let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
-        return;
-    };
     let skill = ask.skill.and_then(|k| own_skill(zone, arena, k));
     let senses = ask.senses.and_then(|s| own_senses(zone, arena, s));
-    let mut gave_way = make_room(zone, arena);
+    let mut gave_way = make_room_aside(zone, arena, &mut aside);
     if let Some(a) = gave_name
         && !gave_way.contains(&a)
     {
@@ -1704,12 +1747,11 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
     if plays && let Err(e) = start(zone, i) {
         tracing::warn!(target: "bots", "can't start a bot: {e}");
         bots(zone).list.pop();
+        aside.put_back(zone);
         result(zone, player, pack_id, req, code::UNAVAILABLE, None);
-        for a in gave_way {
-            changed(zone, a);
-        }
         return;
     }
+    aside.retire(zone);
     result(zone, player, pack_id, req, code::DONE, None);
     place(zone, arena, None);
     announce(zone, arena);
@@ -1720,13 +1762,14 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
 
 /// For a bot added without a name when every one of [`NAMES`] is taken: a
 /// fill bot holding one gives it up, a `leaving` one if there is one, else
-/// the one added last, in any arena. Its name and the arena it left.
-fn take_fill_name(zone: &mut Zone) -> Option<(String, ArenaId)> {
+/// the one added last, in any arena, and is set `aside`. Its name and the
+/// arena it left.
+fn take_fill_name(zone: &mut Zone, aside: &mut SetAside) -> Option<(String, ArenaId)> {
     let i = fill_name_holder(zone)?;
     let b = bots(zone);
     let (name, arena) = (b.list[i].name.clone(), b.list[i].arena);
     tracing::info!(target: "bots", bot = %name, arena = arena.0, "a fill bot gives its name to a bot a player added");
-    remove_where(zone, true, |x| x.fill && x.name == name);
+    aside.take(zone, i);
     Some((name, arena))
 }
 
@@ -1854,6 +1897,12 @@ fn remove_where(zone: &mut Zone, kick: bool, which: impl Fn(&Bot) -> bool) -> Ve
         b.list = keep;
         gone
     };
+    retire(zone, kick, gone)
+}
+
+/// Stops the bots `gone`, already out of the list, kicking each that is in
+/// the zone if `kick`. The arenas they were in.
+fn retire(zone: &mut Zone, kick: bool, gone: Vec<Bot>) -> Vec<ArenaId> {
     let mut arenas = Vec::new();
     for mut bot in gone {
         bot.stop();
