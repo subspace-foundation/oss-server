@@ -1278,6 +1278,40 @@ fn players_shots_damage_npcs_by_the_formula() {
     assert_eq!(h.hp("dummy"), before);
 }
 
+/// A brick of the shooter's own team, dropped by the bricks module between
+/// them and an NPC, lets their shot through in the copy as clients do
+/// (#626); another team's brick stops it.
+#[test]
+fn a_players_shot_passes_their_own_teams_brick_to_the_npc() {
+    // `copy_first`: the arena's copy is built (by a first shot) before the
+    // brick drops, else at the shot after it
+    let through = |own: bool, copy_first: bool| {
+        let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = dummy 8160 8160\n");
+        let pilot = h.join("pilot", 0, false);
+        h.hold(pilot, 8160, 8400, 5);
+        if copy_first {
+            h.shoot(pilot, (8160, 8400), 0, weapon_type::BULLET, 0);
+            h.hold(pilot, 8160, 8400, 300);
+            assert!(h.hp("dummy") < 10000, "hit with no brick");
+        }
+        let before = h.hp("dummy");
+        let a = h.arena();
+        let freq = h.zone.players.get(pilot).expect("the pilot").freq as i16;
+        let brick_freq = if own { freq } else { freq ^ 1 };
+        // a horizontal brick at y tile 517 (pixels 8272-8287), across the
+        // shot's path up from (8160, 8400)
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, brick_freq, (505, 517, 515, 517));
+        h.hold(pilot, 8160, 8400, 5);
+        h.shoot(pilot, (8160, 8400), 0, weapon_type::BULLET, 0);
+        h.hold(pilot, 8160, 8400, 300);
+        h.hp("dummy") < before
+    };
+    assert!(through(true, true), "the pilot's own team's brick");
+    assert!(through(true, false), "the same, the copy built after it");
+    assert!(!through(false, true), "another team's brick");
+    assert!(!through(false, false), "the same, the copy built after it");
+}
+
 #[test]
 fn shots_beyond_track_px_are_not_flown() {
     let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = dummy 8160 8160\nTrackPx = 300\n");

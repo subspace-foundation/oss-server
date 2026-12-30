@@ -420,6 +420,46 @@ fn a_brick_between_the_hunter_and_a_player_blocks_the_estimate_until_lifted() {
     );
 }
 
+/// A brick of the hunter's own frequency, dropped by the bricks module
+/// between it and a player, lets its shots through in the copy as clients
+/// do (#626), so the player is still estimated hit; another frequency's
+/// stops them.
+#[test]
+fn the_hunter_s_own_brick_lets_its_shots_through_the_estimate() {
+    let walled = |own: bool| {
+        let mut h = H::new();
+        let p = h.join("Wren");
+        let at = h.in_line(p);
+        let stand = |h: &mut H, ticks: u32| {
+            for _ in 0..ticks {
+                h.at(p, at, (0, 0), 0);
+                h.tick(1);
+                h.shots(p);
+            }
+        };
+        stand(&mut h, 300);
+        assert!(h.hits(p) > 0, "estimated hit with no brick");
+        let hunter_freq = h
+            .zone
+            .players
+            .iter()
+            .find(|q| q.kind == ClientKind::Fake && q.name == "Hunter")
+            .expect("the hunter's body")
+            .freq;
+        let freq = if own { hunter_freq } else { hunter_freq ^ 1 };
+        let (hx, hy) = h.hunter();
+        let (x, y) = (((hx + 125) / 16) as i32, (hy / 16) as i32);
+        let a = h.arena();
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, freq as i16, (x, y - 6, x, y + 6));
+        stand(&mut h, 200);
+        let before = h.hits(p);
+        stand(&mut h, 300);
+        h.hits(p) == before
+    };
+    assert!(!walled(true), "its own brick lets its shots through");
+    assert!(walled(false), "another frequency's stops them");
+}
+
 /// A player who leaves the arena takes nothing of theirs with them in its
 /// NPC state (#594): no count of estimated hits and no strike waiting, so a
 /// pid used again starts with none. Another player keeps the arena going.
