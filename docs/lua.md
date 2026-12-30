@@ -616,8 +616,7 @@ What it does have works as for a module, except:
   any setting of the arena, after its includes; the one-key form is a
   `runtime` error. A section or key is 1–64 of `A–Z a–z 0–9 _ -`, in any
   case. zone-link's locked settings, password, secret and token keys
-  included, are still readable until the runtime runs owner scripts
-  (#312), which hides them.
+  included, are still readable; hiding them is still to come (#312).
 - `server.message` and `server.arena_message` return `true` when sent. An
   arena's scripts send at most 5 messages a second together, counted in
   whole seconds of host time; a message over that, or one to a player not

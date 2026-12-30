@@ -27,6 +27,18 @@
 //! `?luareload [name]` reloads the arena's modules (or one) by hand, and
 //! `?luastatus` lists them with their state and last error.
 //!
+//! An arena's owner scripts (zone-link, oss-server#312) run here too, beside
+//! its modules, each as a module of its own keyed `@<script>`, with the
+//! reduced API owner scripts have. They run from the arena's
+//! `scripts.json` while owner scripts are on, the script is enabled and has
+//! not failed, the arena's record is `active` (or it is a zone arena) and
+//! the arena is running, and they are brought in line with that every
+//! [`OWNER_CHECK`] ticks and whenever a script write lands. Their prints,
+//! errors and failures go to the arena's script log, and their saved data
+//! to its script data, both written back to `scripts.json` at most once a
+//! second ([`flush_owner_scripts`]). What they share is in
+//! [`super::owner`].
+//!
 //! Lua states are tied to the thread that made them, so the modules live in
 //! a table of the game thread, keyed by zone and arena; every handler and
 //! timer of a zone runs on its game thread.
@@ -117,6 +129,8 @@ struct Running {
     warnings: Vec<String>,
     /// Staff were told this module stopped with the ledger in use.
     alerted: bool,
+    /// For an owner script, the SHA-256 of the source it runs.
+    owner: Option<String>,
 }
 
 /// An NPC or progress change a module asked for (0.10.0), made at the
@@ -180,6 +194,36 @@ struct ZoneLua {
     /// Their matches being played: the module playing each, its type, and
     /// the serial number of the registration it started under.
     matches: HashMap<MatchId, (ArenaId, String, String, u64)>,
+    /// The owner scripts kept in each arena folder that a running arena
+    /// reads, as last read or changed here.
+    owner_folders: HashMap<PathBuf, OwnerFolder>,
+    /// Each running arena's owner scripts: where they are kept and what
+    /// they share.
+    owner_runs: HashMap<ArenaId, OwnerRun>,
+    /// Whether the zone keeps up, for shedding owner scripts.
+    pace: super::owner::Pace,
+}
+
+/// The owner scripts of one arena folder, from its `scripts.json`: the
+/// scripts and their log, and the script data its arenas' scripts share.
+struct OwnerFolder {
+    /// The scripts and the log; the data is in `store`.
+    scripts: crate::modules::zonelink::scripts::Scripts,
+    store: Rc<RefCell<super::owner::Store>>,
+    /// The log or a script's `failed` changed since the file was written.
+    dirty: bool,
+}
+
+/// One running arena's owner scripts.
+#[derive(Default)]
+struct OwnerRun {
+    /// The folder its scripts are kept in, if it has one.
+    folder: Option<PathBuf>,
+    /// The message, sound and action limits its scripts share.
+    limits: Rc<RefCell<super::api::OwnerLimits>>,
+    /// Its scripts' work this second.
+    second: super::owner::Second,
+    overruns: super::owner::Overruns,
 }
 
 impl ZoneLua {
@@ -233,6 +277,13 @@ fn owner(zone: &Zone) -> Option<Owner> {
 fn with_zone<R>(zone: &Zone, f: impl FnOnce(&mut ZoneLua) -> R) -> Option<R> {
     let k = key(zone)?;
     ZONES.with(|z| z.borrow_mut().get_mut(&k).map(f))
+}
+
+/// [`with_zone`], making the zone's table when it has none yet: an arena
+/// with owner scripts and no module has nothing else that makes it.
+fn with_lua<R>(zone: &Zone, f: impl FnOnce(&mut ZoneLua) -> R) -> Option<R> {
+    let k = key(zone)?;
+    Some(ZONES.with(|z| f(z.borrow_mut().entry(k).or_default())))
 }
 
 /// What `?luastatus` shows of one module of an arena.
@@ -1961,9 +2012,17 @@ fn dispatch_with(
     });
     let v = view(zone, arena, except, npc_due);
     let mut done = Vec::new();
+    // owner scripts that failed by their arena's budget
+    let mut failing: Vec<String> = Vec::new();
     ZONES.with(|z| {
         let mut z = z.borrow_mut();
-        let Some(mods) = z.get_mut(&k).and_then(|zl| zl.arenas.get_mut(&arena)) else {
+        let Some(zl) = z.get_mut(&k) else {
+            return;
+        };
+        let ZoneLua {
+            arenas, owner_runs, ..
+        } = zl;
+        let Some(mods) = arenas.get_mut(&arena) else {
             return;
         };
         for (name, r) in mods.iter_mut() {
@@ -1974,7 +2033,24 @@ fn dispatch_with(
                 continue;
             }
             refresh(name, r, &v);
+            let before = r.engine.cost();
             let mut step = f(&mut r.engine, now);
+            // an arena's owner scripts share one budget a second
+            if let Some(script) = owner_script_of(name) {
+                let after = r.engine.cost();
+                for s in owner_cost(
+                    owner_runs,
+                    arena,
+                    script,
+                    now,
+                    after.0.saturating_sub(before.0),
+                    after.1.saturating_sub(before.1),
+                ) {
+                    if !failing.contains(&s) {
+                        failing.push(s);
+                    }
+                }
+            }
             // a module disabled by any call ends its matches (0.8.0)
             if !r.engine.is_running() {
                 step.effects.extend(r.engine.end_all_matches());
@@ -1993,6 +2069,16 @@ fn dispatch_with(
         .collect();
     for d in done {
         apply(zone, d);
+    }
+    for script in failing {
+        if running_keys(zone, arena).contains(&owner_key(&script)) {
+            fail_owner(
+                zone,
+                arena,
+                &script,
+                "stopped: the arena's scripts went over their budget too often",
+            );
+        }
     }
     values
 }
@@ -2198,6 +2284,16 @@ fn apply(zone: &mut Zone, mut d: Done) {
             ),
         );
     }
+    // an owner script's lines go to its arena's script log too
+    let owner_notes = owner_script_of(&d.module).map(|_| {
+        let mut errors: Vec<String> = logged
+            .iter()
+            .filter(|l| l.level == LogLevel::Error)
+            .map(|l| l.text.clone())
+            .collect();
+        errors.extend(load_error.iter().cloned());
+        (lines.clone(), errors)
+    });
     with_running(zone, d.arena, &d.module, |r| {
         for l in lines {
             if r.lines.len() == KEEP_LINES {
@@ -2270,6 +2366,9 @@ fn apply(zone: &mut Zone, mut d: Done) {
     }
     settle(zone, d.arena);
     sync_modes(zone, d.arena, &d.module);
+    if let Some((lines, errors)) = owner_notes {
+        owner_after(zone, d.arena, &d.module, &lines, &errors);
+    }
 }
 
 /// The `MATCH_END` reason a name stands for.
@@ -2974,8 +3073,9 @@ pub const LEDGER_VERSION: u32 = 1;
 
 /// Reloads module `name` in `arena` from `source` as an arena owner's
 /// script (zone-link), so the host fills and calls it as one; `false` when
-/// it is not running there. For tests, until the runtime runs owner
-/// scripts from records (#312).
+/// it is not running there. For tests of the owner-script API on a
+/// module the test controls; the zone runs an arena's own owner scripts
+/// from its records ([`sync_owner`]).
 #[doc(hidden)]
 pub fn reload_as_owner_script(zone: &mut Zone, arena: ArenaId, name: &str, source: &str) -> bool {
     let now = now_ms(zone);
@@ -2990,6 +3090,506 @@ pub fn reload_as_owner_script(zone: &mut Zone, arena: ArenaId, name: &str, sourc
             .is_ok()
     })
     .unwrap_or(false)
+}
+
+/// How often each running arena's owner scripts are brought in line with
+/// what lets them run, in ticks (100 ms): a record suspended or archived,
+/// or owner scripts turned off, stops them within that.
+pub const OWNER_CHECK: u64 = TICKS_PER_SECOND / 10;
+
+/// The key an owner script runs under among its arena's modules: no module
+/// name has an `@`.
+fn owner_key(script: &str) -> String {
+    format!("@{script}")
+}
+
+/// The script an owner script's key names; `None` for a module.
+fn owner_script_of(key: &str) -> Option<&str> {
+    key.strip_prefix('@')
+}
+
+/// Seconds since 1970-01-01 UTC, for the script log.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Whether this zone runs owner scripts: the `lua` module is loaded.
+pub fn runs_owner_scripts(zone: &Zone) -> bool {
+    key(zone).is_some()
+}
+
+/// Whether owner scripts are on for the zone, and `ScriptStoreMaxBytes`.
+fn owner_policy(zone: &Zone) -> (bool, u64) {
+    let (p, _) = crate::modules::arenaown::owner_policy(zone);
+    (p.scripts_on(), p.script_store_max_bytes)
+}
+
+/// Whether the record of the arena `name` lets its scripts run: it is
+/// `active`, or there is none other than a declined one, so the arena is a
+/// zone arena. A zone without arena ownership runs none.
+fn record_lets_run(zone: &Zone, name: &str) -> bool {
+    use crate::modules::zonelink::arenas::State;
+    let Some(own) = zone.res.get::<crate::modules::arenaown::ArenaOwn>() else {
+        return false;
+    };
+    own.book()
+        .owner_record(&name.to_ascii_lowercase())
+        .is_none_or(|r| r.state == State::Active)
+}
+
+/// Reads the owner scripts of `dir` unless they are read already; `false`
+/// when they can't be read now (logged), so none of them runs.
+fn owner_folder_read(zone: &Zone, dir: &Path) -> bool {
+    let known = with_lua(zone, |zl| zl.owner_folders.contains_key(dir)).unwrap_or(false);
+    if known {
+        return true;
+    }
+    match crate::modules::arenaown::owner::load_scripts(dir) {
+        Ok(mut scripts) => {
+            let data = std::mem::take(&mut scripts.data);
+            with_lua(zone, |zl| {
+                zl.owner_folders.insert(
+                    dir.to_path_buf(),
+                    OwnerFolder {
+                        scripts,
+                        store: Rc::new(RefCell::new(super::owner::Store {
+                            data,
+                            ..Default::default()
+                        })),
+                        dirty: false,
+                    },
+                );
+            });
+            true
+        }
+        Err(e) => {
+            tracing::error!(target: "lua", folder = %dir.display(), "can't read the arena's owner scripts: {e}");
+            false
+        }
+    }
+}
+
+/// Finds the folder `arena`'s owner scripts are kept in again: it may have
+/// one now that it had not (a public arena's, made by a write).
+fn owner_folder_found(zone: &mut Zone, arena: ArenaId) {
+    let Some(name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
+        return;
+    };
+    let folder = crate::modules::arenaown::owner::arena_dir(zone, &name);
+    with_lua(zone, |zl| {
+        zl.owner_runs.entry(arena).or_default().folder = folder;
+    });
+}
+
+/// `arena` started: its owner scripts that failed are tried again, and the
+/// ones that may run start.
+fn owner_arena_started(zone: &mut Zone, arena: ArenaId) {
+    owner_folder_found(zone, arena);
+    let folder = with_lua(zone, |zl| {
+        zl.owner_runs.get(&arena).and_then(|r| r.folder.clone())
+    })
+    .flatten();
+    if let Some(dir) = folder
+        && owner_folder_read(zone, &dir)
+    {
+        with_lua(zone, |zl| {
+            if let Some(f) = zl.owner_folders.get_mut(&dir) {
+                for x in f.scripts.scripts.iter_mut().filter(|x| x.failed) {
+                    x.failed = false;
+                    f.dirty = true;
+                }
+            }
+        });
+    }
+    sync_owner(zone, arena);
+}
+
+/// Brings `arena`'s owner scripts in line with what lets them run.
+pub fn sync_owner(zone: &mut Zone, arena: ArenaId) {
+    let (on, max) = owner_policy(zone);
+    sync_owner_with(zone, arena, on, max);
+}
+
+/// [`sync_owner`], with owner scripts `on` or not and the data's `max`.
+fn sync_owner_with(zone: &mut Zone, arena: ArenaId, on: bool, max: u64) {
+    let Some(name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
+        return;
+    };
+    let folder = with_lua(zone, |zl| {
+        zl.owner_runs.get(&arena).and_then(|r| r.folder.clone())
+    })
+    .flatten();
+    let may = on && record_lets_run(zone, &name);
+    // (script, sha256, source), `game` first
+    let mut want: Vec<(String, String, String)> = Vec::new();
+    if let Some(dir) = folder.as_deref()
+        && (may || with_lua(zone, |zl| zl.owner_folders.contains_key(dir)).unwrap_or(false))
+        && owner_folder_read(zone, dir)
+    {
+        with_lua(zone, |zl| {
+            if let Some(f) = zl.owner_folders.get(dir) {
+                f.store.borrow_mut().max = max;
+                if may {
+                    want = f
+                        .scripts
+                        .ordered()
+                        .into_iter()
+                        .filter(|x| x.enabled && !x.failed)
+                        .map(|x| {
+                            (
+                                x.script.clone(),
+                                crate::modules::zonelink::scripts::sha256(&x.source),
+                                x.source.clone(),
+                            )
+                        })
+                        .collect();
+                }
+            }
+        });
+    }
+    let running: Vec<(String, Option<String>)> = {
+        let Some(k) = key(zone) else { return };
+        ZONES.with(|z| {
+            z.borrow()
+                .get(&k)
+                .and_then(|zl| zl.arenas.get(&arena))
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(n, r)| {
+                            owner_script_of(n).map(|s| (s.to_owned(), r.owner.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    };
+    for (script, sha) in &running {
+        if !want
+            .iter()
+            .any(|(s, h, _)| s == script && Some(h) == sha.as_ref())
+        {
+            stop(zone, arena, &owner_key(script));
+        }
+    }
+    for (script, sha, source) in want {
+        let runs = running
+            .iter()
+            .any(|(s, h)| *s == script && h.as_ref() == Some(&sha));
+        if !runs && let Some(dir) = folder.as_deref() {
+            start_owner(zone, arena, dir, &script, &sha, &source);
+        }
+    }
+}
+
+/// Loads the owner script `script` of `arena` from `source`, in a sandbox
+/// of its own, with what its arena's scripts share.
+fn start_owner(zone: &mut Zone, arena: ArenaId, dir: &Path, script: &str, sha: &str, source: &str) {
+    let Some(k) = key(zone) else { return };
+    let name = owner_key(script);
+    let (limits, store) = match with_lua(zone, |zl| {
+        let store = zl.owner_folders.get(dir)?.store.clone();
+        let run = zl.owner_runs.entry(arena).or_default();
+        run.overruns.forget(script);
+        Some((run.limits.clone(), store))
+    })
+    .flatten()
+    {
+        Some(x) => x,
+        None => return,
+    };
+    let now = now_ms(zone);
+    let v = view_for(zone, arena, None, None);
+    let mut sh = Shared::default();
+    sh.owner_script = true;
+    sh.owner_limits = limits;
+    sh.owner_store = Some(store);
+    fill(&name, &BTreeMap::new(), &mut sh, &v);
+    let (engine, step) = Engine::load_with(
+        source.as_bytes(),
+        BTreeMap::new(),
+        Rc::new(RefCell::new(sh)),
+        super::owner::limits(super::engine::zone_limits()),
+        now,
+        None,
+    );
+    let arena_name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    tracing::info!(target: "lua", arena = %arena_name, script, ok = step.result.is_ok(), "owner script started");
+    ZONES.with(|z| {
+        z.borrow_mut()
+            .entry(k)
+            .or_default()
+            .arenas
+            .entry(arena)
+            .or_default()
+            .insert(
+                name.clone(),
+                Running {
+                    engine,
+                    pack: None,
+                    hud: None,
+                    bundle_hud: None,
+                    store_path: None,
+                    lines: VecDeque::new(),
+                    log: VecDeque::new(),
+                    last_error: None,
+                    warnings: Vec::new(),
+                    alerted: false,
+                    owner: Some(sha.to_owned()),
+                },
+            );
+    });
+    apply(
+        zone,
+        Done {
+            arena,
+            module: name,
+            pack: None,
+            step,
+        },
+    );
+}
+
+/// After a call of an owner script: its prints and errors go to the
+/// arena's script log, and when it no longer runs (its load failed, or the
+/// sandbox stopped it) it has failed.
+fn owner_after(zone: &mut Zone, arena: ArenaId, key: &str, lines: &[String], errors: &[String]) {
+    let Some(script) = owner_script_of(key) else {
+        return;
+    };
+    note_owner(zone, arena, script, lines.iter().chain(errors));
+    // the sandbox stopped it for its overruns, or its load failed (whose
+    // error is in the log already)
+    let state = with_running(zone, arena, key, |r| {
+        (
+            r.engine.is_running(),
+            r.engine
+                .disabled()
+                .filter(|f| f.class.is_overrun())
+                .map(|f| format!("{}: {}", f.class, f.message)),
+        )
+    });
+    // a script stopped already (its unload's lines) has nothing more
+    let Some((running, disabled)) = state else {
+        return;
+    };
+    if running {
+        return;
+    }
+    let why = match disabled {
+        Some(f) => format!("stopped: {f}"),
+        None => "stopped: it failed to load".to_owned(),
+    };
+    fail_owner(zone, arena, script, &why);
+}
+
+/// Adds `lines` to the script log of `arena`'s folder, as `script`'s.
+fn note_owner<'a>(
+    zone: &Zone,
+    arena: ArenaId,
+    script: &str,
+    lines: impl Iterator<Item = &'a String>,
+) {
+    let at = unix_now();
+    with_lua(zone, |zl| {
+        let Some(dir) = zl.owner_runs.get(&arena).and_then(|r| r.folder.clone()) else {
+            return;
+        };
+        let Some(f) = zl.owner_folders.get_mut(&dir) else {
+            return;
+        };
+        for l in lines {
+            f.scripts.note(at, script, l);
+            f.dirty = true;
+        }
+    });
+}
+
+/// The owner script `script` of `arena` has failed: it stops, is marked
+/// failed until its source changes, it is enabled again or the arena starts
+/// again, and the script log says `why`.
+fn fail_owner(zone: &mut Zone, arena: ArenaId, script: &str, why: &str) {
+    let arena_name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    tracing::warn!(target: "lua", arena = %arena_name, script, "owner script failed: {why}");
+    note_owner(zone, arena, script, std::iter::once(&why.to_owned()));
+    with_lua(zone, |zl| {
+        let dir = zl.owner_runs.get(&arena).and_then(|r| r.folder.clone())?;
+        let f = zl.owner_folders.get_mut(&dir)?;
+        let x = f.scripts.scripts.iter_mut().find(|x| x.script == script)?;
+        x.failed = true;
+        f.dirty = true;
+        Some(())
+    });
+    stop(zone, arena, &owner_key(script));
+}
+
+/// Counts the cost of an owner script's call against its arena's second:
+/// the scripts that reach [`oss_sandbox::OVERRUNS_TO_DISABLE`] overruns by
+/// it, to fail.
+fn owner_cost(
+    runs: &mut HashMap<ArenaId, OwnerRun>,
+    arena: ArenaId,
+    script: &str,
+    now: u64,
+    instructions: u64,
+    wall: std::time::Duration,
+) -> Vec<String> {
+    let run = runs.entry(arena).or_default();
+    let Some(over) = run.second.count(now, script, instructions, wall) else {
+        return Vec::new();
+    };
+    over.into_iter()
+        .filter(|s| run.overruns.record(s, now))
+        .collect()
+}
+
+/// The zone fell behind: the owner scripts of the running arena whose
+/// scripts took the most wall-clock time in their last second stop, each
+/// failed. Logged once for the arena.
+fn shed_owner_scripts(zone: &mut Zone) {
+    let Some(k) = key(zone) else { return };
+    let costliest = ZONES.with(|z| {
+        let z = z.borrow();
+        let zl = z.get(&k)?;
+        zl.arenas
+            .iter()
+            .filter(|(_, m)| m.keys().any(|n| owner_script_of(n).is_some()))
+            .map(|(a, _)| {
+                (
+                    *a,
+                    zl.owner_runs
+                        .get(a)
+                        .map(|r| r.second.wall())
+                        .unwrap_or_default(),
+                )
+            })
+            .max_by_key(|(_, w)| *w)
+            .map(|(a, _)| a)
+    });
+    let Some(arena) = costliest else { return };
+    let arena_name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    tracing::warn!(target: "lua", arena = %arena_name, "the zone can't keep up: stopping the arena's owner scripts");
+    for key in running_keys(zone, arena) {
+        if let Some(script) = owner_script_of(&key) {
+            fail_owner(zone, arena, script, "stopped: the zone could not keep up");
+        }
+    }
+}
+
+/// Writes the owner scripts of `dir` back to its `scripts.json` when their
+/// log, a script's `failed` or their data changed since it was last
+/// written. A script op reads the file only after this, so it never loses
+/// what the scripts wrote, and the zone writes the file at most once a
+/// second otherwise.
+pub fn flush_owner_scripts(zone: &Zone, dir: &Path) {
+    let whole = with_lua(zone, |zl| {
+        let f = zl.owner_folders.get_mut(dir)?;
+        let mut store = f.store.borrow_mut();
+        if !f.dirty && !store.dirty {
+            return None;
+        }
+        f.dirty = false;
+        store.dirty = false;
+        let mut whole = f.scripts.clone();
+        whole.data = store.data.clone();
+        Some(whole)
+    })
+    .flatten();
+    if let Some(whole) = whole
+        && let Err(e) = crate::modules::arenaown::owner::write_scripts_in(dir, &whole)
+    {
+        tracing::error!(target: "lua", folder = %dir.display(), "can't write the arena's owner scripts: {e}");
+    }
+}
+
+/// A script op wrote the owner scripts of `dir`: they are read again, the
+/// data the running scripts share among them, and each running arena's
+/// scripts are brought in line.
+pub fn owner_scripts_written(zone: &mut Zone, dir: &Path) {
+    if key(zone).is_none() {
+        return;
+    }
+    match crate::modules::arenaown::owner::load_scripts(dir) {
+        Ok(mut scripts) => {
+            let data = std::mem::take(&mut scripts.data);
+            with_lua(zone, |zl| {
+                if let Some(f) = zl.owner_folders.get_mut(dir) {
+                    f.scripts = scripts;
+                    f.dirty = false;
+                    let mut store = f.store.borrow_mut();
+                    store.data = data;
+                    store.dirty = false;
+                }
+            });
+        }
+        Err(e) => {
+            tracing::error!(target: "lua", folder = %dir.display(), "can't read the arena's owner scripts again: {e}");
+        }
+    }
+    let arenas =
+        with_lua(zone, |zl| zl.owner_runs.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
+    for a in arenas {
+        owner_folder_found(zone, a);
+        sync_owner(zone, a);
+    }
+}
+
+/// The host's owner-script work at a tick: shedding when the zone has
+/// fallen behind, each arena's scripts brought in line every
+/// [`OWNER_CHECK`] ticks, and what they wrote kept once a second.
+fn owner_tick(zone: &mut Zone) {
+    let now = zone.now().0;
+    let shed = with_lua(zone, |zl| zl.pace.tick(now)).unwrap_or(false);
+    if shed {
+        shed_owner_scripts(zone);
+    }
+    if now.is_multiple_of(OWNER_CHECK) {
+        // only arenas with a folder of scripts, or a script running, have
+        // anything to bring in line: a zone without owner scripts reads no
+        // policy here
+        let arenas = with_lua(zone, |zl| {
+            zl.owner_runs
+                .iter()
+                .filter(|(a, r)| {
+                    r.folder.is_some()
+                        || zl
+                            .arenas
+                            .get(a)
+                            .is_some_and(|m| m.keys().any(|n| owner_script_of(n).is_some()))
+                })
+                .map(|(a, _)| *a)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        if !arenas.is_empty() {
+            let (on, max) = owner_policy(zone);
+            for a in arenas {
+                sync_owner_with(zone, a, on, max);
+            }
+        }
+    }
+    if now.is_multiple_of(TICKS_PER_SECOND) {
+        let dirs = with_lua(zone, |zl| {
+            zl.owner_folders.keys().cloned().collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        for d in dirs {
+            flush_owner_scripts(zone, &d);
+        }
+    }
 }
 
 /// Modules held stopped by [`hold_module`], by name.
@@ -3226,6 +3826,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     last_error: None,
                     warnings: Vec::new(),
                     alerted: false,
+                    owner: None,
                 },
             );
     });
@@ -3294,7 +3895,16 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
     });
 }
 
+/// The modules running in `arena`, owner scripts left out.
 fn running_names(zone: &Zone, arena: ArenaId) -> Vec<String> {
+    running_keys(zone, arena)
+        .into_iter()
+        .filter(|n| owner_script_of(n).is_none())
+        .collect()
+}
+
+/// Everything running in `arena`, modules and owner scripts.
+fn running_keys(zone: &Zone, arena: ArenaId) -> Vec<String> {
     let Some(k) = key(zone) else {
         return Vec::new();
     };
@@ -3328,8 +3938,25 @@ fn sync(zone: &mut Zone, arena: ArenaId, reload: bool) {
 }
 
 fn stop_all(zone: &mut Zone, arena: ArenaId) {
-    for name in running_names(zone, arena) {
+    for name in running_keys(zone, arena) {
         stop(zone, arena, &name);
+    }
+    // the arena's scripts' last log lines and data are kept
+    let folder = with_zone(zone, |zl| {
+        zl.owner_runs.remove(&arena).and_then(|r| r.folder)
+    })
+    .flatten();
+    if let Some(dir) = folder {
+        flush_owner_scripts(zone, &dir);
+        with_zone(zone, |zl| {
+            if !zl
+                .owner_runs
+                .values()
+                .any(|r| r.folder.as_ref() == Some(&dir))
+            {
+                zl.owner_folders.remove(&dir);
+            }
+        });
     }
     hud::arena_gone(zone, arena);
     if let Some(k) = key(zone) {
@@ -3346,8 +3973,15 @@ fn stop_all(zone: &mut Zone, arena: ArenaId) {
 
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
     match ev.action {
-        ArenaActionKind::Create => sync(zone, ev.arena, false),
-        ArenaActionKind::ConfChanged => sync(zone, ev.arena, true),
+        ArenaActionKind::Create => {
+            sync(zone, ev.arena, false);
+            owner_arena_started(zone, ev.arena);
+        }
+        ArenaActionKind::ConfChanged => {
+            sync(zone, ev.arena, true);
+            owner_folder_found(zone, ev.arena);
+            sync_owner(zone, ev.arena);
+        }
         ArenaActionKind::Destroy => stop_all(zone, ev.arena),
         _ => {}
     }
@@ -3656,6 +4290,7 @@ fn tick(zone: &mut Zone) -> bool {
     for arena in arenas {
         dispatch_as(zone, arena, Calls::Timers, |e, now| e.advance_to(now));
     }
+    owner_tick(zone);
     if zone.now().0.is_multiple_of(HUD_CHECK_TICKS) {
         send_hud_states(zone);
         hud::tick(zone);
@@ -3909,6 +4544,7 @@ impl Module for LuaModule {
             .insert(LEDGER_CAPABILITY.into(), LEDGER_VERSION);
         for arena in zone.arenas.ids() {
             sync(zone, arena, false);
+            owner_arena_started(zone, arena);
         }
         Ok(())
     }

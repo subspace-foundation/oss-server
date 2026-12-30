@@ -1442,7 +1442,8 @@ fn scripts_full() -> ErrorObj {
 
 /// Whether the arena's scripts run now, as far as the arena goes: owner
 /// scripts are on, this zone runs them, its record is `active` (or it is a
-/// zone arena, `None`) and it is running.
+/// zone arena: no record but a declined one, `None`, as
+/// [`arenas::Book::owner_record`] gives it) and it is running.
 fn scripts_run(
     world: &mut dyn OwnerWorld,
     on: bool,
@@ -1473,7 +1474,7 @@ pub fn scripts_json(
 ) -> Result<Value, ErrorObj> {
     let s = read_scripts(world, name)?;
     let on = policy.scripts_on();
-    let runs = scripts_run(world, on, book.records.get(name), name);
+    let runs = scripts_run(world, on, book.owner_record(name), name);
     Ok(json!({
         "arena": name,
         "scripts": script_entries(&s, on, runs),
@@ -1498,7 +1499,7 @@ fn script_read(
             let script = a.script.as_deref().unwrap_or_default();
             let x = s.get(script).ok_or_else(no_such_script)?;
             let on = policy.scripts_on();
-            let runs = scripts_run(world, on, book.records.get(name), name);
+            let runs = scripts_run(world, on, book.owner_record(name), name);
             Ok(json!({
                 "arena": name,
                 "script": super::scripts::entry(x, super::scripts::state(x, on, runs)),

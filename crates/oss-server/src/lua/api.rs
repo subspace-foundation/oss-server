@@ -593,14 +593,17 @@ pub enum NpcAct {
     SetEncounterOpen(bool),
 }
 
-/// What an arena's owner scripts may send together (zone-link's owner
+/// What an arena's owner scripts may do together (zone-link's owner
 /// scripts): at most [`OwnerLimits::MESSAGES_PER_SECOND`] messages a second
-/// of host time, counted in whole seconds as the action quota is, and a
-/// message sound at most once in [`OwnerLimits::SOUND_EVERY_MS`].
+/// of host time, counted in whole seconds as the action quota is, a
+/// message sound at most once in [`OwnerLimits::SOUND_EVERY_MS`], and one
+/// [action quota](super::game::ACTIONS_PER_SECOND) between them.
 #[derive(Debug, Default)]
 pub struct OwnerLimits {
     /// Host second and the messages sent in it.
     messages: (u64, u32),
+    /// Host second and the actions taken in it.
+    actions: (u64, u32),
     /// When a message last played its sound.
     sound_at: Option<u64>,
 }
@@ -622,6 +625,22 @@ impl OwnerLimits {
             return false;
         }
         self.messages = (second, sent + 1);
+        true
+    }
+
+    /// Counts one action taken at `now_ms` against the arena's quota:
+    /// `false`, counting nothing, when the second's actions are spent.
+    pub fn action(&mut self, now_ms: u64) -> bool {
+        let second = now_ms / 1000;
+        let taken = if self.actions.0 == second {
+            self.actions.1
+        } else {
+            0
+        };
+        if taken >= super::game::ACTIONS_PER_SECOND {
+            return false;
+        }
+        self.actions = (second, taken + 1);
         true
     }
 
@@ -710,10 +729,13 @@ pub struct Shared {
     /// the arena's record (0.12.0).
     pub owner_script: bool,
     /// An owner script's share of its arena's limits (zone-link's owner
-    /// scripts): messages a second and the last message sound. One per
-    /// engine until the runtime runs owner scripts (#312), which shares one
-    /// between an arena's scripts.
+    /// scripts): messages a second, the last message sound and the action
+    /// quota. The host gives an arena's scripts one between them.
     pub owner_limits: Rc<RefCell<OwnerLimits>>,
+    /// An owner script's `store`: its arena's script data, shared by the
+    /// arena's scripts. `None` for a module, whose `store` is
+    /// [`store`](Self::store).
+    pub owner_store: Option<Rc<RefCell<super::owner::Store>>>,
     /// The arena's points reach other arenas: its `General:ScoreGroup` is
     /// set to anything but its base name ([`super::host::points_shared`]).
     /// An owner script's `score.add` does nothing there. Filled for owner
@@ -1259,6 +1281,13 @@ impl Api for ServerApi {
                 if s.borrow().store_none {
                     return Ok(mlua::Value::Nil);
                 }
+                let owner = s.borrow().owner_store.clone();
+                if let Some(o) = owner {
+                    return match o.borrow().data.get(&key) {
+                        Some(v) => Ok(mlua::Value::String(lua.create_string(v)?)),
+                        None => Ok(mlua::Value::Nil),
+                    };
+                }
                 match s.borrow().store.get(&key) {
                     Some(v) => Ok(mlua::Value::String(lua.create_string(v)?)),
                     None => Ok(mlua::Value::Nil),
@@ -1277,6 +1306,17 @@ impl Api for ServerApi {
                     }
                     _ => return Err(runtime("a saved value must be a string or nil")),
                 };
+                let owner = s.borrow().owner_store.clone();
+                if let Some(o) = owner {
+                    let mut o = o.borrow_mut();
+                    let max = o.max;
+                    if !o.set(key, value) {
+                        return Err(limit(format!(
+                            "the arena's script data would be over {max} bytes"
+                        )));
+                    }
+                    return Ok(());
+                }
                 let mut sh = s.borrow_mut();
                 if sh.store_none {
                     return Err(runtime("this module keeps no saved data"));
