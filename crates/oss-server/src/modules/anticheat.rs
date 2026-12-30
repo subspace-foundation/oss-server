@@ -82,7 +82,8 @@
 //! comes out in a spawn area is excused as a brick warp, costing no portal,
 //! when the ship, flown on from its last position at its reported velocity
 //! (cut to the fastest an honest ship can report) for up to 30 ticks before
-//! the jump, overlapped a tile of another team's
+//! the jump, and no longer than the motion checks let its clock claim,
+//! overlapped a tile of another team's
 //! brick that dropped less than the ship's grace before that position
 //! arrived and at most those 30 ticks after it. A server with no `[Spawn]`
 //! areas and `Radar:RadarMode` 0 makes the spawn area a circle of
@@ -1408,9 +1409,13 @@ fn honest_speed(limits: &Limits, map: &MotionMap, repelled: bool, percent: u32) 
 /// Clients test the overlap where the ship is when the brick arrives, which
 /// is after `prev`, so the ship is flown on from `prev` at its reported
 /// velocity, a tick at a time, for the ticks up to `next`, at most
-/// `max_ticks` (the motion checks' cap on the time between the two, so a
-/// client's clock can't stretch it) and at most [`WARP_SWEEP`], and its box
-/// at any of those ticks counts. The velocity
+/// `max_ticks` and the motion check's [`Tolerance`] ticks (what the motion
+/// checks allow the time between the two, so a client's clock can't
+/// stretch it) and at most [`WARP_SWEEP`], and its box at any of those
+/// ticks counts. The tolerance ticks are the check's own allowance for
+/// timestamp jitter on the same segment: without them, a drained clock
+/// budget would cut an honest warp shorter than the motion check judges
+/// its flight. The velocity
 /// is first cut to `top_speed` (see [`honest_speed`]) keeping its
 /// direction: a reading no honest ship can show would otherwise reach any
 /// brick for many tiles round. The brick must have dropped less than
@@ -1459,7 +1464,8 @@ fn under_new_brick(
     let ticks = if dt >= 0x8000_0000 {
         0
     } else {
-        i64::from(dt.min(max_ticks).min(WARP_SWEEP))
+        let allowed = max_ticks.saturating_add(Tolerance::default().ticks);
+        i64::from(dt.min(allowed).min(WARP_SWEEP))
     };
     let (mut vx, mut vy) = (i64::from(prev.x_speed), i64::from(prev.y_speed));
     let speed = (vx * vx + vy * vy).isqrt();

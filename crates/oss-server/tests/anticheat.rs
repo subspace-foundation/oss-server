@@ -1540,10 +1540,11 @@ fn a_brick_warp_flies_the_ship_on_only_as_far_as_it_honestly_could() {
 }
 
 /// The ship is flown on for no longer than the motion checks allow the
-/// time between its packets, not for whatever its clock claims: with no
-/// clock budget, a packet claiming 30 ticks that the server saw 10 apart is
-/// flown on for 10. An honest packet that arrives early, inside the clock
-/// budget, is still flown on for all its ticks.
+/// time between its packets, their 10 ticks of jitter tolerance included,
+/// not for whatever its clock claims: with no clock budget, a packet
+/// claiming 30 ticks that the server saw 5 apart is flown on for 15. An
+/// honest packet that arrives early is still flown on for all its ticks,
+/// inside the clock budget or, with none left, inside the tolerance.
 #[test]
 fn a_brick_warp_flies_the_ship_on_no_longer_than_the_clock_allows() {
     // a pixel a tick from x 3970: the box reaches column 250 (pixel 4000)
@@ -1558,7 +1559,7 @@ fn a_brick_warp_flies_the_ship_on_no_longer_than_the_clock_allows() {
             ..Warp::default()
         })
     };
-    let ahead = warp(30, 10, "MotionClockBudget = 0\n");
+    let ahead = warp(30, 5, "MotionClockBudget = 0\n");
     assert!(ahead.contains(&Check::Teleport), "{ahead:?}");
     // the same claim, 30 ticks apart on the server too
     let honest = warp(30, 30, "MotionClockBudget = 0\n");
@@ -1567,6 +1568,10 @@ fn a_brick_warp_flies_the_ship_on_no_longer_than_the_clock_allows() {
     // budget covers
     let early = warp(20, 14, "");
     assert!(early.is_empty(), "{early:?}");
+    // the same with the budget drained: the motion check's tolerance
+    // covers the 6 ticks, and so does the sweep
+    let drained = warp(20, 14, "MotionClockBudget = 0\n");
+    assert!(drained.is_empty(), "{drained:?}");
 }
 
 /// The speed the ship is flown on at is capped where oss-sim's speed check
