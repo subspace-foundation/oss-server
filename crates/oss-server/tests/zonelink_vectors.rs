@@ -69,9 +69,11 @@ fn unhex(s: &str) -> Vec<u8> {
 /// out of `ops` too, and `owner_scripts` and `script_store_max_bytes` out
 /// of `arenas` (`zone_info_reports_the_script_policy` checks those).
 /// Likewise the owner timer ops and `timers_max` (zone-link 0.32.0;
-/// `zone_info_reports_the_timer_policy` checks those), and
+/// `zone_info_reports_the_timer_policy` checks those),
 /// `set_arena_feature_graphics` (0.29.0; the link test that counts the ops
-/// checks it).
+/// checks it), and `arena_zone_packs` and `set_arena_zone_pack` (0.41.0;
+/// the same link test, and the `zone-packs-owner` cases in
+/// zonelink_features_vectors, check those).
 fn before_my_rights(v: &Value) -> Value {
     match v {
         Value::Object(o) => {
@@ -85,13 +87,18 @@ fn before_my_rights(v: &Value) -> Value {
                                     .into_iter()
                                     .flatten()
                                     .filter(|op| {
-                                        op.as_str() != Some("my_rights")
-                                            && op.as_str() != Some("set_arena_feature_graphics")
-                                            && !op.as_str().is_some_and(|o| {
-                                                writes::OPS.contains(&o)
-                                                    && (o.contains("script")
-                                                        || o.contains("timers"))
-                                            })
+                                        !matches!(
+                                            op.as_str(),
+                                            Some(
+                                                "my_rights"
+                                                    | "set_arena_feature_graphics"
+                                                    | "arena_zone_packs"
+                                                    | "set_arena_zone_pack"
+                                            )
+                                        ) && !op.as_str().is_some_and(|o| {
+                                            writes::OPS.contains(&o)
+                                                && (o.contains("script") || o.contains("timers"))
+                                        })
                                     })
                                     .cloned()
                                     .collect(),
@@ -950,6 +957,62 @@ fn zone_info_reports_the_timer_policy() {
     assert_eq!(after(&want["ops"]), timer_ops);
 }
 
+/// zone-link 0.41.0: `zone_info` offers `arena_zone_packs` and
+/// `set_arena_zone_pack` between `set_arena_feature_graphics` and
+/// `remove_arena_feature`, its ops are the newer file's whole (less what
+/// this server doesn't offer yet), and `owner_writes` lists `look`, last,
+/// when the operator does.
+#[test]
+fn zone_info_offers_the_zone_pack_ops_and_look() {
+    let cases = load("arena-timers");
+    let c = cases
+        .iter()
+        .find(|c| c["id"] == "timers-zone-info")
+        .expect("timers-zone-info");
+    let answer = |i: &Value| {
+        let (id, op, binding, args) = req(i);
+        let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+        let software: Software =
+            serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+        let res = ops::answer(
+            &mut Model(i),
+            &software,
+            &scopes,
+            0,
+            &id,
+            &op,
+            &binding,
+            &args,
+        );
+        serde_json::to_value(res).expect("value")
+    };
+    let got = answer(&c["input"]);
+    let mut want = c["expect"]["ok"]["ok"].clone();
+    not_yet_offered(&mut want);
+    assert_eq!(got["ok"]["ops"], want["ops"]);
+    let ops = got["ok"]["ops"].as_array().expect("ops");
+    let at = ops
+        .iter()
+        .position(|o| o == "set_arena_feature_graphics")
+        .expect("set_arena_feature_graphics");
+    assert_eq!(
+        ops[at + 1..at + 4].to_vec(),
+        vec![
+            json!("arena_zone_packs"),
+            json!("set_arena_zone_pack"),
+            json!("remove_arena_feature")
+        ]
+    );
+
+    let mut i = c["input"].clone();
+    i["policy"]["owner_writes"] = json!("look, settings, timers");
+    let got = answer(&i);
+    assert_eq!(
+        got["ok"]["arenas"]["owner_writes"],
+        json!(["settings", "timers", "look"])
+    );
+}
+
 /// zone-link 0.27.0: a script is `running` only while its arena is running
 /// and its record `active`, else `stopped`; the vectors' skyhall is always
 /// both, so this varies them on `osc-list`'s, `osc-get-comod`'s and
@@ -1641,9 +1704,8 @@ fn owner_settings_keys_vectors() {
 /// Takes out of an expected answer from a zone-link file newer than this
 /// server what it doesn't offer yet, so the rest is compared whole:
 /// `arena_content`'s `npc_pack` and the `set_arena_npc_pack` op (NPC
-/// packs over the link), `zone_info`'s `owner_settings_all` (`OwnerSettings
-/// = all`, 0.27.0), `owner_look_text` (owner looks), and `arena_zone_packs` with
-/// `set_arena_zone_pack` (a zone pack's look for an owned arena, 0.41.0).
+/// packs over the link), and `zone_info`'s `owner_settings_all`
+/// (`OwnerSettings = all`, 0.27.0) and `owner_look_text` (owner looks).
 fn not_yet_offered(v: &mut Value) {
     match v {
         Value::Object(o) => {
@@ -1658,12 +1720,7 @@ fn not_yet_offered(v: &mut Value) {
             if o.contains_key("protocol")
                 && let Some(ops) = o.get_mut("ops").and_then(Value::as_array_mut)
             {
-                ops.retain(|op| {
-                    !matches!(
-                        op.as_str(),
-                        Some("set_arena_npc_pack" | "arena_zone_packs" | "set_arena_zone_pack")
-                    )
-                });
+                ops.retain(|op| op.as_str() != Some("set_arena_npc_pack"));
             }
             o.values_mut().for_each(not_yet_offered);
         }

@@ -26,8 +26,16 @@ pub fn all_ops() -> Vec<&'static str> {
     OPS.iter()
         .chain(super::features::OPS.iter())
         .chain(super::arenas::OPS.iter())
-        .chain(super::writes::OPS.iter().filter(|o| !timers.contains(o)))
-        .chain(super::writes::FEATURE_OPS.iter())
+        .chain(
+            super::writes::OPS
+                .iter()
+                .filter(|o| !timers.contains(o) && **o != super::writes::ZONE_PACKS_READ),
+        )
+        // zone-link 0.41.0: arena_zone_packs before set_arena_zone_pack
+        .chain(super::writes::FEATURE_OPS.iter().flat_map(|o| {
+            let read = (*o == "set_arena_zone_pack").then_some(&super::writes::ZONE_PACKS_READ);
+            read.into_iter().chain(std::iter::once(o))
+        }))
         .chain(timers.iter())
         .chain(super::controls::OPS.iter())
         .copied()

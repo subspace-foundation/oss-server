@@ -406,6 +406,8 @@ pub fn known_op(op: &str) -> bool {
                 | "install_arena_feature"
                 | "set_arena_feature_settings"
                 | "set_arena_feature_graphics"
+                | "arena_zone_packs"
+                | "set_arena_zone_pack"
                 | "remove_arena_feature"
                 | "arena_controls"
                 | "restart_arena"
@@ -510,6 +512,14 @@ pub fn may_caps(
         "set_arena_feature_settings" | "set_arena_feature_graphics" => {
             Verdict::of(cap(r, "arena_settings", false) || features)
         }
+        // zone-link 0.41.0: also zonelink_arenas zone-wide, except on a zone
+        // arena (no record), where only zonelink_features or the
+        // capability there will do
+        "arena_zone_packs" | "set_arena_zone_pack" => Verdict::of(
+            cap(r, "arena_settings", false)
+                || features
+                || (staff && book.records.contains_key(&arena)),
+        ),
         "set_arena_map" | "add_arena_file" | "remove_arena_file" | "set_arena_pack"
         | "set_arena_npc_pack" => Verdict::of(cap(r, "arena_upload", false) || staff),
         "set_arena_script"
@@ -570,6 +580,7 @@ pub fn switches_allow(
         "install_arena_feature" | "set_arena_feature_settings" | "set_arena_feature_graphics" => {
             listed()
         }
+        "set_arena_zone_pack" => write("look"),
         "restart_arena" | "cancel_restart" => control("restart"),
         "set_arena_messages" => control("messages"),
         "set_arena_privacy" => control("privacy"),

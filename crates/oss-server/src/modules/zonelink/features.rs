@@ -51,6 +51,7 @@ pub fn changes(op: &str, args: &Map<String, Value>) -> bool {
         | "install_arena_feature"
         | "set_arena_feature_settings"
         | "set_arena_feature_graphics"
+        | "set_arena_zone_pack"
         | "remove_arena_feature" => true,
         "configure_feature" | "configure_zone_pack" => {
             args.get("preview") != Some(&Value::Bool(true))

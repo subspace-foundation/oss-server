@@ -381,7 +381,7 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)), `timers` ([Owner timers](#owner-timers)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)), `timers` ([Owner timers](#owner-timers)), `look` ([Zone pack looks](#zone-pack-looks)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
@@ -690,7 +690,15 @@ removed with the feature.
   graphics files as the last feature change left them once that change
   could no longer be rolled back (after a restart, as the zone's recovery
   of an interrupted change left them), never a file a change still under
-  way has written.
+  way has written. A zone that starts blocked after a failed rollback keeps
+  the change's journal, so until `?features unblock` its arenas serve no
+  graphics files at all. The public arenas' folder counts even while no
+  public arena runs: one made while a change is under way gets that
+  folder's files as they were before the change began.
+- **Without the `features` module** the zone builds no graphics files. When
+  the module unloads, an arena that loads its level files from then on
+  serves none; an arena already running keeps the files it loaded until it
+  next loads them.
 - **Live swap.** A client that offers `level_file_swap` (extension-packet
   0.19.0) is granted it and gets a change to its arena's graphics files at
   once, without entering again (zone-link 0.45.0, Live swap): the rebuilt
@@ -702,6 +710,35 @@ removed with the feature.
   Every other client, Continuum included, keeps the files it got on entry
   until it next enters, and so does a granted client that took no level
   files on entry (optional graphics off).
+
+### Zone pack looks
+
+Since zone-link 0.41.0 the owner of an active arena sets their arena's
+look for the zone's own packs, the packs on `[Packs]` that declare a look
+([A pack's look](zone-link.md#a-packs-look)), within what the pack
+declares. It is the value `configure_zone_pack` sets for that arena, and
+it needs `look` on `[Arenas] OwnerWrites`, for staff too.
+
+- `arena_zone_packs` lists those packs, by pack id, each with the zone's
+  values, the arena's own and whether a feature of that pack runs in the
+  arena. It only reads, so it is answered whatever `OwnerWrites` says.
+- `set_arena_zone_pack` sets 1 to 64 of the arena's values for one pack
+  (`null` takes one away, and two keys that differ only in case are
+  refused). The values are checked as `configure_zone_pack` checks an
+  arena's: a key the pack doesn't have is `unknown`, a value that doesn't
+  fit is `invalid`, and a `text` setting is `not_owner` while `[Features]
+  OwnerLookText` is `off`, unless the player's global group has
+  `zonelink_arenas` or `zonelink_features`. With `dry_run` it answers the
+  changes it would make and the values it would refuse, and writes
+  nothing.
+- Who may: an owner, a co-moderator of an active arena (as for
+  `set_arena_settings`), or staff with global `zonelink_arenas` or
+  `zonelink_features`. Staff with `zonelink_features` set the look of a
+  zone arena (one with no owner record) too.
+- An arena whose name ends in a digit, other than the public arena `0`, is
+  refused (`name_refused`): it reads its base name's configuration.
+- A write is one config change, audited under the pack's id, counted
+  towards `WritesPerMinute`, and refused while the zone is blocked.
 
 ## Owner scripts
 

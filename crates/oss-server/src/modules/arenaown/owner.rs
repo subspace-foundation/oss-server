@@ -800,6 +800,9 @@ impl OwnerWorld for Live<'_> {
     fn served_pack(&mut self, archive: &str) -> Option<String> {
         served(self.w.zone, archive)
     }
+    fn zone_pack_looks(&mut self, arena: &str) -> Vec<Value> {
+        crate::modules::features::ops::arena_zone_packs(self.w.zone, arena)
+    }
     fn features(&mut self, arena: &str) -> Vec<Value> {
         crate::modules::features::ops::owner_entries(self.w.zone, arena)
             .iter()

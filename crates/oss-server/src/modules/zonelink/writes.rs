@@ -44,7 +44,13 @@ pub const OPS: &[&str] = &[
     "wipe_arena_script_data",
     "get_arena_timers",
     "set_arena_timers",
+    ZONE_PACKS_READ,
 ];
+
+/// `arena_zone_packs` (zone-link 0.41.0): answered with the owner writes'
+/// checks, and listed by `zone_info` before `set_arena_zone_pack`
+/// ([`super::ops::all_ops`]).
+pub const ZONE_PACKS_READ: &str = "arena_zone_packs";
 
 /// The script ops (zone-link 0.27.0) that only read.
 pub const SCRIPT_READS: &[&str] = &["list_arena_scripts", "get_arena_script", "arena_script_log"];
@@ -54,17 +60,20 @@ pub const SCRIPT_READS: &[&str] = &["list_arena_scripts", "get_arena_script", "a
 pub const COMOD_OPS: &[&str] = &["set_arena_settings", "arena_content"];
 
 /// The owner feature ops (zone-link 0.5.0), in the order of the spec's
-/// headings.
+/// headings, with since 0.41.0 `set_arena_zone_pack`, a zone pack's look
+/// for the arena.
 pub const FEATURE_OPS: &[&str] = &[
     "install_arena_feature",
     "set_arena_feature_settings",
     "set_arena_feature_graphics",
+    "set_arena_zone_pack",
     "remove_arena_feature",
 ];
 
-/// The kinds of owner write, in the order `zone_info` lists them.
+/// The kinds of owner write, in the order `zone_info` lists them: since
+/// 0.41.0 `look`, which allows `set_arena_zone_pack`.
 pub const KINDS: &[&str] = &[
-    "settings", "map", "files", "pack", "bots", "scripts", "timers",
+    "settings", "map", "files", "pack", "bots", "scripts", "timers", "look",
 ];
 
 /// The whole fetch of an owner's file, redirects included.
@@ -742,6 +751,11 @@ pub trait OwnerWorld: ArenaWorld {
     fn timers(&mut self, _arena: &str) -> Result<Vec<super::timers::Timer>, String> {
         Ok(Vec::new())
     }
+    /// `arena_zone_packs`' `packs` for the arena (0.41.0): the zone's own
+    /// packs that declare a look, with the zone's values and the arena's.
+    fn zone_pack_looks(&mut self, _arena: &str) -> Vec<Value> {
+        Vec::new()
+    }
 }
 
 /// The prefix pack ids keep for owner packs (zone-link 0.8.0, Owner pack
@@ -881,7 +895,7 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         "set_arena_script_enabled" => &[("name", true), ("script", true), ("enabled", true)],
         "arena_script_log" => &[("name", true), ("script", false)],
         "wipe_arena_script_data" => &[("name", true), ("confirm", true)],
-        "get_arena_timers" => &[("name", true)],
+        "get_arena_timers" | ZONE_PACKS_READ => &[("name", true)],
         "set_arena_timers" => &[("name", true), ("timers", true)],
         _ => &[],
     }
@@ -1203,6 +1217,17 @@ pub fn begin(
             error: None,
         });
     }
+    if op == ZONE_PACKS_READ {
+        // read-only, whatever OwnerWrites says (zone-link 0.41.0)
+        let packs = world.zone_pack_looks(&a.name);
+        return Begun::Done(Frame::Res {
+            id: id.to_owned(),
+            ok: json!({"arena": a.name, "packs": packs})
+                .as_object()
+                .cloned(),
+            error: None,
+        });
+    }
     if op == "arena_content" {
         let c = world.content(&a.name);
         let features = world.features(&a.name);
@@ -1510,9 +1535,14 @@ pub struct FeatureBegun {
     /// as the request spelled it → the picture, or `None` to go back to the
     /// slot's stock picture.
     pub picks: BTreeMap<String, Option<PickRequest>>,
-    /// `set_arena_feature_settings`' `dry_run` (zone-link 0.30.0): not
-    /// begun, not counted, nothing changed.
+    /// `set_arena_feature_settings`' `dry_run` (zone-link 0.30.0), and
+    /// since 0.41.0 `set_arena_zone_pack`'s: not begun, not counted,
+    /// nothing changed.
     pub dry_run: bool,
+    /// `set_arena_zone_pack` (0.41.0): the player's global group has
+    /// `zonelink_arenas` or `zonelink_features`, so `OwnerLookText` does not
+    /// bind them.
+    pub look_text: bool,
 }
 
 /// What `install_arena_feature` names to fetch.
@@ -1545,6 +1575,13 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             ("dry_run", false),
         ],
         "set_arena_feature_graphics" => &[("name", true), ("id", true), ("picks", true)],
+        // zone-link 0.41.0: a zone pack's id, not a feature's
+        "set_arena_zone_pack" => &[
+            ("name", true),
+            ("pack_id", true),
+            ("settings", true),
+            ("dry_run", false),
+        ],
         _ => &[("name", true), ("id", true)],
     };
     let dry_run = match args.get("dry_run") {
@@ -1558,10 +1595,16 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
     }
     let text = |k: &str| args.get(k).and_then(Value::as_str);
     let name = arenas::arena_name(text("name")?)?;
-    let id = text("id")?;
+    let id = if op == "set_arena_zone_pack" {
+        text("pack_id")?
+    } else {
+        text("id")?
+    };
     if !crate::modules::pack_archive::is_pack_id(id) {
         return None;
     }
+    // the ops that set settings: at least one, and a null removes a key
+    let sets = matches!(op, "set_arena_feature_settings" | "set_arena_zone_pack");
     let fetch = match op {
         "install_arena_feature" => {
             let version = text("version")?;
@@ -1587,7 +1630,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
     let mut settings = BTreeMap::new();
     if let Some(v) = args.get("settings") {
         let o = v.as_object()?;
-        if o.len() > MAX_OWNER_SETTINGS || (op == "set_arena_feature_settings" && o.is_empty()) {
+        if o.len() > MAX_OWNER_SETTINGS || (sets && o.is_empty()) {
             return None;
         }
         let mut seen = BTreeSet::new();
@@ -1598,7 +1641,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             }
             let v = match v {
                 Value::String(t) if t.chars().count() <= MAX_VALUE => Some(t.clone()),
-                Value::Null if op == "set_arena_feature_settings" => None,
+                Value::Null if sets => None,
                 _ => return None,
             };
             settings.insert(k.clone(), v);
@@ -1618,6 +1661,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             settings,
             picks,
             dry_run,
+            look_text: false,
         },
     ))
 }
@@ -1732,9 +1776,15 @@ pub fn begin_feature(
     // since 0.28.0 `arena_features` (`arena_settings` for
     // `set_arena_feature_settings`) in the arena's scope, with the record
     // grants, or zone-wide `zonelink_features` (or `zonelink_arenas` to
-    // remove); installing and configuring also need a listed feature
-    let may = super::rights::allows(world, book, op, &name, &player)
-        && (op == "remove_arena_feature" || (listed && list.contains(&begun.id)));
+    // remove); installing and configuring also need a listed feature.
+    // Since 0.41.0 `set_arena_zone_pack` needs `look` on OwnerWrites, for
+    // staff too, and no listed feature: a zone pack is not a feature
+    let switched = match op {
+        "remove_arena_feature" => true,
+        "set_arena_zone_pack" => policy.allows("look"),
+        _ => listed && list.contains(&begun.id),
+    };
+    let may = super::rights::allows(world, book, op, &name, &player) && switched;
     if !may {
         return Err(fail(
             "forbidden",
@@ -1754,6 +1804,8 @@ pub fn begin_feature(
             "The arena's record does not allow that now.",
         ));
     }
+    begun.look_text = world.has_global_cap(&player, super::rights::CAP_ARENAS)
+        || world.has_global_cap(&player, super::rights::CAP_FEATURES);
     // a dry run (zone-link 0.30.0) skips step 2: it is not begun and not
     // counted
     if begun.dry_run {
