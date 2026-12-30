@@ -103,6 +103,7 @@ fn zone_dir() -> TempDir {
     let arena = "[General]\nMap = open.lvl\n\
          [Bullet]\nBulletDamageLevel = 200\nBulletDamageUpgrade = 100\nBulletAliveTime = 550\n\
          [Warbird]\nBulletSpeed = 2000\n[Javelin]\nBulletSpeed = 2000\n\
+         [Brick]\nBrickTime = 1000\n\
          [Npc]\nPacks = packs/test.npcs\nSpawn1 = hunter 8000 8000\n";
     let files: Vec<(&str, Vec<u8>)> = vec![
         (
@@ -277,14 +278,18 @@ impl H {
         .unwrap_or(0)
     }
 
-    /// Drops (or lifts) a brick on the arena's map, from tile `(x, y1)` to
-    /// `(x, y2)`, as the bricks module draws one in with
-    /// `Brick:CountBricksAsWalls`.
-    fn brick(&mut self, drop: bool, x: i32, y1: i32, y2: i32) {
+    /// Drops a brick of frequency 7 (no one's here) from tile `(x, y1)` to
+    /// `(x, y2)` with the bricks module, to lift with [`H::lift`].
+    fn brick(&mut self, x: i32, y1: i32, y2: i32) -> oss_proto::common::Brick {
         let a = self.arena();
-        oss_server::modules::mapdata::arena_map_mut(&mut self.zone, a)
-            .expect("the arena's map")
-            .do_brick(drop, x, y1, x, y2);
+        oss_server::modules::bricks::drop_brick_as(&mut self.zone, a, 7, (x, y1, x, y2))
+            .expect("the arena has bricks")
+    }
+
+    /// Lifts `brick` early, as an encounter does.
+    fn lift(&mut self, brick: oss_proto::common::Brick) {
+        let a = self.arena();
+        oss_server::modules::bricks::lift_bricks(&mut self.zone, a, &[brick]);
     }
 
     /// Whether an estimate waits on a report.
@@ -405,14 +410,14 @@ fn a_brick_between_the_hunter_and_a_player_blocks_the_estimate_until_lifted() {
     // a column of bricks halfway between the hunter and the player
     let (hx, hy) = h.hunter();
     let (x, y) = (((hx + 125) / 16) as i32, (hy / 16) as i32);
-    h.brick(true, x, y - 6, y + 6);
+    let brick = h.brick(x, y - 6, y + 6);
     // shots already past the brick, and strikes already waiting, settle
     stand(&mut h, 200);
     let walled = h.hits(p);
     assert!(stand(&mut h, 300) > 0, "it still fires");
     assert_eq!(h.hits(p), walled, "the brick stops its shots");
 
-    h.brick(false, x, y - 6, y + 6);
+    h.lift(brick);
     stand(&mut h, 300);
     assert!(
         h.hits(p) > walled,
@@ -458,6 +463,43 @@ fn the_hunter_s_own_brick_lets_its_shots_through_the_estimate() {
     };
     assert!(!walled(true), "its own brick lets its shots through");
     assert!(walled(false), "another frequency's stops them");
+}
+
+/// A brick stops the hunter's shots only for `Brick:BrickTime` (1000
+/// ticks here), as clients keep it: after that its shots reach the player
+/// again, though the server, with no brick event since, still lists it.
+#[test]
+fn a_brick_past_its_time_no_longer_blocks_the_estimate() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let at = h.in_line(p);
+    let stand = |h: &mut H, ticks: u32| {
+        for _ in 0..ticks {
+            h.at(p, at, (0, 0), 0);
+            h.tick(1);
+            h.shots(p);
+        }
+    };
+    stand(&mut h, 300);
+    assert!(h.hits(p) > 0, "estimated hit with no brick");
+    let (hx, hy) = h.hunter();
+    let (x, y) = (((hx + 125) / 16) as i32, (hy / 16) as i32);
+    h.brick(x, y - 6, y + 6);
+    stand(&mut h, 200);
+    let walled = h.hits(p);
+    stand(&mut h, 300);
+    assert_eq!(h.hits(p), walled, "the brick stops its shots");
+    // past its time, 1000 ticks after it dropped
+    stand(&mut h, 700);
+    let a = h.arena();
+    assert_eq!(
+        oss_server::modules::bricks::live_bricks(&h.zone, a).len(),
+        1,
+        "the server still lists it"
+    );
+    let gone = h.hits(p);
+    stand(&mut h, 300);
+    assert!(h.hits(p) > gone, "its shots reach the player again");
 }
 
 /// A player who leaves the arena takes nothing of theirs with them in its
