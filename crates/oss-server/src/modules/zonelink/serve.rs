@@ -282,8 +282,10 @@ pub async fn serve(link: Link, req: Req, emit: Emit) {
     // an owner feature op on a zone arena (zone-link 0.25.0) goes in the
     // zone-arena audit log too, with how it ended; a dry run (0.30.0) goes
     // in no audit log, answered or refused
-    let dry_run =
-        op == "set_arena_feature_settings" && args.get("dry_run") == Some(&Value::Bool(true));
+    let dry_run = matches!(
+        op.as_str(),
+        "set_arena_feature_settings" | "set_arena_zone_pack"
+    ) && args.get("dry_run") == Some(&Value::Bool(true));
     if super::writes::FEATURE_OPS.contains(&op.as_str()) && !dry_run {
         let error = answer.as_ref().err().map(|e| e.code.clone());
         let (bindings, op, binding, args) = (
@@ -583,6 +585,44 @@ fn owner_set_dry_run(
     })))
 }
 
+/// `set_arena_zone_pack` with `dry_run` (zone-link 0.41.0), once
+/// Authorizing a request has passed up to `busy`: step 3 (`blocked`), then
+/// the op's own checks, its settings' problems answered as `refused`. It
+/// never holds the feature-op slot, begins, counts, logs or audits
+/// nothing, and changes nothing.
+fn zone_pack_dry_run(
+    z: &Zone,
+    op: &str,
+    args: &Map<String, Value>,
+    begun: FeatureBegun,
+) -> Result<Map<String, Value>, ErrorObj> {
+    let err = |e: &OpError| lf::error(op, args, e);
+    fops::admit_owner(z, op, &begun.id, &begun.arena).map_err(|e| err(&e))?;
+    let req = zone_pack_req(&begun);
+    let (changes, problems) = fops::arena_zone_pack_dry_run(z, &req).map_err(|e| err(&e))?;
+    let refused: Vec<Value> = problems
+        .iter()
+        .map(|s| json!({"arena": s.arena, "key": s.key, "problem": s.problem}))
+        .collect();
+    Ok(obj(json!({
+        "arena": begun.arena,
+        "pack_id": begun.id,
+        "dry_run": true,
+        "changes": lf::changes_json(&changes),
+        "refused": refused,
+    })))
+}
+
+/// `set_arena_zone_pack`'s request to the features store.
+fn zone_pack_req(begun: &FeatureBegun) -> fops::ArenaZonePack {
+    fops::ArenaZonePack {
+        arena: begun.arena.clone(),
+        pack_id: begun.id.clone(),
+        settings: begun.settings.clone(),
+        look_text: begun.look_text,
+    }
+}
+
 /// The owner feature ops' checks before any fetch, and the ops that need
 /// none, on the game thread: as [`first`].
 #[allow(clippy::too_many_arguments)]
@@ -611,7 +651,12 @@ fn owner_first(
         Err(e) => return (First::Done(Err(e)), false),
     };
     if begun.dry_run {
-        return (First::Done(owner_set_dry_run(z, op, args, begun)), false);
+        let answer = if op == "set_arena_zone_pack" {
+            zone_pack_dry_run(z, op, args, begun)
+        } else {
+            owner_set_dry_run(z, op, args, begun)
+        };
+        return (First::Done(answer), false);
     }
     changing.store(true, Ordering::SeqCst);
     let who = Who {
@@ -690,6 +735,42 @@ fn owner_first(
                                 "arena": arena,
                                 "changes": lf::changes_json(&changes),
                                 "feature": owner_entry_of(z, &arena, &fid),
+                            })))
+                        }
+                        Err(e) => Err(lf::error(&op_s, &args_c, &e)),
+                    };
+                    let _ = tx.send(a);
+                }),
+            );
+            First::Later(rx)
+        }
+        "set_arena_zone_pack" => {
+            let (arena, pack_id, player) =
+                (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+            let given: Map<String, Value> = begun
+                .settings
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone().map_or(Value::Null, Value::String)))
+                .collect();
+            fops::set_arena_zone_pack(
+                z,
+                who,
+                zone_pack_req(&begun),
+                still,
+                Box::new(move |z, r| {
+                    let a = match r {
+                        Ok((changes, pack)) => {
+                            // a zone arena has no record, so no event
+                            let change =
+                                json!({"what": "zone_pack", "pack_id": pack_id, "settings": given});
+                            push(
+                                &events,
+                                arenaown::feature_changed(z, &arena, &player, change),
+                            );
+                            Ok(obj(json!({
+                                "arena": arena,
+                                "changes": lf::changes_json(&changes),
+                                "pack": pack,
                             })))
                         }
                         Err(e) => Err(lf::error(&op_s, &args_c, &e)),
