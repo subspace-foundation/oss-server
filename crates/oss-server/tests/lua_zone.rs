@@ -437,9 +437,11 @@ fn team_and_other_freq_chat_reach_a_module_with_their_kind() {
     assert!(texts.iter().any(|t| t == "freq 5: to yours"), "{texts:?}");
 }
 
-/// Private, remote private and channel chat, and chat the player's chat
-/// mask drops, never reach a module's `chat.message` (lua-server-api
-/// 0.2.0); public chat after the mask is lifted does.
+/// Private, remote private, channel and staff chat, and chat the player's
+/// chat mask drops, never reach a module's `chat.message` (lua-server-api
+/// 0.2.0); public chat after the mask is lifted does. The private, remote
+/// private and staff lines do reach beta, so none of them is left out only
+/// because it went nowhere.
 #[test]
 fn private_remote_channel_and_muted_chat_never_reach_a_module() {
     let dir = temp_zone(
@@ -449,6 +451,14 @@ fn private_remote_channel_and_muted_chat_never_reach_a_module() {
             "on('chat.message', function(p, kind, text) server.arena_message('heard ' .. kind .. ': ' .. text) end)",
         )],
     );
+    // everyone may send staff chat and see it: alpha sends, beta sees
+    let groups = std::fs::read_to_string(dir.0.join("conf/groupdef.conf")).expect("groupdef");
+    let groups = groups.replacen(
+        "[default]\n",
+        "[default]\nsendmodchat = 1\nseemodchat = 1\n",
+        1,
+    );
+    std::fs::write(dir.0.join("conf/groupdef.conf"), groups).expect("write");
     let mut h = H::new(&dir);
     let a = h.join("alpha-tester", false);
     let b = h.join("beta-tester", false);
@@ -457,6 +467,9 @@ fn private_remote_channel_and_muted_chat_never_reach_a_module() {
     h.chat_kind(a, chat_type::PRIVATE, b.0 as i16, "just to beta");
     h.chat_kind(a, chat_type::REMOTE_PRIVATE, 0, ":beta-tester:from afar");
     h.chat_kind(a, chat_type::CHANNEL, 0, "1;on a channel");
+    // public chat beginning with a backslash, from a player who may send
+    // staff chat, is staff chat
+    h.chat(a, "\\for staff only");
     let mask = 1 << oss_server::modules::chat::mask_type::PUB;
     oss_server::modules::chat::set_player_chat_mask(&mut h.zone, a, mask, 0);
     h.chat(a, "while muted");
@@ -468,6 +481,14 @@ fn private_remote_channel_and_muted_chat_never_reach_a_module() {
     assert!(
         texts.iter().any(|t| t.contains("just to beta")),
         "the private message was delivered: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("from afar")),
+        "the remote private message was delivered: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "alpha-tester> for staff only"),
+        "the staff chat was delivered: {texts:?}"
     );
 }
 
@@ -1059,7 +1080,9 @@ on('flag.drop', function(p, f, why)
   server.arena_message('drop ' .. f.id .. ' ' .. why .. ' by ' .. p.name .. ' at ' .. tostring(f.x) .. ',' .. tostring(f.y))
 end)
 on('flag.pickup', function(p, f) server.arena_message('pickup ' .. f.id .. ' by ' .. p.name) end)
-on('player.kill', function(k, d, bounty, n) server.arena_message('kill flags ' .. n) end)
+on('player.kill', function(k, d, bounty, n)
+  server.arena_message('kill ' .. k.name .. ' ' .. d.name .. ' ' .. bounty .. ' flags ' .. n)
+end)
 command.add('grab', '', function(p) flags.give(0, p.pid) end)
 command.add('lose', '', function(p) flags.remove(0) end)";
     let dir = temp_zone("ctf", &[("ctf", src)]);
@@ -1095,7 +1118,13 @@ command.add('lose', '', function(p) flags.remove(0) end)";
         matches!((drop, pickup), (Some(d), Some(p)) if d < p),
         "{texts:?}"
     );
-    assert!(texts.iter().any(|t| t == "kill flags 1"), "{texts:?}");
+    // the handler gets the killer, the killed, the bounty and the flags
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "kill beta-tester alpha-tester 40 flags 1"),
+        "{texts:?}"
+    );
     let f = flagcore::get_flag(&h.zone, arena, 0).expect("flag");
     assert_eq!((f.state, f.carrier), (FlagState::Carried, Some(b)));
 
