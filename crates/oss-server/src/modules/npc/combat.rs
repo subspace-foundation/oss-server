@@ -221,18 +221,12 @@ pub struct Tap {
     due: Option<u32>,
 }
 
-/// A brick in the copy, and the tiles it took when it arrived: bit `k` for
-/// its `k`th tile (a brick has at most 64).
+/// A brick in the copy, and the tiles it took when it arrived, all on the
+/// map: as many as it has (a brick is any length: `Brick:BrickSpan` is
+/// not capped, and an encounter's walls run as long as they need).
 struct Held {
     brick: Brick,
-    taken: u64,
-}
-
-/// `b`'s tiles, numbered: at most 64.
-fn cells(b: &Brick) -> impl Iterator<Item = (usize, (i32, i32))> {
-    brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into())
-        .enumerate()
-        .take(64)
+    taken: Vec<(i32, i32)>,
 }
 
 /// An arena's live bricks as the copy takes them ([`Tap::sync`]): the
@@ -356,7 +350,8 @@ impl Tap {
     /// the sync that sees the lift: the arena's NPC step syncs its copy
     /// each tick, so at most a tick after it. A lift of only bricks past
     /// their time, inside the server's few ticks of margin, is not told
-    /// apart from the server letting them go.
+    /// apart from the server letting them go, and a brick dropped and
+    /// lifted between two syncs is not seen at all.
     ///
     /// Then the bricks a client no longer keeps are dropped (no brick that
     /// arrives from now on can find them holding a tile) and the rest are
@@ -401,10 +396,8 @@ impl Tap {
                 }
             } else {
                 for h in &self.held {
-                    for (k, tile) in cells(&h.brick) {
-                        if h.taken & (1 << k) != 0 {
-                            holders.insert(tile, h.brick.start_time);
-                        }
+                    for &tile in &h.taken {
+                        holders.insert(tile, h.brick.start_time);
                     }
                 }
                 let lifetime = bricks.lifetime as i32;
@@ -423,16 +416,14 @@ impl Tap {
         }
         self.held.retain(|h| bricks.kept(&h.brick));
         // oss-sim looks for ships to warp off each tile it places: a few in
-        // the copy, at most 64 tiles a brick, and only when the list
-        // changes or a brick expires
+        // the copy, for each tile the copy's bricks hold, and only when the
+        // list changes or a brick expires
         let mut due: Option<u32> = None;
         for h in &self.held {
             let b = &h.brick;
-            for (k, tile) in cells(b) {
-                if h.taken & (1 << k) != 0 {
-                    self.sim
-                        .place_server_brick(tile, tile, b.freq as u16, Self::never(&self.sim));
-                }
+            for &tile in &h.taken {
+                self.sim
+                    .place_server_brick(tile, tile, b.freq as u16, Self::never(&self.sim));
             }
             let end = b.start_time.wrapping_add(bricks.lifetime);
             if due.is_none_or(|d| (end.wrapping_sub(d) as i32) < 0) {
@@ -451,9 +442,9 @@ impl Tap {
         b: &Brick,
         holders: &mut HashMap<(i32, i32), u32>,
         holds: impl Fn(u32) -> bool,
-    ) -> u64 {
-        let mut taken = 0u64;
-        for (k, (x, y)) in cells(b) {
+    ) -> Vec<(i32, i32)> {
+        let mut taken = Vec::new();
+        for (x, y) in brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into()) {
             // the map's own tiles are never a brick's
             if !(0..1024).contains(&x) || !(0..1024).contains(&y) || self.sim.map.get(x, y) != 0 {
                 continue;
@@ -462,7 +453,7 @@ impl Tap {
                 continue;
             }
             holders.insert((x, y), b.start_time);
-            taken |= 1 << k;
+            taken.push((x, y));
         }
         taken
     }
@@ -1283,8 +1274,13 @@ mod tests {
     /// Who an NPC's shot due east from (1000, 1000) strikes, with a player
     /// at (1100, 1000).
     fn struck_east(tap: &mut Tap) -> Vec<i64> {
-        tap.fire_npc(PlayerId(5), 0, 9999, &shot(1000, 1000, 10));
-        let victims = vec![victim(1, (1100, 1000), 0)];
+        struck_east_at(tap, 1000)
+    }
+
+    /// [`struck_east`] at pixel row `y`.
+    fn struck_east_at(tap: &mut Tap, y: i16) -> Vec<i64> {
+        tap.fire_npc(PlayerId(5), 0, 9999, &shot(1000, y, 10));
+        let victims = vec![victim(1, (1100, y.into()), 0)];
         let targets = vec![target(0, (2000, 2000), vec![])];
         let mut struck = Vec::new();
         for _ in 0..200 {
@@ -1515,6 +1511,27 @@ mod tests {
             player_on_hits_east(&mut tap, &grid, &at(&[c], 2050), 1, 0),
             "its own team passes"
         );
+    }
+
+    /// A brick longer than 64 tiles holds all its tiles: a shot at its
+    /// 101st blocks, when it arrives, after the copy works its bricks out
+    /// again, and after a lift places it again.
+    #[test]
+    fn a_long_brick_holds_every_tile() {
+        // x tile 65 from y 0 to 200: pixel row 1608 is tile 100
+        let long = live(0, 1, (65, 0, 65, 200), 10);
+        let other = live(1, 5, (20, 20, 20, 22), 20);
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&[long], 30));
+        assert!(struck_east_at(&mut tap, 1608).is_empty(), "when it arrives");
+        tap.sync(&grid, &at(&[long, other], 40));
+        assert!(
+            struck_east_at(&mut tap, 1608).is_empty(),
+            "worked out again"
+        );
+        tap.sync(&grid, &at(&[long], 50));
+        assert!(struck_east_at(&mut tap, 1608).is_empty(), "placed again");
+        assert_eq!(struck_east_at(&mut tap, 3400), vec![1], "past its end");
     }
 
     /// Lifting a brick early makes clients place the rest again at once,
