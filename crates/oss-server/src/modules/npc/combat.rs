@@ -66,7 +66,7 @@
 //! NPCs' shots are told from players' by the projectile, not by its owner's
 //! pid, which a real player may be given once the NPC's fake is freed.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -198,8 +198,8 @@ pub struct Strike {
 /// - a brick expires at `Brick:BrickTime` after its start, as on clients,
 ///   though the server keeps it a little longer and lets it go only at its
 ///   next brick event;
-/// - bricks lifted early make clients place the rest again, oldest first,
-///   and the copy does the same;
+/// - bricks lifted early make clients clear their bricks and place the
+///   rest again, oldest first, at once, and the copy does the same;
 /// - a tile of the map's own is never a brick's, so it has no team;
 /// - with `Brick:CountBricksAsWalls = 0` the arena's grid holds no bricks,
 ///   but clients still have them, so the copy does too.
@@ -211,17 +211,18 @@ pub struct Tap {
     grid: Arc<TileGrid>,
     /// The projectiles NPCs fired, by id (and the shrapnel of their bombs).
     npcs: BTreeSet<u32>,
-    /// The bricks in the copy, in the order they were placed, with the
-    /// tiles each took.
-    bricks: Vec<Placed>,
-}
-
-/// A brick in the copy: the arena's brick it is, and the tiles it took.
-struct Placed {
-    id: u16,
-    start: u32,
-    freq: u16,
-    tiles: Vec<(i32, i32)>,
+    /// The arena's live bricks at the last [`Tap::sync`], oldest first, as
+    /// (brick id, start time).
+    listed: Vec<(u16, u32)>,
+    /// The bricks clients have had since they last placed their bricks
+    /// again, oldest first: those listed, and those the server let go by
+    /// time that a newer brick may still have found holding a tile.
+    history: Vec<Brick>,
+    /// The tick of the last sync that saw bricks lifted early: those still
+    /// listed then were placed again at that tick.
+    lifted_at: Option<u32>,
+    /// When the next brick in the copy expires, if any.
+    due: Option<u32>,
 }
 
 /// An arena's live bricks as the copy takes them ([`Tap::sync`]): the
@@ -294,7 +295,10 @@ impl Tap {
             sim: oss_sim::World::new(TileMap::from_cells(grid.cells()), settings, 0),
             grid,
             npcs: BTreeSet::new(),
-            bricks: Vec::new(),
+            listed: Vec::new(),
+            history: Vec::new(),
+            lifted_at: None,
+            due: None,
         }
     }
 
@@ -327,70 +331,133 @@ impl Tap {
         self.place_bricks(bricks);
     }
 
-    /// Brings the copy's bricks up to `bricks`: those a client no longer
-    /// keeps go, their tiles emptied; any lifted early make the rest be
-    /// placed again, oldest first, as clients do; then the new ones are
-    /// placed, oldest first, each on the tiles still empty.
+    /// Brings the copy's bricks up to `bricks`. Nothing is done while the
+    /// list is as it was and no brick in the copy is due to expire;
+    /// otherwise the copy's bricks are worked out again ([`Tap::replay`]).
+    ///
+    /// A brick gone from the list before `Brick:BrickTime` was lifted early
+    /// (the server lets bricks go by time only after it), so clients
+    /// cleared their bricks and placed those still listed again. The copy
+    /// dates that at this sync, which is in the same step as the lift: the
+    /// arena's NPC step syncs its copy each tick. One gone after its time
+    /// was let go by the server, and is kept in the copy's history while a
+    /// newer brick may have found it holding a tile. A lift of only bricks
+    /// past their time, inside the server's few ticks of margin, is not
+    /// told apart from the server letting them go. A copy made after the
+    /// server let a brick go doesn't know it held a tile.
     fn place_bricks(&mut self, bricks: &LiveBricks) {
-        let listed = |p: &Placed| {
-            bricks
+        let unchanged = self.listed.len() == bricks.live.len()
+            && self
+                .listed
+                .iter()
+                .zip(bricks.live)
+                .all(|(&(id, start), b)| id == b.brick_id && start == b.start_time);
+        let due = self
+            .due
+            .is_some_and(|d| (bricks.now.wrapping_sub(d) as i32) >= 0);
+        if unchanged && !due {
+            return;
+        }
+        if !unchanged {
+            let age = |b: &Brick| bricks.now.wrapping_sub(b.start_time) as i32;
+            // both oldest first, and the new list is the old one less some
+            // bricks, with any new ones after: one walk finds the gone
+            let mut next = bricks.live.iter().peekable();
+            let mut history = Vec::with_capacity(self.history.len() + 1);
+            let mut lifted = false;
+            for h in &self.history {
+                let listed = next
+                    .next_if(|b| b.brick_id == h.brick_id && b.start_time == h.start_time)
+                    .is_some();
+                if !listed && age(h) < bricks.lifetime as i32 {
+                    lifted = true;
+                }
+                // one gone by time matters no more once any brick that
+                // arrived while it held a tile is past its time too
+                if listed || age(h) < bricks.lifetime.saturating_mul(2) as i32 {
+                    history.push(*h);
+                }
+            }
+            history.extend(next.copied());
+            if lifted {
+                self.lifted_at = Some(bricks.now);
+                history = bricks.live.to_vec();
+            }
+            self.history = history;
+            self.listed = bricks
                 .live
                 .iter()
-                .find(|b| b.brick_id == p.id && b.start_time == p.start)
-        };
-        let lifted = self.bricks.iter().any(|p| {
-            listed(p).is_none()
-                && (bricks.now.wrapping_sub(p.start) as i32) < bricks.lifetime as i32
-        });
-        let before = self.bricks.len();
-        if lifted {
-            self.bricks.clear();
-        } else {
-            self.bricks
-                .retain(|p| listed(p).is_some_and(|b| bricks.kept(b)));
+                .map(|b| (b.brick_id, b.start_time))
+                .collect();
         }
-        if self.bricks.len() != before {
-            // oss-sim forgets a brick only all at once: put back the rest
-            self.sim.clear_bricks();
-            for p in &self.bricks {
-                for &(x, y) in &p.tiles {
-                    self.sim
-                        .place_server_brick((x, y), (x, y), p.freq, Self::never(&self.sim));
-                }
-            }
-        }
-        for b in bricks.live {
-            let placed = self
-                .bricks
+        self.replay(bricks);
+    }
+
+    /// Works out the copy's bricks from its history and places them, as
+    /// clients have them at `bricks`' tick. The bricks arrive in order,
+    /// each when it started or, if it was listed at the last lift, at that
+    /// lift. Each takes the tiles of the map that are empty and that no
+    /// earlier brick holds when it arrives, those past their time now
+    /// included: they are judged as of the newer brick's arrival, so a sync
+    /// after the older expired still leaves the tile empty. Bricks placed
+    /// again at the same lift are placed one after another before any
+    /// expires, as clients place a lift's list, so an older one past its
+    /// time still holds its tiles from the newer. Then those a client no
+    /// longer keeps are left out.
+    fn replay(&mut self, bricks: &LiveBricks) {
+        self.sim.clear_bricks();
+        let lifted = self.lifted_at.filter(|&e| {
+            self.history
                 .iter()
-                .any(|p| p.id == b.brick_id && p.start == b.start_time);
-            if placed || !bricks.kept(b) {
-                continue;
-            }
-            let freq = b.freq as u16;
-            let mut tiles = Vec::new();
+                .any(|b| (e.wrapping_sub(b.start_time) as i32) >= 0)
+        });
+        self.lifted_at = lifted;
+        let arrival = |b: &Brick| match lifted {
+            Some(e) if (e.wrapping_sub(b.start_time) as i32) >= 0 => e,
+            _ => b.start_time,
+        };
+        // each tile's holder: when it arrived, and when it started
+        let mut holder: HashMap<(i32, i32), (u32, u32)> = HashMap::new();
+        let mut place = Vec::new();
+        let mut due: Option<u32> = None;
+        for b in &self.history {
+            let at = arrival(b);
+            let kept = bricks.kept(b);
             for (x, y) in brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into()) {
-                // only on tiles empty when it arrives, as clients do; the
-                // map's own tiles are never empty here. oss-sim looks for
-                // ships to warp off each tile it places: a few in the copy,
-                // at most 64 tiles a brick, and only when a brick arrives.
-                if (0..1024).contains(&x) && (0..1024).contains(&y) && self.sim.map.get(x, y) == 0 {
-                    self.sim
-                        .place_server_brick((x, y), (x, y), freq, Self::never(&self.sim));
-                    tiles.push((x, y));
+                // the map's own tiles are never a brick's
+                if !(0..1024).contains(&x) || !(0..1024).contains(&y) || self.sim.map.get(x, y) != 0
+                {
+                    continue;
+                }
+                if let Some(&(held_at, start)) = holder.get(&(x, y))
+                    && (held_at == at || (at.wrapping_sub(start) as i32) < bricks.lifetime as i32)
+                {
+                    continue;
+                }
+                holder.insert((x, y), (at, b.start_time));
+                if kept {
+                    place.push(((x, y), b.freq as u16));
                 }
             }
-            self.bricks.push(Placed {
-                id: b.brick_id,
-                start: b.start_time,
-                freq,
-                tiles,
-            });
+            if kept {
+                let end = b.start_time.wrapping_add(bricks.lifetime);
+                if due.is_none_or(|d| (end.wrapping_sub(d) as i32) < 0) {
+                    due = Some(end);
+                }
+            }
         }
+        // oss-sim looks for ships to warp off each tile it places: a few in
+        // the copy, at most 64 tiles a brick, and only when the list
+        // changes or a brick expires
+        for (tile, freq) in place {
+            self.sim
+                .place_server_brick(tile, tile, freq, Self::never(&self.sim));
+        }
+        self.due = due;
     }
 
     /// A start for a brick that puts its end far in the copy's future: the
-    /// copy expires its bricks itself ([`Tap::place_bricks`]), not oss-sim.
+    /// copy expires its bricks itself ([`Tap::replay`]), not oss-sim.
     fn never(sim: &oss_sim::World) -> u32 {
         sim.tick
             .wrapping_add(i32::MAX as u32)
@@ -1376,8 +1443,7 @@ mod tests {
 
     /// Two bricks on the same tiles: the older takes them, as on clients,
     /// and when it expires they are empty, though the newer one still
-    /// covers them. Lifting the older early makes clients place the rest
-    /// again, so the newer takes them then.
+    /// covers them, however late the copy first sees them.
     #[test]
     fn of_two_bricks_on_a_tile_the_older_has_it_and_leaves_it_empty() {
         let both = [live(0, 1, WALL, 10), live(1, 9999, WALL, 500)];
@@ -1385,22 +1451,84 @@ mod tests {
         tap.sync(&grid, &at(&both, 600));
         assert!(struck_east(&mut tap).is_empty(), "the older brick's team");
         // tick 1010: the older is past its 1000 ticks, the newer isn't; the
-        // server hasn't let it go yet, so it is still listed
+        // server hasn't let the older go yet, so it is still listed
         tap.sync(&grid, &at(&both, 1010));
+        assert_eq!(struck_east(&mut tap), vec![1], "empty after the older");
         assert!(
             player_on_hits_east(&mut tap, &grid, &at(&both, 1010), 2, 0),
-            "empty: another team's shot passes"
+            "and another team's shot passes"
         );
-        // the newer brick, lifted early along with nothing else, would
-        // have been placed again: here the older is lifted instead
+        // a copy that first syncs at 1010
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&both, 1010));
+        assert_eq!(struck_east(&mut tap), vec![1], "empty, first seen late");
+        // one that saw the older alone at 20, and both only at 1010
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&both[..1], 20));
+        tap.sync(&grid, &at(&both, 1010));
+        assert_eq!(struck_east(&mut tap), vec![1], "empty, the newer seen late");
+        // and once the server lets the older go, the tile stays empty
+        tap.sync(&grid, &at(&both[1..], 1030));
+        assert!(
+            player_on_hits_east(&mut tap, &grid, &at(&both[1..], 1030), 2, 0),
+            "empty after the server lets it go"
+        );
+        // a brick that arrives after the older expired takes the tile
+        let later = [live(0, 1, WALL, 10), live(1, 9999, WALL, 1500)];
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&later[..1], 20));
+        tap.sync(&grid, &at(&later[1..], 1600));
+        assert_eq!(struck_east(&mut tap), vec![1], "the later brick's");
+        assert!(
+            !player_on_hits_east(&mut tap, &grid, &at(&later[1..], 1600), 2, 0),
+            "and a wall to team 2"
+        );
+    }
+
+    /// Lifting a brick early makes clients place the rest again at once,
+    /// oldest first: the newer of two bricks on a tile then takes it, when
+    /// the older is lifted, whenever the copy last synced.
+    #[test]
+    fn a_lifted_brick_leaves_its_tiles_to_the_rest_placed_again() {
+        let both = [live(0, 1, WALL, 10), live(1, 9999, WALL, 500)];
+        let newer = [both[1]];
         let (mut tap, grid) = open();
         tap.sync(&grid, &at(&both, 600));
-        let newer = [both[1]];
         tap.sync(&grid, &at(&newer, 700));
         assert_eq!(struck_east(&mut tap), vec![1], "placed again: the newer's");
         assert!(
             !player_on_hits_east(&mut tap, &grid, &at(&newer, 700), 2, 0),
             "and a wall to team 2"
+        );
+        // last synced at 20 with the older alone: the newer dropped, and
+        // the older was lifted, before the next sync
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&both[..1], 20));
+        tap.sync(&grid, &at(&newer, 700));
+        assert_eq!(struck_east(&mut tap), vec![1], "the newer's, synced late");
+        // two placed again at once: the older of them holds the tile
+        let three = [
+            live(0, 5, (65, 70, 65, 72), 10),
+            live(1, 1, WALL, 100),
+            live(2, 9999, WALL, 500),
+        ];
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&three, 600));
+        tap.sync(&grid, &at(&three[1..], 700));
+        assert!(struck_east(&mut tap).is_empty(), "team 1's, placed first");
+        // an older one placed again past its time (the server keeps it a
+        // few ticks more) holds the tile from the newer until it expires
+        let three = [
+            live(0, 1, WALL, 10),
+            live(1, 9999, WALL, 500),
+            live(2, 5, (65, 70, 65, 72), 600),
+        ];
+        let (mut tap, grid) = open();
+        tap.sync(&grid, &at(&three, 700));
+        tap.sync(&grid, &at(&three[..2], 1015));
+        assert!(
+            player_on_hits_east(&mut tap, &grid, &at(&three[..2], 1015), 2, 0),
+            "empty: the newer was placed on a held tile"
         );
     }
 
