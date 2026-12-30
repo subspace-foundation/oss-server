@@ -951,7 +951,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
 fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
     feed_players(zone, arena, st);
     // the copy follows the arena's bricks each tick, with nothing in flight
-    // too, so a lift is dated in its own step (costing nothing while the
+    // too, so it sees a lift at most a tick late (costing nothing while the
     // grid and the brick list are as they were)
     if let (Some(t), Some(g)) = (st.tap.as_mut(), super::combat::arena_grid(zone, arena)) {
         t.sync(&g, &super::combat::LiveBricks::of(zone, arena));
