@@ -1352,6 +1352,10 @@ struct Warp {
     jump_after: u32,
     /// The brick's tiles, `(x1, y1, x2, y2)`, if not the column's.
     tiles: Option<(i32, i32, i32, i32)>,
+    /// Server ticks from the brick to the jump, if not `jump_after`.
+    server_ticks: Option<u64>,
+    /// More of the arena's `[AntiCheat]` section.
+    ac: &'static str,
 }
 
 impl Default for Warp {
@@ -1367,13 +1371,15 @@ impl Default for Warp {
             late: 0,
             jump_after: 10,
             tiles: None,
+            server_ticks: None,
+            ac: "",
         }
     }
 }
 
 fn brick_warp_with(w: Warp) -> Vec<Check> {
     let mut h = H::with_map(
-        "Enabled = 1\nCooldown = 0\n",
+        &format!("Enabled = 1\nCooldown = 0\n{}", w.ac),
         "[General]\nMap = test.lvl\n[Brick]\nCountBricksAsWalls = 1\nBrickTime = 100000\n\
          [Warbird]\nPortalMax = 0\nInitialPortal = 0\n\
          [Spawn]\nTeam0-X = 300\nTeam0-Y = 300\nTeam0-Radius = 20\n\
@@ -1411,7 +1417,7 @@ fn brick_warp_with(w: Warp) -> Vec<Check> {
     if w.old.is_none() {
         oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
     }
-    h.tick(w.jump_after.into());
+    h.tick(w.server_ticks.unwrap_or(w.jump_after.into()));
     h.flash_pos(p, t + 20 + w.jump_after, w.to.0, w.to.1, 1000);
     h.seen()
 }
@@ -1531,6 +1537,54 @@ fn a_brick_warp_flies_the_ship_on_only_as_far_as_it_honestly_could() {
         ..Warp::default()
     });
     assert!(slow.contains(&Check::Teleport), "{slow:?}");
+}
+
+/// The ship is flown on for no longer than the motion checks allow the
+/// time between its packets, not for whatever its clock claims: with no
+/// clock budget, a packet claiming 30 ticks that the server saw 10 apart is
+/// flown on for 10. An honest packet that arrives early, inside the clock
+/// budget, is still flown on for all its ticks.
+#[test]
+fn a_brick_warp_flies_the_ship_on_no_longer_than_the_clock_allows() {
+    // a pixel a tick from x 3970: the box reaches column 250 (pixel 4000)
+    // on the 16th tick
+    let warp = |jump_after, server_ticks, ac| {
+        brick_warp_with(Warp {
+            x: 3970,
+            x_speed: 1000,
+            jump_after,
+            server_ticks: Some(server_ticks),
+            ac,
+            ..Warp::default()
+        })
+    };
+    let ahead = warp(30, 10, "MotionClockBudget = 0\n");
+    assert!(ahead.contains(&Check::Teleport), "{ahead:?}");
+    // the same claim, 30 ticks apart on the server too
+    let honest = warp(30, 30, "MotionClockBudget = 0\n");
+    assert!(honest.is_empty(), "{honest:?}");
+    // 20 ticks claimed, arriving 14 after the last: jitter the default
+    // budget covers
+    let early = warp(20, 14, "");
+    assert!(early.is_empty(), "{early:?}");
+}
+
+/// The speed the ship is flown on at is capped where oss-sim's speed check
+/// would count a reading, its 10% tolerance included: 3250 (the warbird's
+/// top speed) times 1.1 times the 25% margin, about 4468. A reading of 4400,
+/// which the check doesn't count, is flown on at in full.
+#[test]
+fn a_brick_warp_caps_the_speed_where_the_speed_check_counts() {
+    // from x 3858 the box (to 3872) needs 128 pixels in the 30 ticks to
+    // reach column 250: 4400 makes 132, while a cap without the tolerance
+    // (about 4062) would make 121
+    let r = brick_warp_with(Warp {
+        x: 3858,
+        x_speed: 4400,
+        jump_after: 30,
+        ..Warp::default()
+    });
+    assert!(r.is_empty(), "{r:?}");
 }
 
 /// Sets `[Brick] CountBricksAsWalls` in `p`'s arena and tells the arena.
