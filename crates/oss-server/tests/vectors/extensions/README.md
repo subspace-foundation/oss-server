@@ -416,3 +416,15 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   writes. Every `zone_info` case from before 0.29.0 is compared without
   `set_arena_feature_graphics` in `ops`; `tests/zonelink_features_link.rs`
   checks that the zone lists it (oss-server#614).
+- `zone-link/zone-packs-owner.json` (copied at commit
+  `dedefb9f8d39b4f14e7e3639aa900c9ae263302c`, zone-link 0.44.0): Zone packs
+  for owners, `arena_zone_packs` and `set_arena_zone_pack` (zone-link
+  0.41.0), and since 0.44.0 none in a numbered arena. Its packs are the
+  `fixtures/zone-link/example.*.zip` ones already here.
+  `tests/zonelink_features_vectors.rs` (`zone_packs_owner_vectors`) runs the
+  30 cases and checks the count. The file keeps one pack store per arena
+  name; this server keeps one per folder, so an expected store for an arena
+  whose name ends in digits is compared as its base name's. Every
+  `zone_info` case from before 0.41.0 is compared without the two ops in
+  `ops`; `tests/zonelink_vectors.rs` (`zone_info_offers_the_zone_pack_ops_and_look`)
+  checks where the zone lists them, and `look` in `owner_writes`.

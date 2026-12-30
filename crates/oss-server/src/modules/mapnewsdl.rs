@@ -91,10 +91,12 @@ struct SettledFile {
 #[derive(Debug, Default)]
 struct SettledGraphics(BTreeMap<String, Vec<SettledFile>>);
 
-/// The graphics files of the folder `base` as they are on disk now.
-fn read_graphics(zone: &Zone, base: &str) -> Vec<SettledFile> {
+/// The graphics files `paths` (one folder's, as
+/// [`crate::modules::features::ops::graphics_files`] lists them) as they are
+/// on disk now.
+fn read_graphics(zone: &Zone, paths: Vec<PathBuf>) -> Vec<SettledFile> {
     use sha2::Digest;
-    crate::modules::features::ops::graphics_files(zone, base)
+    paths
         .into_iter()
         .filter_map(|path| {
             let full = path.to_string_lossy().into_owned();
@@ -130,7 +132,10 @@ fn settled_graphics(zone: &mut Zone, base: &str) -> Vec<SettledFile> {
     let files = if crate::modules::features::ops::op_under_way(zone) {
         Vec::new()
     } else {
-        read_graphics(zone, base)
+        read_graphics(
+            zone,
+            crate::modules::features::ops::graphics_files(zone, base),
+        )
     };
     zone.res
         .get_or_default::<SettledGraphics>()
@@ -142,11 +147,32 @@ fn settled_graphics(zone: &mut Zone, base: &str) -> Vec<SettledFile> {
 /// A features op is about to write its journal, and then the store's
 /// files: the graphics files of every folder that has them now are kept as
 /// settled, if they are not kept already, so that nothing the op writes is
-/// taken for settled before it is.
+/// taken for settled before it is. The public arenas' folder is among them
+/// when it has files even if no public arena runs, since one can be made
+/// while the op is under way.
 pub fn hold_graphics(zone: &mut Zone) {
-    for base in crate::modules::features::ops::graphics_bases(zone) {
-        settled_graphics(zone, &base);
+    for (base, paths) in crate::modules::features::ops::graphics_by_base(zone) {
+        let held = zone
+            .res
+            .get::<SettledGraphics>()
+            .is_some_and(|s| s.0.contains_key(&base));
+        if !held {
+            let files = read_graphics(zone, paths);
+            zone.res
+                .get_or_default::<SettledGraphics>()
+                .0
+                .insert(base, files);
+        }
     }
+}
+
+/// The features module is unloading: the settled graphics files are
+/// dropped. A zone without the features module builds none, so an arena
+/// that loads its level files from then on serves none, as it did before
+/// live swap; an arena already running keeps the files it loaded until it
+/// next loads its level files, as it did then too.
+pub fn forget_graphics(zone: &mut Zone) {
+    zone.res.remove::<SettledGraphics>();
 }
 
 /// The features module's change to graphics files can no longer be rolled
@@ -163,9 +189,11 @@ pub fn settle_graphics(zone: &mut Zone) {
     bases.extend(zone.arenas.iter().map(|a| a.basename.clone()));
     bases.sort();
     bases.dedup();
+    // one plan for every folder
+    let mut planned = crate::modules::features::ops::graphics_by_base(zone);
     let mut changed = Vec::new();
     for base in bases {
-        let files = read_graphics(zone, &base);
+        let files = read_graphics(zone, planned.remove(&base).unwrap_or_default());
         let s = zone.res.get_or_default::<SettledGraphics>();
         if s.0.get(&base) != Some(&files) {
             s.0.insert(base.clone(), files);

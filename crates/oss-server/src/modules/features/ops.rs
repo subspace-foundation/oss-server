@@ -2238,7 +2238,9 @@ fn owner_feature(records: &Records, id: &str, arena: &str) -> Result<Record, OpE
 pub fn admit_owner(zone: &Zone, op: &str, id: &str, arena: &str) -> Result<(), OpError> {
     let p = paths(zone);
     may_change(zone, &p)?;
-    if op == "install_arena_feature" {
+    // a zone pack (zone-link 0.41.0) is not a feature: its own checks are
+    // set_arena_zone_pack's
+    if op == "install_arena_feature" || op == "set_arena_zone_pack" {
         return Ok(());
     }
     let records = records(&p, None)?;
@@ -3548,6 +3550,7 @@ fn gfx_folders(
     p: &Paths,
     slots: &BTreeMap<String, Vec<bundle::GraphicsSlot>>,
     records: &Records,
+    public: bool,
 ) -> BTreeMap<String, BTreeSet<String>> {
     let with = || {
         records
@@ -3557,6 +3560,9 @@ fn gfx_folders(
     let mut names: BTreeSet<String> = with().flat_map(|r| r.arenas.iter().cloned()).collect();
     if with().any(|r| r.scope == "zone") {
         names.extend(existing_arenas(zone, p));
+        if public {
+            names.insert("0".to_owned());
+        }
     }
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for n in names {
@@ -3636,12 +3642,25 @@ fn gfx_plan(
     records: &Records,
     pending: Option<&CheckedBundle>,
 ) -> Vec<GfxFile> {
+    gfx_plan_in(zone, p, records, pending, false)
+}
+
+/// [`gfx_plan`], with `public` the public arenas' folder too even when no
+/// public arena runs and it has no `arena.conf`: what such an arena would
+/// read if it were made now.
+fn gfx_plan_in(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    pending: Option<&CheckedBundle>,
+    public: bool,
+) -> Vec<GfxFile> {
     let slots: BTreeMap<String, Vec<bundle::GraphicsSlot>> = records
         .values()
         .map(|r| (r.id.clone(), slots_of(p, r)))
         .collect();
     let mut out = Vec::new();
-    for (base, names) in gfx_folders(zone, p, &slots, records) {
+    for (base, names) in gfx_folders(zone, p, &slots, records, public) {
         let Some(dir) = gfx_dir(zone, &base) else {
             continue;
         };
@@ -3838,48 +3857,37 @@ fn gfx_writes(
 /// installed there. Those not on disk are left out. Each path has the file
 /// name after its last `/`.
 pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
-    // a zone without the features module has none
-    if zone.res.get::<Store>().is_none() {
-        return Vec::new();
-    }
-    let p = paths(zone);
-    let Ok(records) = store::read_records(&p) else {
-        return Vec::new();
-    };
-    let base = crate::arena::basename(name);
-    gfx_plan(zone, &p, &records, None)
-        .into_iter()
-        .filter(|f| f.built() && f.base == base)
-        .filter(|f| f.path().is_file())
-        // joined with '/', as a level file on the search path is: a download
-        // is named after the last '/' alone (ASSS), on every platform
-        .map(|f| {
-            let mut path = f.dir.into_os_string();
-            path.push("/");
-            path.push(&f.name);
-            PathBuf::from(path)
-        })
-        .collect()
+    graphics_by_base(zone)
+        .remove(&crate::arena::basename(name))
+        .unwrap_or_default()
 }
 
-/// The folders (`arena::basename`) that have graphics files now: those
-/// [`graphics_files`] lists, in name order.
-pub fn graphics_bases(zone: &Zone) -> Vec<String> {
+/// [`graphics_files`] for every folder (`arena::basename`) that has any,
+/// from one plan. The public arenas' folder is planned as though a public
+/// arena ran: one can be made at any time, and reads it then, so what it
+/// would serve is known before it is made.
+pub fn graphics_by_base(zone: &Zone) -> BTreeMap<String, Vec<PathBuf>> {
+    let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    // a zone without the features module has none
     if zone.res.get::<Store>().is_none() {
-        return Vec::new();
+        return out;
     }
     let p = paths(zone);
     let Ok(records) = store::read_records(&p) else {
-        return Vec::new();
+        return out;
     };
-    let mut bases: Vec<String> = gfx_plan(zone, &p, &records, None)
+    for f in gfx_plan_in(zone, &p, &records, None, true)
         .into_iter()
         .filter(|f| f.built() && f.path().is_file())
-        .map(|f| f.base)
-        .collect();
-    bases.sort();
-    bases.dedup();
-    bases
+    {
+        // joined with '/', as a level file on the search path is: a download
+        // is named after the last '/' alone (ASSS), on every platform
+        let mut path = f.dir.into_os_string();
+        path.push("/");
+        path.push(&f.name);
+        out.entry(f.base).or_default().push(PathBuf::from(path));
+    }
+    out
 }
 
 /// Whether an op's journal is on disk: what the store's files hold may
@@ -4501,8 +4509,9 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
-        // configure_zone_pack's id is a pack's, never a feature's
-        let feature = tx.op != "configure_zone_pack";
+        // configure_zone_pack's and set_arena_zone_pack's id is a pack's,
+        // never a feature's
+        let feature = !matches!(tx.op, "configure_zone_pack" | "set_arena_zone_pack");
         for r in [plan.records.get(&tx.id), old.get(&tx.id)]
             .into_iter()
             .filter(|_| feature)
@@ -5136,6 +5145,356 @@ pub fn list_zone_packs(zone: &Zone) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// A zone pack's kept look values for one target with `settings` on top:
+/// the kept values the pack reads, each key of `settings` replacing the
+/// one that matches it without regard to case (the same text under
+/// another spelling changes nothing) or, with `None`, removing it; sorted.
+fn look_after<'a>(
+    zp: &ZonePack,
+    before: &[(String, String)],
+    settings: impl Iterator<Item = (&'a String, &'a Option<String>)>,
+) -> Vec<(String, String)> {
+    let mut after: Vec<(String, String)> = before
+        .iter()
+        .filter(|(k, v)| look_read(&zp.look, k, v).is_some())
+        .cloned()
+        .collect();
+    for (k, v) in settings {
+        let at = after.iter().position(|(o, _)| o.eq_ignore_ascii_case(k));
+        match (at, v) {
+            // the same text under another spelling changes nothing
+            (Some(i), Some(t)) if after[i].1 == *t => {}
+            (Some(i), _) => {
+                after.remove(i);
+                if let Some(t) = v {
+                    after.push((k.clone(), t.clone()));
+                }
+            }
+            (None, Some(t)) => after.push((k.clone(), t.clone())),
+            (None, None) => {}
+        }
+    }
+    after.sort();
+    after
+}
+
+/// `invalid`, for `arena` (`None` for the zone's values), for each value of
+/// `after` the pack does not read, or that the config would not keep as
+/// given, in the order of the pack's look settings. Every value is written
+/// again, so each must be one the file keeps, a kept one too: one that
+/// reads as it does only as the file's last line would take the next line
+/// in, so it is refused, not rewritten.
+fn look_invalid(
+    zp: &ZonePack,
+    after: &[(String, String)],
+    arena: Option<&str>,
+) -> Vec<SettingProblem> {
+    let mut out = Vec::new();
+    for s in &zp.look.settings {
+        let key = s.store_key();
+        if let Some((k, v)) = after.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key))
+            && (look_read(&zp.look, k, v).is_none() || !conf::look_value_keeps(k, v))
+        {
+            out.push(SettingProblem {
+                arena: arena.map(str::to_owned),
+                key: k.clone(),
+                problem: "invalid",
+            });
+        }
+    }
+    out
+}
+
+/// Each key, matched without regard to case, whose text differs between
+/// `before` and `after`, spelled as `after` has it (else as `before`), in
+/// byte order.
+fn look_changes(before: &[(String, String)], after: &[(String, String)]) -> Vec<Change> {
+    let lower: BTreeSet<String> = before
+        .iter()
+        .chain(after.iter())
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    let find = |list: &[(String, String)], l: &str| {
+        list.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(l))
+            .cloned()
+    };
+    let mut changes: Vec<Change> = lower
+        .iter()
+        .filter_map(|l| {
+            let (old, new) = (find(before, l), find(after, l));
+            (old.as_ref().map(|o| &o.1) != new.as_ref().map(|n| &n.1)).then(|| Change {
+                key: new
+                    .as_ref()
+                    .or(old.as_ref())
+                    .map(|e| e.0.clone())
+                    .unwrap_or_default(),
+                old: old.map(|o| o.1),
+                new: new.map(|n| n.1),
+            })
+        })
+        .collect();
+    changes.sort_by(|a, b| a.key.cmp(&b.key));
+    changes
+}
+
+/// `target`'s file `file`, its own text `text`, with `after` as the pack's
+/// look values: an arena without a file of its own gets one that keeps the
+/// configuration it has.
+fn look_edited(
+    zone: &Zone,
+    target: &str,
+    zp: &ZonePack,
+    after: &[(String, String)],
+    file: &Path,
+    text: Vec<u8>,
+) -> Vec<u8> {
+    let text = if !file.is_file() && target != "zone" {
+        new_arena_file(zone, target)
+    } else {
+        text
+    };
+    conf::set_look_values(&text, &zp.pack_id, after)
+}
+
+/// `arena_zone_packs`' `packs` (zone-link 0.41.0): the zone's own packs
+/// that declare a look, by `pack_id`, each with the zone's values and
+/// `arena`'s own that it reads.
+pub fn arena_zone_packs(zone: &Zone, arena: &str) -> Vec<serde_json::Value> {
+    let mut packs: Vec<ZonePack> = zone_packs(zone)
+        .into_iter()
+        .filter(|zp| zp.look.is_declared())
+        .collect();
+    packs.sort_by(|a, b| a.pack_id.cmp(&b.pack_id));
+    packs
+        .iter()
+        .map(|zp| arena_zone_pack_entry(zone, zp, arena))
+        .collect()
+}
+
+/// A zone pack as `arena_zone_packs` gives it for `arena`.
+fn arena_zone_pack_entry(zone: &Zone, zp: &ZonePack, arena: &str) -> serde_json::Value {
+    let p = paths(zone);
+    // the values the pack reads, as they were given, keys in byte order
+    let values = |target: &str| -> serde_json::Map<String, serde_json::Value> {
+        let read: BTreeMap<String, String> = conf::look_values(
+            &own_text(&look_file(&p, target), &Edits::new()),
+            &zp.pack_id,
+        )
+        .into_iter()
+        .filter(|(k, v)| look_read(&zp.look, k, v).is_some())
+        .collect();
+        read.into_iter().map(|(k, v)| (k, v.into())).collect()
+    };
+    // a feature of the pack's id running there wears its own look settings
+    let feature = store::read_records(&p).is_ok_and(|records| {
+        running_in(&records, arena)
+            .iter()
+            .any(|r| r.pack.as_ref().is_some_and(|pk| pk.id == zp.pack_id))
+    });
+    serde_json::json!({
+        "pack_id": zp.pack_id,
+        "version": zp.version,
+        "sha256": zp.sha256,
+        "required": zp.required,
+        "zone": values("zone"),
+        "arena": values(arena),
+        "feature": feature,
+        "look": serde_json::to_value(&zp.look).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+/// `set_arena_zone_pack`'s arguments (zone-link 0.41.0).
+pub struct ArenaZonePack {
+    pub arena: String,
+    pub pack_id: String,
+    /// `None` removes the key.
+    pub settings: BTreeMap<String, Option<String>>,
+    /// The player may set a `text` look setting whatever `[Features]
+    /// OwnerLookText` says: their global group has `zonelink_arenas` or
+    /// `zonelink_features`.
+    pub look_text: bool,
+}
+
+/// `set_arena_zone_pack` after its own checks.
+struct ArenaZonePackChecked {
+    zp: ZonePack,
+    file: PathBuf,
+    edited: Vec<u8>,
+    /// The write's, over the keys `problems` leaves out.
+    changes: Vec<Change>,
+    problems: Vec<SettingProblem>,
+}
+
+/// `set_arena_zone_pack`'s step 4, as for `configure_zone_pack` with the
+/// arena as `target`: a numbered arena (`name_refused`), a pack that is not
+/// one of the zone's own (`no_such_pack`), then each key the pack does not
+/// have (`unknown`), each that names a `text` look setting while owners may
+/// not set one (`not_owner`, in byte order), and each value that does not
+/// fit (`invalid`).
+fn arena_zone_pack_checked(
+    zone: &Zone,
+    p: &Paths,
+    req: &ArenaZonePack,
+    known: &mut Option<(String, String)>,
+) -> Result<ArenaZonePackChecked, OpError> {
+    numbered_arena(&req.arena)?;
+    let Some(zp) = zone_packs(zone)
+        .into_iter()
+        .find(|z| z.pack_id == req.pack_id)
+    else {
+        return Err(OpError::new(
+            "no_such_pack",
+            None,
+            format!("{} is not on the zone's own pack list.", req.pack_id),
+        ));
+    };
+    *known = Some((zp.version.clone(), zp.sha256.clone()));
+    let file = look_file(p, &req.arena);
+    let text = own_text(&file, &Edits::new());
+    let before = conf::look_values(&text, &zp.pack_id);
+    let text_off = !req.look_text && !owner_look_text(zone);
+    let mut problems: Vec<SettingProblem> = Vec::new();
+    for (problem, text_only) in [("unknown", false), ("not_owner", true)] {
+        for k in req.settings.keys() {
+            let hit = match look_setting(&zp.look, k) {
+                None => !text_only,
+                Some(s) => text_only && text_off && s.type_name() == "text",
+            };
+            if hit {
+                problems.push(SettingProblem {
+                    arena: None,
+                    key: k.clone(),
+                    problem,
+                });
+            }
+        }
+    }
+    let refused = |problems: &[SettingProblem], k: &str| {
+        problems.iter().any(|s| s.key.eq_ignore_ascii_case(k))
+    };
+    let after = look_after(
+        &zp,
+        &before,
+        req.settings.iter().filter(|(k, _)| !refused(&problems, k)),
+    );
+    let invalid = look_invalid(&zp, &after, Some(&req.arena));
+    problems.extend(invalid);
+    // the changes leave out every key refused, an invalid one too
+    let after = look_after(
+        &zp,
+        &before,
+        req.settings.iter().filter(|(k, _)| !refused(&problems, k)),
+    );
+    let changes = look_changes(&before, &after);
+    let edited = look_edited(zone, &req.arena, &zp, &after, &file, text);
+    Ok(ArenaZonePackChecked {
+        zp,
+        file,
+        edited,
+        changes,
+        problems,
+    })
+}
+
+/// `set_arena_zone_pack` with `dry_run` (zone-link 0.41.0): its step 4, the
+/// problems answered as `refused` rather than `bad_settings`, nothing
+/// written or audited.
+pub fn arena_zone_pack_dry_run(
+    zone: &Zone,
+    req: &ArenaZonePack,
+) -> Result<(Vec<Change>, Vec<SettingProblem>), OpError> {
+    let c = arena_zone_pack_checked(zone, &paths(zone), req, &mut None)?;
+    Ok((c.changes, c.problems))
+}
+
+/// `set_arena_zone_pack` (zone-link 0.41.0), an owner feature op from its
+/// step 4 on: sets the arena's own values for one of the zone's packs, the
+/// values `configure_zone_pack` sets with the arena as `target`, in one
+/// config transaction. The answer is the changes and the pack's entry as
+/// `arena_zone_packs` gives it afterwards.
+pub fn set_arena_zone_pack(
+    zone: &mut Zone,
+    who: Who,
+    req: ArenaZonePack,
+    still: StillOpen,
+    done: Done<(Vec<Change>, serde_json::Value)>,
+) {
+    let p = paths(zone);
+    let op = "set_arena_zone_pack";
+    let mut known: Option<(String, String)> = None;
+    let result = (|| {
+        let c = arena_zone_pack_checked(zone, &p, &req, &mut known)?;
+        if !c.problems.is_empty() {
+            let mut e = OpError::new(
+                "bad_settings",
+                Some("checking"),
+                "The values do not fit the pack's look settings.",
+            );
+            e.detail.settings = c.problems;
+            return Err(e);
+        }
+        if !still(zone) {
+            return Err(moved_on());
+        }
+        let records = records(&p, Some("installing"))?;
+        Ok((c, records))
+    })();
+    let (c, records) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let (v, sha) = known.unzip();
+            return refuse(
+                zone,
+                &p,
+                &who,
+                op,
+                &req.pack_id,
+                v.as_deref(),
+                v.as_deref(),
+                sha.as_deref(),
+                e,
+                done,
+            );
+        }
+    };
+    let plan = Plan {
+        edits: Edits::from([(c.file, c.edited)]),
+        records,
+        unpack: None,
+        archive: None,
+        live: Vec::new(),
+        module: None,
+        remove_after: Vec::new(),
+        old_live: BTreeMap::new(),
+    };
+    let tx = Tx {
+        op,
+        who,
+        id: c.zp.pack_id.clone(),
+        from: Some(c.zp.version.clone()),
+        to: Some(c.zp.version.clone()),
+        sha256: Some(c.zp.sha256.clone()),
+        looks: Vec::new(),
+    };
+    let (id, arena, changes) = (c.zp.pack_id, req.arena, c.changes);
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| {
+            let entry = zone_packs(z)
+                .iter()
+                .find(|zp| zp.pack_id == id)
+                .map_or(serde_json::Value::Null, |zp| {
+                    arena_zone_pack_entry(z, zp, &arena)
+                });
+            done(z, r.map(|()| (changes, entry)))
+        }),
+    );
+}
+
 /// `configure_zone_pack`'s arguments.
 pub struct ConfigureZonePack {
     pub pack_id: String,
@@ -5175,28 +5534,7 @@ pub fn configure_zone_pack(
         let file = look_file(&p, &req.target);
         let text = own_text(&file, &Edits::new());
         let before = conf::look_values(&text, &zp.pack_id);
-        // the kept values the pack reads, with the request's on top
-        let mut after: Vec<(String, String)> = before
-            .iter()
-            .filter(|(k, v)| look_read(&zp.look, k, v).is_some())
-            .cloned()
-            .collect();
-        for (k, v) in &req.settings {
-            let at = after.iter().position(|(o, _)| o.eq_ignore_ascii_case(k));
-            match (at, v) {
-                // the same text under another spelling changes nothing
-                (Some(i), Some(t)) if after[i].1 == *t => {}
-                (Some(i), _) => {
-                    after.remove(i);
-                    if let Some(t) = v {
-                        after.push((k.clone(), t.clone()));
-                    }
-                }
-                (None, Some(t)) => after.push((k.clone(), t.clone())),
-                (None, None) => {}
-            }
-        }
-        after.sort();
+        let after = look_after(&zp, &before, req.settings.iter());
         let mut problems: Vec<SettingProblem> = req
             .settings
             .keys()
@@ -5207,23 +5545,8 @@ pub fn configure_zone_pack(
                 problem: "unknown",
             })
             .collect();
-        let arena = (req.target != "zone").then(|| req.target.clone());
-        // every value is written again, so each must be one the file keeps,
-        // a kept one too: one that reads as it does only as the file's last
-        // line would take the next line in, so it is refused, not rewritten
-        for s in &zp.look.settings {
-            let key = s.store_key();
-            // a value the pack reads, and that the config keeps as given
-            if let Some((k, v)) = after.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key))
-                && (look_read(&zp.look, k, v).is_none() || !conf::look_value_keeps(k, v))
-            {
-                problems.push(SettingProblem {
-                    arena: arena.clone(),
-                    key: k.clone(),
-                    problem: "invalid",
-                });
-            }
-        }
+        let arena = (req.target != "zone").then_some(req.target.as_str());
+        problems.extend(look_invalid(&zp, &after, arena));
         if !problems.is_empty() {
             let mut e = OpError::new(
                 "bad_settings",
@@ -5233,40 +5556,8 @@ pub fn configure_zone_pack(
             e.detail.settings = problems;
             return Err(e);
         }
-        let lower: BTreeSet<String> = before
-            .iter()
-            .chain(after.iter())
-            .map(|(k, _)| k.to_ascii_lowercase())
-            .collect();
-        let find = |list: &[(String, String)], l: &str| {
-            list.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(l))
-                .cloned()
-        };
-        let mut changes: Vec<Change> = lower
-            .iter()
-            .filter_map(|l| {
-                let (old, new) = (find(&before, l), find(&after, l));
-                (old.as_ref().map(|o| &o.1) != new.as_ref().map(|n| &n.1)).then(|| Change {
-                    key: new
-                        .as_ref()
-                        .or(old.as_ref())
-                        .map(|e| e.0.clone())
-                        .unwrap_or_default(),
-                    old: old.map(|o| o.1),
-                    new: new.map(|n| n.1),
-                })
-            })
-            .collect();
-        changes.sort_by(|a, b| a.key.cmp(&b.key));
-        // an arena without a file of its own gets one that keeps the
-        // configuration it has
-        let text = if !file.is_file() && req.target != "zone" {
-            new_arena_file(zone, &req.target)
-        } else {
-            text
-        };
-        let edited = conf::set_look_values(&text, &zp.pack_id, &after);
+        let changes = look_changes(&before, &after);
+        let edited = look_edited(zone, &req.target, &zp, &after, &file, text);
         Ok((zp, file, edited, changes))
     })();
     let (zp, file, edited, changes) = match result {
