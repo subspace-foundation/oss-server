@@ -133,6 +133,9 @@ pub trait Caps {
     /// group an `active` record gives them there ([`groups`]). Record
     /// grants are not groups: [`holds`] adds them.
     fn arena_has(&mut self, player: &str, arena: &str, cap: &str) -> bool;
+    /// Whether `arena` exists ([`ArenaWorld::exists`]): there a declined
+    /// record grants nothing, since the arena is a zone arena.
+    fn arena_exists(&mut self, arena: &str) -> bool;
 }
 
 /// A player's groups by name, for `my_rights`.
@@ -189,10 +192,23 @@ pub fn grant_caps(owner_active: bool, comod_active: bool) -> &'static [&'static 
 
 /// The arena capabilities a record grants `player` in its arena: the
 /// `smod` ones to its owner (`active_only`: only while it is `active`), the
-/// `mod` ones to its co-mods while it is `active`.
-fn granted(book: &Book, player: &str, arena: &str, active_only: bool) -> &'static [&'static str] {
+/// `mod` ones to its co-mods while it is `active`. A declined record grants
+/// nothing on an arena that `exists`: that arena is a zone arena
+/// ([`Book::owner_record`]). On one that doesn't, its owner still reaches
+/// the op's own state check.
+fn granted(
+    book: &Book,
+    player: &str,
+    arena: &str,
+    active_only: bool,
+    exists: bool,
+) -> &'static [&'static str] {
     match book.records.get(arena) {
-        Some(rec) if rec.owner == player && (rec.state == State::Active || !active_only) => {
+        Some(rec)
+            if rec.owner == player
+                && (rec.state == State::Active || !active_only)
+                && !(exists && rec.state == State::Declined) =>
+        {
             &SMOD_CAPS
         }
         Some(rec) if rec.comod_active(player) => &MOD_CAPS,
@@ -216,7 +232,9 @@ pub fn holds(
     if ZONE_ONLY.contains(&cap) {
         return r.zone_has(player, cap);
     }
-    granted(book, player, arena, active_only).contains(&cap) || r.arena_has(player, arena, cap)
+    let exists = r.arena_exists(arena);
+    granted(book, player, arena, active_only, exists).contains(&cap)
+        || r.arena_has(player, arena, cap)
 }
 
 /// [`Caps`] of an [`ArenaWorld`]: the zone's own capability checks, the
@@ -232,6 +250,9 @@ impl<W: ArenaWorld + ?Sized> Caps for Via<'_, W> {
             return self.0.has_global_cap(player, cap);
         }
         self.0.has_arena_cap(player, arena, cap)
+    }
+    fn arena_exists(&mut self, arena: &str) -> bool {
+        self.0.exists(arena)
     }
 }
 
@@ -274,6 +295,10 @@ impl<R: Rights + ?Sized> Caps for ByGroups<'_, R> {
         groups(self.rights, self.book, player, arena)
             .iter()
             .any(|(g, _)| self.rights.group_has(g, cap))
+    }
+    /// The arena taken as existing, as [`may`] takes it.
+    fn arena_exists(&mut self, _arena: &str) -> bool {
+        true
     }
 }
 
@@ -652,7 +677,8 @@ pub fn rights<R: Rights + ?Sized>(r: &mut R, book: &Book, player: &str) -> Value
                     zone_caps.contains(c)
                 } else {
                     let active = rec.is_some_and(|rec| rec.state == State::Active);
-                    (active && granted(book, player, &name, true).contains(c))
+                    // an active record: `exists` changes nothing
+                    (active && granted(book, player, &name, true, true).contains(c))
                         || gs.iter().any(|(g, _)| r.group_has(g, c))
                 }
             })

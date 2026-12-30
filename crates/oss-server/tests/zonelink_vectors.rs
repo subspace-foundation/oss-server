@@ -1013,6 +1013,55 @@ fn zone_info_offers_the_zone_pack_ops_and_look() {
     );
 }
 
+/// A declined record grants no owner capabilities on an arena that exists:
+/// such an arena is a zone arena. The zone arena cases staff pass, sent
+/// instead by the player whose request for that arena was declined, are
+/// each `forbidden`.
+#[test]
+fn a_declined_record_grants_no_owner_capabilities_on_a_zone_arena() {
+    let cases = load("zone-arenas");
+    let ids = [
+        "za-staff-settings-configured",
+        "za-staff-map-configured",
+        "za-staff-content",
+        "za-staff-privacy",
+    ];
+    for id in ids {
+        let c = cases.iter().find(|c| c["id"] == id).expect(id);
+        let mut i = c["input"].clone();
+        let arena = i["request"]["args"]["name"]
+            .as_str()
+            .expect("name")
+            .to_owned();
+        i["request"]["binding"] = json!("b_new");
+        let asker = i["bindings"]["b_new"]
+            .as_str()
+            .expect("b_new")
+            .to_lowercase();
+        let records = i["records"].as_array_mut().expect("records");
+        records.retain(|r| r["name"] != arena.as_str());
+        records.push(json!({
+            "name": arena,
+            "owner": asker,
+            "state": "declined",
+            "template": "default",
+            "pitch": "Mine, please.",
+            "reason": "Kept for the zone."
+        }));
+        let got = if controls::OPS.contains(&i["request"]["op"].as_str().unwrap_or_default()) {
+            control_answer(&i)
+        } else {
+            owner_answer(&i)
+        };
+        let text = got.to_string();
+        let res = got["frames"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["type"] == "res"))
+            .unwrap_or(&got);
+        assert_eq!(res["error"]["code"], "forbidden", "{id}: {text}");
+    }
+}
+
 /// zone-link 0.27.0: a script is `running` only while its arena is running
 /// and its record `active`, else `stopped`; the vectors' skyhall is always
 /// both, so this varies them on `osc-list`'s, `osc-get-comod`'s and

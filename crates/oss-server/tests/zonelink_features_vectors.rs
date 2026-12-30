@@ -1761,22 +1761,35 @@ fn zone_packs_owner_vectors() {
 
 /// zone-link 0.41.0: an arena that exists with only a declined record is a
 /// zone arena, where zone-wide `zonelink_arenas` alone may neither read nor
-/// set zone pack looks. The two `zonelink_arenas` cases on the zone arena
-/// `pub`, run again with a declined record for it.
+/// set zone pack looks, and the declined record grants its owner nothing.
+/// The two `zonelink_arenas` cases on the zone arena `pub`, run again with
+/// a declined record for it, then again sent by that record's owner.
 #[test]
 fn a_declined_record_leaves_a_zone_arena_to_zonelink_features() {
     let ids = [
         "zone-packs-owner-zone-arena-read-arenas-staff",
         "zone-packs-owner-zone-arena-set-arenas-staff",
     ];
-    let mut cases: Vec<Value> = load("zone-packs-owner")
+    let staff: Vec<Value> = load("zone-packs-owner")
         .into_iter()
         .filter(|c| c["id"].as_str().is_some_and(|id| ids.contains(&id)))
         .collect();
-    assert_eq!(cases.len(), 2);
+    assert_eq!(staff.len(), 2);
+    // the same requests from the declined record's owner, a player with no
+    // group of note
+    let asker: Vec<Value> = staff
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            c["id"] = format!("{}-declined-owner", c["id"].as_str().unwrap_or("?")).into();
+            c["input"]["request"]["binding"] = json!("b_none");
+            c
+        })
+        .collect();
+    let mut cases: Vec<Value> = staff.into_iter().chain(asker).collect();
     let declined = json!({
         "name": "pub",
-        "owner": "pub asker",
+        "owner": "some player",
         "state": "declined",
         "template": "default",
         "pitch": "A busy square.",
@@ -1795,7 +1808,7 @@ fn a_declined_record_leaves_a_zone_arena_to_zonelink_features() {
         let code = c["expect"]["ok"]["frames"][0]["error"]["code"].clone();
         assert_eq!(code, "forbidden");
     }
-    run_all(cases, 2);
+    run_all(cases, 4);
 }
 
 /// An expected `stores` as this server keeps them: it groups arenas by base

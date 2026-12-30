@@ -221,6 +221,10 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A declined record grants no owner capabilities** (oss-server#589). On
+  an arena that exists, a record that was declined no longer gives its
+  owner any of an owner's capabilities there: the arena is a zone arena,
+  which only staff run.
 - **Quests see a player go into spectator mode** (oss-server#574, npc
   0.27.0). Going into spectator mode is now a `ship_change` to ship 9, the
   spectator ship, so it ends the player's quest carries even when they keep
