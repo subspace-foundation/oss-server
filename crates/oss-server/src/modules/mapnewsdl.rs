@@ -11,7 +11,16 @@
 //! The news file (`General:NewsFile`, default `news.txt`) is served the same
 //! way for C2S `0x0D`; its CRC-32 goes in the login response. It is re-read
 //! when it changes, checked every `General:NewsRefreshMinutes` (default 5).
+//!
+//! An arena's graphics files (zone-link 0.29.0) are served as they were
+//! **settled**: as the last features op left them once it could no longer be
+//! rolled back, or as journal recovery left them at start. The module keeps
+//! those files, so a player entering while an op is under way never gets one
+//! the op could still roll back; [`settle_graphics`] takes them again, and
+//! the live swap module ([`super::level_swap`]) sends a granted client in the
+//! arena what changed.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +44,7 @@ use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind, MapFilename, hold, spec_freq, unhold};
 use super::core::NewsChecksum;
+use super::level_swap::{ArenaFile, ArenaGraphics};
 
 /// Most LVZ files per arena (ASSS `MAX_LVZ_FILES`).
 pub const MAX_LVZ_FILES: usize = 16;
@@ -64,6 +74,115 @@ pub struct Download {
 /// The map (first) and LVZ files of an arena.
 #[derive(Debug, Clone, Default)]
 pub struct ArenaDownloads(pub Vec<Download>);
+
+/// A settled graphics file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SettledFile {
+    /// Where it is, with the file name after the last '/'.
+    path: PathBuf,
+    /// Its name: the path after the last '/'.
+    name: String,
+    bytes: Arc<[u8]>,
+    sha256: [u8; 32],
+}
+
+/// The settled graphics files of each arena folder (`arena::basename`), in
+/// listing order.
+#[derive(Debug, Default)]
+struct SettledGraphics(BTreeMap<String, Vec<SettledFile>>);
+
+/// The graphics files of the folder `base` as they are on disk now.
+fn read_graphics(zone: &Zone, base: &str) -> Vec<SettledFile> {
+    use sha2::Digest;
+    crate::modules::features::ops::graphics_files(zone, base)
+        .into_iter()
+        .filter_map(|path| {
+            let full = path.to_string_lossy().into_owned();
+            let name = full
+                .rsplit_once('/')
+                .map_or(full.as_str(), |(_, b)| b)
+                .to_owned();
+            let data = zone.cfg.source().read(&path)?;
+            let sha256: [u8; 32] = sha2::Sha256::digest(&data).into();
+            Some(SettledFile {
+                path,
+                name,
+                bytes: Arc::from(data),
+                sha256,
+            })
+        })
+        .collect()
+}
+
+/// The folder `base`'s settled graphics files, taken from disk the first time
+/// they are asked for.
+fn settled_graphics(zone: &mut Zone, base: &str) -> Vec<SettledFile> {
+    if let Some(files) = zone
+        .res
+        .get::<SettledGraphics>()
+        .and_then(|s| s.0.get(base))
+    {
+        return files.clone();
+    }
+    // while an op's journal is on disk the files there may still be rolled
+    // back: a folder the op did not find with graphics files when it began
+    // (`hold_graphics`) had none settled
+    let files = if crate::modules::features::ops::op_under_way(zone) {
+        Vec::new()
+    } else {
+        read_graphics(zone, base)
+    };
+    zone.res
+        .get_or_default::<SettledGraphics>()
+        .0
+        .insert(base.to_owned(), files.clone());
+    files
+}
+
+/// A features op is about to write its journal, and then the store's
+/// files: the graphics files of every folder that has them now are kept as
+/// settled, if they are not kept already, so that nothing the op writes is
+/// taken for settled before it is.
+pub fn hold_graphics(zone: &mut Zone) {
+    for base in crate::modules::features::ops::graphics_bases(zone) {
+        settled_graphics(zone, &base);
+    }
+}
+
+/// The features module's change to graphics files can no longer be rolled
+/// back, or journal recovery at start has finished: the graphics files of
+/// every arena folder are taken from disk again as settled, and each running
+/// arena whose files changed reads its level files again, for players who
+/// enter it from then on and for live swaps.
+pub fn settle_graphics(zone: &mut Zone) {
+    let mut bases: Vec<String> = zone
+        .res
+        .get::<SettledGraphics>()
+        .map(|s| s.0.keys().cloned().collect())
+        .unwrap_or_default();
+    bases.extend(zone.arenas.iter().map(|a| a.basename.clone()));
+    bases.sort();
+    bases.dedup();
+    let mut changed = Vec::new();
+    for base in bases {
+        let files = read_graphics(zone, &base);
+        let s = zone.res.get_or_default::<SettledGraphics>();
+        if s.0.get(&base) != Some(&files) {
+            s.0.insert(base.clone(), files);
+            changed.push(base);
+        }
+    }
+    let arenas: Vec<ArenaId> = zone
+        .arenas
+        .iter()
+        .filter(|a| changed.contains(&a.basename))
+        .filter(|a| a.ext.get::<ArenaDownloads>().is_some())
+        .map(|a| a.id)
+        .collect();
+    for id in arenas {
+        load_arena(zone, id);
+    }
+}
 
 struct News {
     path: PathBuf,
@@ -99,6 +218,16 @@ pub fn load_download(
     optional: bool,
 ) -> Option<Download> {
     let data = src.read(path)?;
+    Some(download_from(path, data, compress, optional))
+}
+
+/// Makes a download of `data`, the file at `path`: compressed for a map.
+fn download_from(
+    path: &std::path::Path,
+    data: Vec<u8>,
+    compress: bool,
+    optional: bool,
+) -> Download {
     // ASSS takes the basename by searching for the last '/' and nothing
     // else, so a path written with backslashes is never split and the whole
     // string becomes the name. `Path::file_name` would also split on '\' on
@@ -114,13 +243,13 @@ pub fn load_download(
     if packet.len() > 256 * 1024 {
         tracing::warn!(target: "mapnewsdl", file = %path.display(), "compressed map/lvz is bigger than 256k");
     }
-    Some(Download {
+    Download {
         name,
         checksum,
         raw_len: data.len(),
         packet,
         optional,
-    })
+    }
 }
 
 /// ASSS `GetMapFilename`: resolves `name` (or the arena's `General:Map`) on
@@ -153,6 +282,36 @@ pub fn map_path(zone: &Zone, arena: ArenaId, name: Option<&str>) -> Option<PathB
 /// there (zone-link 0.29.0), by the order the features were first installed
 /// there, each required; all of them within [`MAX_LVZ_FILES`].
 pub fn lvz_files(zone: &Zone, arena: ArenaId) -> Vec<(PathBuf, bool)> {
+    let mut out = configured_lvz(zone, arena);
+    let Some(a) = zone.arenas.get(arena) else {
+        return out;
+    };
+    let settled = zone
+        .res
+        .get::<SettledGraphics>()
+        .and_then(|s| s.0.get(&a.basename))
+        .map(|files| files.iter().map(|f| f.path.clone()).collect());
+    let gfx: Vec<PathBuf> = settled.unwrap_or_else(|| {
+        // none settled while an op may still roll back (`settled_graphics`)
+        if crate::modules::features::ops::op_under_way(zone) {
+            Vec::new()
+        } else {
+            crate::modules::features::ops::graphics_files(zone, &a.name)
+        }
+    });
+    for path in gfx {
+        if out.len() >= MAX_LVZ_FILES {
+            tracing::warn!(target: "mapnewsdl", arena = arena.0, file = %path.display(), "more than {MAX_LVZ_FILES} LVZ files: graphics file left out");
+            continue;
+        }
+        out.push((path, false));
+    }
+    out
+}
+
+/// The arena's LVZ files from `General:LevelFiles`, resolved on the LVZ
+/// search path, each with whether it is optional.
+fn configured_lvz(zone: &Zone, arena: ArenaId) -> Vec<(PathBuf, bool)> {
     let lvzs = zone
         .arenas
         .get(arena)
@@ -180,18 +339,6 @@ pub fn lvz_files(zone: &Zone, arena: ArenaId) -> Vec<(PathBuf, bool)> {
             }
         }
     }
-    let name = zone
-        .arenas
-        .get(arena)
-        .map(|a| a.name.clone())
-        .unwrap_or_default();
-    for path in crate::modules::features::ops::graphics_files(zone, &name) {
-        if out.len() >= MAX_LVZ_FILES {
-            tracing::warn!(target: "mapnewsdl", arena = arena.0, file = %path.display(), "more than {MAX_LVZ_FILES} LVZ files: graphics file left out");
-            continue;
-        }
-        out.push((path, false));
-    }
     out
 }
 
@@ -212,7 +359,9 @@ fn load_arena(zone: &mut Zone, arena: ArenaId) {
             });
         }
     }
-    for (path, optional) in lvz_files(zone, arena) {
+    let configured = configured_lvz(zone, arena);
+    let mut listed = configured.len();
+    for (path, optional) in configured {
         match load_download(zone.cfg.source(), &path, false, optional) {
             Some(d) => files.push(d),
             None => {
@@ -220,25 +369,33 @@ fn load_arena(zone: &mut Zone, arena: ArenaId) {
             }
         }
     }
+    // the graphics files as settled, never as an op under way has them
+    let base = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.basename.clone())
+        .unwrap_or_default();
+    let mut graphics = ArenaGraphics::default();
+    for f in settled_graphics(zone, &base) {
+        if listed >= MAX_LVZ_FILES {
+            tracing::warn!(target: "mapnewsdl", arena = arena.0, file = %f.path.display(), "more than {MAX_LVZ_FILES} LVZ files: graphics file left out");
+            continue;
+        }
+        listed += 1;
+        files.push(download_from(&f.path, f.bytes.to_vec(), false, false));
+        graphics.0.insert(
+            f.name,
+            ArenaFile {
+                sha256: f.sha256,
+                bytes: f.bytes,
+            },
+        );
+    }
     if let Some(a) = zone.arenas.get_mut(arena) {
         a.ext.insert(ArenaDownloads(files));
+        a.ext.insert(graphics);
     }
-}
-
-/// Reads the running arena `name`'s map and level files again, for players
-/// who enter it from now on: the features module changed a graphics file
-/// there (zone-link 0.29.0).
-pub fn reload_arena(zone: &mut Zone, name: &str) {
-    let Some(id) = zone.arenas.iter().find(|a| a.name == name).map(|a| a.id) else {
-        return;
-    };
-    if zone
-        .arenas
-        .get(id)
-        .is_some_and(|a| a.ext.get::<ArenaDownloads>().is_some())
-    {
-        load_arena(zone, id);
-    }
+    super::level_swap::arena_files(zone, arena);
 }
 
 fn downloads(zone: &Zone, arena: ArenaId) -> Option<&ArenaDownloads> {
@@ -285,6 +442,10 @@ impl MapFilename for MapNews {
         let mut buf = Vec::with_capacity(64);
         pkt.encode(&mut buf);
         zone.send(player, &buf, SendFlags::RELIABLE);
+        // the graphics files are listed only with all the level files
+        if cont || want_all {
+            super::level_swap::taken(zone, player, arena);
+        }
     }
 }
 
@@ -396,6 +557,7 @@ impl Module for MapNewsDlModule {
             ArenaActionKind::Destroy => {
                 if let Some(a) = z.arenas.get_mut(ev.arena) {
                     a.ext.remove::<ArenaDownloads>();
+                    a.ext.remove::<ArenaGraphics>();
                 }
             }
             _ => {}

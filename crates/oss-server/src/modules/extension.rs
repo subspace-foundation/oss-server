@@ -124,6 +124,11 @@
 //! is marked with [`StaffLevelsGranted`] and gets `STAFF_LEVELS` while the
 //! zone shows staff levels ([`super::stafflevels`], loaded with this module).
 //!
+//! `level_file_swap` is granted whenever the client offers it; a granted
+//! player is marked with [`LevelFileSwapGranted`] and is sent `LEVEL_FILE`
+//! when its arena's graphics files change ([`super::level_swap`], loaded with
+//! this module).
+//!
 //! `personal_packs` is granted only when `Extensions:PersonalPacks` in
 //! `global.conf` allows it (off by default; spec page `pack-format`,
 //! "Personal packs"). `all` (or `1`) allows every scope, `hud_style` only
@@ -180,6 +185,7 @@ use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::core::{Action, ArenaEntryGate, PlayerAction};
+pub use super::level_swap::LevelFileSwapGranted;
 use super::pack_archive;
 
 /// Default folder for pack archives, relative to the zone directory.
@@ -1102,6 +1108,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let grant_pack_settings =
         caps.caps.pack_settings && zone.res.get::<PackSettingsStore>().is_some();
     let grant_staff_levels = caps.caps.staff_levels;
+    let grant_level_file_swap = caps.caps.level_file_swap && super::level_swap::enabled(zone);
     if grant_pack_list {
         // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
         packs.truncate(usize::from(ext::CONTROL));
@@ -1128,6 +1135,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             pack_list: grant_pack_list,
             pack_settings: grant_pack_settings,
             staff_levels: grant_staff_levels,
+            level_file_swap: grant_level_file_swap,
             pack_signatures: grant_pack_signatures,
             ..Capabilities::default()
         },
@@ -1215,6 +1223,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if grant_staff_levels {
             p.ext.insert(StaffLevelsGranted);
+        }
+        if grant_level_file_swap {
+            p.ext.insert(LevelFileSwapGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -1725,6 +1736,52 @@ pub fn send_control_datagram(zone: &mut Zone, player: PlayerId, message: Message
     }
 }
 
+/// Sends a control message to `player` as one reliable datagram frame if it
+/// has an extension session and the message fits the session's frame limit.
+/// Returns false, sending nothing and saying nothing, otherwise.
+pub fn send_control_datagram_if_fits(zone: &mut Zone, player: PlayerId, message: &Message) -> bool {
+    if zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+        .is_none()
+    {
+        return false;
+    }
+    match Frame::control(message.clone()).encode(datagram_via(zone, player)) {
+        Ok(bytes) => {
+            zone.send(player, &bytes, SendFlags::RELIABLE);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Sends a control message to `player` in a sized transfer (a long frame when
+/// the body needs it), tagged `token` for [`crate::net::SizedSent`]. Returns
+/// false, sending nothing, if the player has no extension session or the
+/// message can't be encoded.
+pub fn send_control_sized(zone: &mut Zone, player: PlayerId, message: Message, token: u64) -> bool {
+    if zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+        .is_none()
+    {
+        return false;
+    }
+    let mut frame = Frame::control(message);
+    for long in [false, true] {
+        frame.long = long;
+        if let Ok(bytes) = frame.encode(Via::Sized) {
+            zone.send_sized_tagged(player, Arc::from(bytes), token);
+            return true;
+        }
+    }
+    tracing::warn!(target: "extension", pid = player.0, msg = frame.message.msg(), "control message can't be encoded");
+    false
+}
+
 /// Sends a control message to `player`, reliably: as a datagram when it fits
 /// the session's frame limit, else in a sized transfer (a long frame when the
 /// body needs it). Returns false, sending nothing, if the player has no
@@ -1929,6 +1986,7 @@ impl Module for ExtensionModule {
         zone.on_packet(me, ext::TYPE, on_ext_packet);
         zone.on::<ArenaAction>(me, Scope::Global, |z, ev| on_arena(z, ev.arena, ev.action));
         super::stafflevels::load(zone, me);
+        super::level_swap::load(zone, me);
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {
             if ev.action == Action::PreEnterArena
                 && let Some(arena) = ev.arena
@@ -1942,6 +2000,7 @@ impl Module for ExtensionModule {
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<Catalog>();
         super::stafflevels::unload(zone);
+        super::level_swap::unload(zone);
         for id in zone.arenas.ids() {
             if let Some(a) = zone.arenas.get_mut(id) {
                 a.ext.remove::<ArenaPacks>();
@@ -1957,6 +2016,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<ShipVisualGranted>();
                 p.ext.remove::<PackSettingsGranted>();
                 p.ext.remove::<StaffLevelsGranted>();
+                p.ext.remove::<LevelFileSwapGranted>();
             }
         }
     }

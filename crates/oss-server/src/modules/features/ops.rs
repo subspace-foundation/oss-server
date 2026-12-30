@@ -1117,7 +1117,9 @@ fn npc_pack_clash(
     Ok(())
 }
 
-/// The zone's config files as [`render`] would write them, over the rest.
+/// The zone's config files as [`render`] would write them, over the rest:
+/// a file it would write is found and read from what it would write, one it
+/// would remove is neither, and any other comes from `inner`.
 struct Rendered<'a> {
     inner: &'a dyn crate::config::ConfSource,
     root: &'a Path,
@@ -1126,7 +1128,18 @@ struct Rendered<'a> {
 
 impl crate::config::ConfSource for Rendered<'_> {
     fn find(&self, search_path: &str, repls: &[(char, &str)]) -> Option<PathBuf> {
-        self.inner.find(search_path, repls)
+        // each place on the path in turn, so a file the install would
+        // create (`arenas/(default)/arena.conf` for the first zone-wide
+        // pack) is found where `inner` would find a later one or none
+        search_path.split(':').find_map(|place| {
+            let rel = crate::config::search::expand_template(place, repls)?;
+            let full = self.root.join(&rel);
+            match self.files.get(&full) {
+                Some(Some(_)) => Some(full),
+                Some(None) => None,
+                None => self.inner.find(place, repls),
+            }
+        })
     }
 
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
@@ -3849,6 +3862,32 @@ pub fn graphics_files(zone: &Zone, name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The folders (`arena::basename`) that have graphics files now: those
+/// [`graphics_files`] lists, in name order.
+pub fn graphics_bases(zone: &Zone) -> Vec<String> {
+    if zone.res.get::<Store>().is_none() {
+        return Vec::new();
+    }
+    let p = paths(zone);
+    let Ok(records) = store::read_records(&p) else {
+        return Vec::new();
+    };
+    let mut bases: Vec<String> = gfx_plan(zone, &p, &records, None)
+        .into_iter()
+        .filter(|f| f.built() && f.path().is_file())
+        .map(|f| f.base)
+        .collect();
+    bases.sort();
+    bases.dedup();
+    bases
+}
+
+/// Whether an op's journal is on disk: what the store's files hold may
+/// still be rolled back.
+pub fn op_under_way(zone: &Zone) -> bool {
+    zone.res.get::<Store>().is_some() && paths(zone).journal().exists()
+}
+
 /// `file_too_large` (0.45.0): the first arena, in name order, where a
 /// graphics file the op would build, one that `old` did not decide the
 /// same, holds pictures adding up to more than 7 MiB.
@@ -4368,6 +4407,8 @@ fn write_outside(
         modules: Vec::new(),
         stores: stores.clone(),
     };
+    // the graphics files as they are now are the settled ones
+    crate::modules::mapnewsdl::hold_graphics(zone);
     store::write_journal(p, &journal)?;
     let written = writes.iter().try_for_each(|(path, bytes)| match bytes {
         Some(b) => store::write_durably(path, b),
@@ -4381,7 +4422,8 @@ fn write_outside(
     }
     store::delete_journal(p)?;
     packsettings::reload(zone, &stores);
-    reload_graphics(zone, writes.iter().map(|(path, _)| path.as_path()));
+    // past rolling back: arenas serve the graphics files as written now
+    crate::modules::mapnewsdl::settle_graphics(zone);
     Ok(())
 }
 
@@ -4509,6 +4551,8 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
         Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
     };
     tx.looks = looks;
+    // the graphics files as they are now are the settled ones
+    crate::modules::mapnewsdl::hold_graphics(zone);
     if let Err(e) = store::write_journal(&p, &journal) {
         return fail(
             zone,
@@ -4536,7 +4580,6 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     arenaman::reload_config(zone);
     let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
     packsettings::reload(zone, &stores);
-    reload_graphics(zone, writes.iter().map(|(path, _)| path.as_path()));
     if let Err(e) = changed {
         let e = OpError::internal(STAGE, e);
         return roll_back(zone, &p, &tx, &journal, e, finish);
@@ -4770,6 +4813,9 @@ fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish
     let gone = store::delete_journal(p);
     match &gone {
         Ok(()) => {
+            // past rolling back: arenas serve the graphics files as written
+            // now, and live swaps send what changed (zone-link, Live swap)
+            crate::modules::mapnewsdl::settle_graphics(zone);
             for d in remove_after {
                 if let Err(e) = store::remove_dir(d) {
                     tracing::warn!(target: "features", dir = %d.display(), "can't delete an old feature folder: {e}");
@@ -4850,36 +4896,11 @@ pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<(
     sync_grants(zone, &store::read_records(p)?);
     arenaman::reload_config(zone);
     packsettings::reload(zone, stores);
-    reload_graphics(zone, j.snapshot.iter().map(|s| s.path.as_path()));
-    store::delete_journal(p)
-}
-
-/// Each running arena whose graphics file is among `paths`, written or
-/// removed, reads its level files again, so a player who enters it from
-/// now on gets the file as it is (zone-link 0.29.0).
-fn reload_graphics<'a>(zone: &mut Zone, paths: impl Iterator<Item = &'a Path>) {
-    let dirs: BTreeSet<&Path> = paths
-        .filter(|path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| graphics::is_reserved(n) && n.ends_with(".lvz"))
-        })
-        .filter_map(Path::parent)
-        .collect();
-    if dirs.is_empty() {
-        return;
-    }
-    let names: Vec<String> = zone
-        .arenas
-        .iter()
-        .map(|a| a.name.clone())
-        .filter(|n| {
-            gfx_dir(zone, &crate::arena::basename(n)).is_some_and(|d| dirs.contains(d.as_path()))
-        })
-        .collect();
-    for n in names {
-        crate::modules::mapnewsdl::reload_arena(zone, &n);
-    }
+    store::delete_journal(p)?;
+    // nothing is left to roll back: the graphics files as put back are
+    // settled, and an arena whose files differ reads them again
+    crate::modules::mapnewsdl::settle_graphics(zone);
+    Ok(())
 }
 
 fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, finish: Done<()>) {
@@ -5434,6 +5455,8 @@ pub fn recover(zone: &mut Zone) {
     // enters: unless the zone is blocked now
     if !store::is_blocked(&p) {
         start_zone_packs(zone, &p);
+        // the graphics files as recovery left them are settled
+        crate::modules::mapnewsdl::settle_graphics(zone);
     }
 }
 
@@ -5505,6 +5528,8 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
     };
     store::clear_blocked(&p)
         .map_err(|e| OpError::internal(None, format!("can't clear blocked: {e}")))?;
+    // no journal is left: the graphics files on disk are settled
+    crate::modules::mapnewsdl::settle_graphics(zone);
     // the host's holds too: a features module reloaded while blocked has
     // none of its own on record (only this store holds modules)
     let mut held = zone
@@ -5655,4 +5680,36 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfSource, MemSource};
+
+    /// A file the install would remove is skipped: the search goes on to the
+    /// next place on the path, where `inner` alone would have found it.
+    #[test]
+    fn rendered_find_skips_a_file_the_install_removes() {
+        let inner = MemSource::new([
+            ("arenas/turf/arena.conf", "[Misc]\n"),
+            ("conf/arena.conf", "[Misc]\n"),
+        ]);
+        let root = Path::new("/zone");
+        let src = Rendered {
+            inner: &inner,
+            root,
+            files: BTreeMap::from([(root.join("arenas/turf/arena.conf"), None)]),
+        };
+        let repls = [('b', "turf"), ('n', "arena.conf")];
+        assert_eq!(
+            src.find(crate::config::search::CONFIG_SEARCH_PATH, &repls),
+            Some(PathBuf::from("conf/arena.conf"))
+        );
+        assert_eq!(src.read(Path::new("arenas/turf/arena.conf")), None);
+        // and with nothing later on the path, nothing is found
+        let only = "arenas/%b/%n";
+        assert_eq!(src.find(only, &repls), None);
+        assert!(inner.find(only, &repls).is_some());
+    }
 }
