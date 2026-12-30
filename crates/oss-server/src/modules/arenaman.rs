@@ -737,6 +737,9 @@ pub fn send_arena_response(zone: &mut Zone, player: PlayerId) {
         let mut buf = Vec::with_capacity(1);
         EnteringArena {}.encode(&mut buf);
         zone.send(player, &buf, SendFlags::RELIABLE);
+        // counts the stay, and catches a granted client up on graphics
+        // files that changed since its files were taken
+        super::level_swap::entered(zone, player, arena);
         let spawn = zone
             .players
             .get_mut(player)

@@ -1308,6 +1308,231 @@ fn a_brick_past_its_time_is_not_a_wall() {
     assert_eq!(h.seen(), vec![Check::Wall], "past its time");
 }
 
+/// Where a brick warp lands: the arena's spawn area, tile (300, 300) with
+/// radius 20, pixel (4800, 4800).
+const SPAWN: (i16, i16) = (4800, 4800);
+
+/// A ship on team 1 sits at pixel (4000, 4000), tile (250, 250); a brick for
+/// team `brick_freq` drops across column `column`, rows 200..=300; the
+/// client then reports the ship at `to` with the flash bit and its energy
+/// as it was, the brick warp clients do. The findings.
+fn brick_warp(brick_freq: i16, column: i32, to: (i16, i16)) -> Vec<Check> {
+    brick_warp_after(brick_freq, column, to, None)
+}
+
+/// [`brick_warp`], with the brick dropped `old` ticks before the ship's
+/// first packet instead of just before the jump, if given.
+fn brick_warp_after(brick_freq: i16, column: i32, to: (i16, i16), old: Option<u64>) -> Vec<Check> {
+    brick_warp_with(Warp {
+        brick_freq,
+        column,
+        to,
+        old,
+        ..Warp::default()
+    })
+}
+
+/// A brick warp as [`brick_warp`] makes it, with more to vary.
+struct Warp {
+    brick_freq: i16,
+    column: i32,
+    to: (i16, i16),
+    /// The brick drops this many ticks before the ship's first packet,
+    /// instead of between its last two.
+    old: Option<u64>,
+    /// Where the ship is, and its velocity (pixels per 10 s), in its last
+    /// packet before the jump.
+    x: i16,
+    x_speed: i16,
+    y_speed: i16,
+    /// Ticks the ship's packets stop for after its last one, before the
+    /// brick drops.
+    late: u64,
+    /// Ticks from the ship's last packet before the jump to the jump.
+    jump_after: u32,
+    /// The brick's tiles, `(x1, y1, x2, y2)`, if not the column's.
+    tiles: Option<(i32, i32, i32, i32)>,
+}
+
+impl Default for Warp {
+    fn default() -> Self {
+        Warp {
+            brick_freq: 0,
+            column: 250,
+            to: SPAWN,
+            old: None,
+            x: 4000,
+            x_speed: 0,
+            y_speed: 0,
+            late: 0,
+            jump_after: 10,
+            tiles: None,
+        }
+    }
+}
+
+fn brick_warp_with(w: Warp) -> Vec<Check> {
+    let mut h = H::with_map(
+        "Enabled = 1\nCooldown = 0\n",
+        "[General]\nMap = test.lvl\n[Brick]\nCountBricksAsWalls = 1\nBrickTime = 100000\n\
+         [Warbird]\nPortalMax = 0\nInitialPortal = 0\n\
+         [Spawn]\nTeam0-X = 300\nTeam0-Y = 300\nTeam0-Radius = 20\n\
+         Team1-X = 300\nTeam1-Y = 300\nTeam1-Radius = 20\n",
+        Some(Vec::new()),
+    );
+    let p = h.player("alice");
+    set_freq(&mut h, p, 1);
+    let a = arena_of(&h, p);
+    let seg = w.tiles.unwrap_or((w.column, 200, w.column, 300));
+    if let Some(old) = w.old {
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
+        h.tick(old);
+    }
+    // a ship's first packets on a team are not judged
+    let t = h.t as u32;
+    h.send_pos(p, t, w.x, 4000, 0, 1000, 0, 0);
+    h.tick(10);
+    h.send_pos(p, t + 10, w.x, 4000, 0, 1000, 0, 0);
+    h.tick(10);
+    let mut buf = Vec::new();
+    C2SPosition {
+        time: t + 20,
+        x: w.x,
+        y: 4000,
+        x_speed: w.x_speed,
+        y_speed: w.y_speed,
+        energy: 1000,
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.zone.handle_packet(p, &buf);
+    h.lo.collect(&mut h.zone);
+    h.tick(w.late);
+    if w.old.is_none() {
+        oss_server::modules::bricks::drop_brick(&mut h.zone, a, w.brick_freq, seg);
+    }
+    h.tick(w.jump_after.into());
+    h.flash_pos(p, t + 20 + w.jump_after, w.to.0, w.to.1, 1000);
+    h.seen()
+}
+
+/// Clients warp a ship of another team that a new brick lands on to a spawn
+/// point, with the flash bit and no change to its energy: that jump is not
+/// a finding and costs no portal. The same jump is a teleport when the
+/// brick is the ship's own team's, when it misses the ship, or when the
+/// ship doesn't come out in a spawn area. A brick older than any client's
+/// round trip warps nobody: a ship found in one got there some other way.
+#[test]
+fn a_brick_dropped_on_an_enemy_ship_warps_it_to_spawn() {
+    assert!(brick_warp(0, 250, SPAWN).is_empty(), "a brick warp");
+    // the ship's radius (14 pixels) reaches into the next column, pixels
+    // 3984..4000, and not the one past it
+    assert!(brick_warp(0, 249, SPAWN).is_empty(), "overlapping its edge");
+    assert_eq!(
+        brick_warp(0, 248, SPAWN),
+        vec![Check::Teleport],
+        "beside it"
+    );
+    assert!(
+        brick_warp_after(0, 250, SPAWN, Some(600)).contains(&Check::Teleport),
+        "an old brick"
+    );
+    // older than this ship's grace (150 ticks with no ping measured) at its
+    // last packet, though younger than the longest grace any ship gets
+    assert!(
+        brick_warp_after(0, 250, SPAWN, Some(180)).contains(&Check::Teleport),
+        "older than the ship's grace"
+    );
+    // a brick dropped long after the ship's last packet is not judged from
+    // where that packet put it
+    assert!(
+        brick_warp_with(Warp {
+            late: 60,
+            ..Warp::default()
+        })
+        .contains(&Check::Teleport),
+        "a brick long after the last packet"
+    );
+    assert_eq!(
+        brick_warp(1, 250, SPAWN),
+        vec![Check::Teleport],
+        "own team's"
+    );
+    assert_eq!(brick_warp(0, 240, SPAWN), vec![Check::Teleport], "missed");
+    assert_eq!(
+        brick_warp(0, 250, (9000, 4000)),
+        vec![Check::Teleport],
+        "not to a spawn"
+    );
+}
+
+/// Clients test the overlap where the ship is when the brick reaches them,
+/// after its last packet: a ship short of the brick at its last packet,
+/// flying into it, is warped and excused; the same ship flying away from it
+/// is not.
+#[test]
+fn a_brick_warp_counts_where_the_ship_flew_after_its_last_packet() {
+    // at x 3970 the ship's box ends at 3984, short of column 250 (pixel
+    // 4000); 2 pixels a tick for the 10 ticks to the jump takes it to 4004
+    let flying = |x_speed| {
+        brick_warp_with(Warp {
+            x: 3970,
+            x_speed,
+            ..Warp::default()
+        })
+    };
+    assert!(flying(2000).is_empty(), "flying into it");
+    assert_eq!(flying(-2000), vec![Check::Teleport], "flying away");
+    assert_eq!(flying(0), vec![Check::Teleport], "sitting short of it");
+}
+
+/// The ship is flown on from its last packet only as fast as an honest
+/// ship can report, only along its path, and for at most 30 ticks.
+#[test]
+fn a_brick_warp_flies_the_ship_on_only_as_far_as_it_honestly_could() {
+    // a claimed 32000 (320 pixels in the 10 ticks) toward a brick at column
+    // 260, 176 pixels past the ship's box: a warbird reports at most about
+    // 5 pixels a tick
+    let claimed = brick_warp_with(Warp {
+        x: 3970,
+        x_speed: 32000,
+        column: 260,
+        ..Warp::default()
+    });
+    assert!(claimed.contains(&Check::Teleport), "{claimed:?}");
+    // diagonally up and right, 2 pixels a tick each way, past a one-tile
+    // brick at (250, 250): its box reaches x 4000 only from the 8th tick,
+    // by which time it has risen above y 4000, so only the corner of the
+    // path's bounding box touches the tile
+    let diagonal = |tiles| {
+        brick_warp_with(Warp {
+            x: 3970,
+            x_speed: 2000,
+            y_speed: -2000,
+            tiles: Some(tiles),
+            ..Warp::default()
+        })
+    };
+    assert_eq!(
+        diagonal((250, 250, 250, 250)),
+        vec![Check::Teleport],
+        "a corner off the path"
+    );
+    assert!(
+        diagonal((250, 249, 250, 249)).is_empty(),
+        "a tile on the path"
+    );
+    // half a pixel a tick: 16 pixels to the brick takes 32 ticks, and the
+    // jump comes 40 after the last packet
+    let slow = brick_warp_with(Warp {
+        x: 3970,
+        x_speed: 500,
+        jump_after: 40,
+        ..Warp::default()
+    });
+    assert!(slow.contains(&Check::Teleport), "{slow:?}");
+}
+
 /// Sets `[Brick] CountBricksAsWalls` in `p`'s arena and tells the arena.
 fn set_bricks_as_walls(h: &mut H, p: PlayerId, on: bool) {
     let arena = arena_of(h, p);

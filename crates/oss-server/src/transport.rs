@@ -46,7 +46,7 @@ use oss_net::{
 };
 
 use crate::modules::core as core_mod;
-use crate::net::{DatagramIo, ListenSpec, Listeners, Transport};
+use crate::net::{DatagramIo, ListenSpec, Listeners, SizedSent, Transport};
 use crate::player::{ClientKind, PlayerId};
 use crate::registry::Owner;
 use crate::zone::Zone;
@@ -258,6 +258,9 @@ pub struct SubspaceTransport {
     listeners: Vec<ListenSpec>,
     last_lag: u64,
     syncs: SyncSnapshots,
+    /// Tagged sized transfers on their way, by connection and transfer id:
+    /// the player and the tag to raise [`SizedSent`] with.
+    tagged: HashMap<(Endpoint, u64), (PlayerId, u64)>,
 }
 
 impl SubspaceTransport {
@@ -321,6 +324,7 @@ impl SubspaceTransport {
             kinds: HashMap::new(),
             players: HashMap::new(),
             addrs: HashMap::new(),
+            tagged: HashMap::new(),
             listeners: Listeners::of(zone),
             last_lag: 0,
             syncs: SyncSnapshots::default(),
@@ -396,7 +400,13 @@ impl SubspaceTransport {
                         zone.handle_packet(pid, &p);
                     }
                 }
+                Event::SizedSent(id) | Event::SizedCancelled(id) => {
+                    if let Some((player, token)) = self.tagged.remove(&(addr, id)) {
+                        zone.fire(&SizedSent { player, token });
+                    }
+                }
                 Event::Disconnected(reason) => {
+                    self.tagged.retain(|(a, _), _| *a != addr);
                     self.kinds.remove(&addr);
                     self.syncs.forget(&addr);
                     if let Some(pid) = self.players.remove(&addr) {
@@ -482,11 +492,14 @@ impl Transport for SubspaceTransport {
                 touched.insert(*addr);
             }
         }
-        for (to, data) in out.sized() {
+        for (i, (to, data)) in out.sized().iter().enumerate() {
             if let Some(addr) = self.addrs.get(to)
                 && let Some(c) = self.server.connection_mut(addr)
             {
-                c.send_sized(data.to_vec());
+                let id = c.send_sized(data.to_vec());
+                if let Some(token) = out.sized_tag(i) {
+                    self.tagged.insert((*addr, id), (*to, token));
+                }
                 touched.insert(*addr);
             }
         }
