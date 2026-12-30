@@ -513,12 +513,12 @@ pub fn may_caps(
             Verdict::of(cap(r, "arena_settings", false) || features)
         }
         // zone-link 0.41.0: also zonelink_arenas zone-wide, except on a zone
-        // arena (no record), where only zonelink_features or the
-        // capability there will do
+        // arena (no record, or only a declined one), where only
+        // zonelink_features or the capability there will do
         "arena_zone_packs" | "set_arena_zone_pack" => Verdict::of(
             cap(r, "arena_settings", false)
                 || features
-                || (staff && book.records.contains_key(&arena)),
+                || (staff && book.owner_record(&arena).is_some()),
         ),
         "set_arena_map" | "add_arena_file" | "remove_arena_file" | "set_arena_pack"
         | "set_arena_npc_pack" => Verdict::of(cap(r, "arena_upload", false) || staff),

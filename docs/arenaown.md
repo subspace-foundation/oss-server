@@ -731,10 +731,13 @@ it needs `look` on `[Arenas] OwnerWrites`, for staff too.
   `zonelink_arenas` or `zonelink_features`. With `dry_run` it answers the
   changes it would make and the values it would refuse, and writes
   nothing.
-- Who may: an owner, a co-moderator of an active arena (as for
-  `set_arena_settings`), or staff with global `zonelink_arenas` or
-  `zonelink_features`. Staff with `zonelink_features` set the look of a
-  zone arena (one with no owner record) too.
+- Who may: anyone holding `arena_settings` in the arena, which is the
+  owner, a co-moderator of an active arena (as for `set_arena_settings`),
+  a zone-wide `smod` or `mod`, or staff listed for that arena; or staff
+  with global `zonelink_arenas` or `zonelink_features`. On a zone arena
+  (one with no owner record, or only a declined one) global
+  `zonelink_arenas` is not enough: there it takes `zonelink_features`, or
+  `arena_settings` in that arena.
 - An arena whose name ends in a digit, other than the public arena `0`, is
   refused (`name_refused`): it reads its base name's configuration.
 - A write is one config change, audited under the pack's id, counted

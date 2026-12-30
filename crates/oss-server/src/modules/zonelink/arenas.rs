@@ -532,10 +532,10 @@ pub enum Target<'b> {
 /// The arena `name` as the ops that take a zone arena see it; `None` when
 /// it neither has a record nor exists (`not_found`, at step 5).
 pub fn target<'b>(book: &'b Book, world: &mut dyn ArenaWorld, name: &str) -> Option<Target<'b>> {
-    let record = book.records.get(name);
-    if let Some(r) = record.filter(|r| r.state != State::Declined) {
+    if let Some(r) = book.owner_record(name) {
         return Some(Target::Record(r));
     }
+    let record = book.records.get(name);
     if world.exists(name) {
         return Some(Target::Zone);
     }
@@ -543,6 +543,15 @@ pub fn target<'b>(book: &'b Book, world: &mut dyn ArenaWorld, name: &str) -> Opt
 }
 
 impl Book {
+    /// The arena `name`'s record when it has an owner's record: one that is
+    /// not declined. An existing arena without one is a zone arena
+    /// ([`target`]), which only staff run.
+    pub fn owner_record(&self, name: &str) -> Option<&Record> {
+        self.records
+            .get(name)
+            .filter(|r| r.state != State::Declined)
+    }
+
     /// `player`'s (lower case) limit (0.21.0): `None` for staff, who have
     /// none; otherwise their own limit, or else `PerPlayer`.
     pub fn limit(&self, world: &mut dyn ArenaWorld, policy: &Policy, player: &str) -> Option<u32> {
@@ -1273,11 +1282,7 @@ pub fn answer(
             }
             // 2. no record but a declined one: an owned arena changes
             // owner with transfer_arena
-            if book
-                .records
-                .get(&name)
-                .is_some_and(|r| r.state != State::Declined)
-            {
+            if book.owner_record(&name).is_some() {
                 return fail(
                     "wrong_state",
                     "That arena has an owner's record already: transfer it instead.",

@@ -1759,6 +1759,45 @@ fn zone_packs_owner_vectors() {
     run_all(cases, 30);
 }
 
+/// zone-link 0.41.0: an arena that exists with only a declined record is a
+/// zone arena, where zone-wide `zonelink_arenas` alone may neither read nor
+/// set zone pack looks. The two `zonelink_arenas` cases on the zone arena
+/// `pub`, run again with a declined record for it.
+#[test]
+fn a_declined_record_leaves_a_zone_arena_to_zonelink_features() {
+    let ids = [
+        "zone-packs-owner-zone-arena-read-arenas-staff",
+        "zone-packs-owner-zone-arena-set-arenas-staff",
+    ];
+    let mut cases: Vec<Value> = load("zone-packs-owner")
+        .into_iter()
+        .filter(|c| c["id"].as_str().is_some_and(|id| ids.contains(&id)))
+        .collect();
+    assert_eq!(cases.len(), 2);
+    let declined = json!({
+        "name": "pub",
+        "owner": "pub asker",
+        "state": "declined",
+        "template": "default",
+        "pitch": "A busy square.",
+        "reason": "Name kept for the zone."
+    });
+    for c in &mut cases {
+        for path in ["/input/records", "/expect/ok/after/records"] {
+            let list = c
+                .pointer_mut(path)
+                .and_then(Value::as_array_mut)
+                .expect("records");
+            list.push(declined.clone());
+            list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        }
+        grouped_stores(&mut c["expect"]["ok"]["after"]["stores"]);
+        let code = c["expect"]["ok"]["frames"][0]["error"]["code"].clone();
+        assert_eq!(code, "forbidden");
+    }
+    run_all(cases, 2);
+}
+
 /// An expected `stores` as this server keeps them: it groups arenas by base
 /// name, so an arena whose name ends in digits (`duel2`) loads its base
 /// name's configuration and wears its store (zone-link 0.44.0, Numbered
