@@ -7,6 +7,18 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Built against oss-core d9d551d** (oss-server#653). The new oss-core brings:
+  - in an arena running several NPC packs, a title or look that a second
+    pack's quest grants is now that pack's reward of the id, not the first
+    pack's (npc 0.36.0). A banner named by a bare key still comes from the
+    first pack's rewards (subspace-extensions#497);
+  - spectators (ship 9) are out of the NPC world (npc 0.35.0);
+  - the damage host call and host loot rolls (npc 0.37.0), which no module
+    can make yet (oss-server#649);
+  - the `CUE` message and the `pack_cues` capability (extension-packet
+    0.20.0), which the server doesn't grant yet (oss-server#663).
+
+  No server code change was needed.
 - **Graphics files: one plan for every folder, and the public arenas'
   folder counts while no public arena runs** (oss-server#589). After a
   feature change settles, the zone works out every arena folder's graphics
