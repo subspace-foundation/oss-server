@@ -293,6 +293,18 @@ impl Tap {
         }
     }
 
+    /// A copy of `grid` with default settings, for the world's tests.
+    #[cfg(test)]
+    pub(super) fn for_test(grid: Arc<TileGrid>) -> Tap {
+        Tap::of_grid(grid, ArenaSettings::default())
+    }
+
+    /// The copy's tile at (`x`, `y`), for the world's tests.
+    #[cfg(test)]
+    pub(super) fn tile(&self, x: i32, y: i32) -> u8 {
+        self.sim.map.get(x, y)
+    }
+
     /// A copy of the arena whose grid is `grid`.
     fn of_grid(grid: Arc<TileGrid>, settings: ArenaSettings) -> Tap {
         Tap {
@@ -309,7 +321,10 @@ impl Tap {
     /// `bricks`, into the copy (see [`Tap`] for how bricks are placed).
     /// The grid costs nothing while it is the one the copy has (a pointer
     /// compare); after it changed, the tiles that changed are written in,
-    /// but not the bricks drawn in it, which come from `bricks`.
+    /// but not the bricks drawn in it, which come from `bricks`. A change
+    /// to or from the brick tile on a tile no brick covers (one the bricks
+    /// module neither lists now nor the copy still holds) is another
+    /// module's `set_tile`, and is written in too (oss-server#672).
     pub fn sync(&mut self, grid: &Arc<TileGrid>, bricks: &LiveBricks) {
         if !Arc::ptr_eq(&self.grid, grid) {
             // Both are 1024x1024. A row at a time, so the rows a brick
@@ -324,14 +339,28 @@ impl Tap {
                     continue;
                 }
                 for (x, (&was, &is)) in a.iter().zip(b).enumerate() {
-                    if was != is && was != TILE_BRICK && is != TILE_BRICK {
-                        self.sim.map.set(x as i32, y as i32, is);
+                    if was == is {
+                        continue;
+                    }
+                    let (x, y) = (x as i32, y as i32);
+                    if (was != TILE_BRICK && is != TILE_BRICK) || !self.brick_covers(bricks, x, y) {
+                        self.sim.map.set(x, y, is);
                     }
                 }
             }
             self.grid = Arc::clone(grid);
         }
         self.place_bricks(bricks);
+    }
+
+    /// Whether tile (`x`, `y`) is one of a brick's: a live one of
+    /// `bricks`, or one the copy still holds (as a brick that expired or
+    /// was lifted since the last sync is cleared from the grid).
+    fn brick_covers(&self, bricks: &LiveBricks, x: i32, y: i32) -> bool {
+        let on = |b: &Brick| {
+            brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into()).any(|c| c == (x, y))
+        };
+        bricks.live.iter().any(on) || self.held.iter().any(|h| on(&h.brick))
     }
 
     /// Brings the copy's bricks up to `bricks`. Nothing is done while the
@@ -1338,6 +1367,43 @@ mod tests {
 
         here.do_brick(false, 65, 60, 65, 65);
         tap.sync(&here.grid, &at(&[], 30));
+        assert_eq!(struck_east(&mut tap), vec![1], "lifted");
+    }
+
+    /// A brick tile another module sets with `set_tile` on a tile no brick
+    /// covers reaches the copy, both ways; a listed brick's drawn tiles
+    /// still come from the brick list, not the grid (oss-server#672).
+    #[test]
+    fn an_unlisted_brick_tile_reaches_the_copy() {
+        use super::super::super::mapdata::ArenaMap;
+        let mut here = ArenaMap::from_bytes(&[]);
+        let mut tap = Tap::of_grid(here.grid.clone(), ArenaSettings::default());
+        assert_eq!(struck_east(&mut tap), vec![1], "open");
+
+        // set_tile draws the wall's tiles as brick tiles, no brick listed
+        for y in 60..=65 {
+            here.set_tile(65, y, TILE_BRICK);
+        }
+        tap.sync(&here.grid, &at(&[], 20));
+        assert!(
+            struck_east(&mut tap).is_empty(),
+            "the unlisted brick tiles block it"
+        );
+        for y in 60..=65 {
+            here.set_tile(65, y, 0);
+        }
+        tap.sync(&here.grid, &at(&[], 30));
+        assert_eq!(struck_east(&mut tap), vec![1], "cleared again");
+
+        // a listed brick of the NPCs' own team: drawn in the grid, but the
+        // copy places it by team, so the NPC's shot passes, as today
+        let own = [live(0, 9999, WALL, 40)];
+        here.do_brick(true, 65, 60, 65, 65);
+        tap.sync(&here.grid, &at(&own, 50));
+        assert_eq!(struck_east(&mut tap), vec![1], "the NPC's own listed brick");
+        // lifted: the grid clears it and the copy holds nothing there
+        here.do_brick(false, 65, 60, 65, 65);
+        tap.sync(&here.grid, &at(&[], 60));
         assert_eq!(struck_east(&mut tap), vec![1], "lifted");
     }
 
