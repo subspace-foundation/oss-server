@@ -3847,6 +3847,25 @@ pub fn runs_owner_scripts(zone: &Zone) -> bool {
     key(zone).is_some()
 }
 
+/// What `?ownerscripts` holds stopped: the zone's owner scripts, and the
+/// arenas named one by one (lower case), each with whether zone-wide staff
+/// stopped it (then only zone-wide staff may restart it). It only stops
+/// scripts, never runs one that anything else keeps off, and it is not
+/// kept: a restart goes back to the configuration (`[Arenas] OwnerScripts`).
+#[derive(Default)]
+struct OwnerSwitch {
+    zone_off: bool,
+    arenas_off: BTreeMap<String, bool>,
+}
+
+/// Whether `?ownerscripts` holds the owner scripts of the arena `name`
+/// stopped: for the whole zone, or for that arena.
+pub fn owner_scripts_switched_off(zone: &Zone, name: &str) -> bool {
+    zone.res
+        .get::<OwnerSwitch>()
+        .is_some_and(|s| s.zone_off || s.arenas_off.contains_key(&name.to_ascii_lowercase()))
+}
+
 /// Whether owner scripts are on for the zone, and `ScriptStoreMaxBytes`.
 fn owner_policy(zone: &Zone) -> (bool, u64) {
     let (p, _) = crate::modules::arenaown::owner_policy(zone);
@@ -3961,7 +3980,7 @@ fn sync_owner_with(zone: &mut Zone, arena: ArenaId, on: bool, max: u64) {
         zl.owner_runs.get(&arena).and_then(|r| r.folder.clone())
     })
     .flatten();
-    let may = on && record_lets_run(zone, &name);
+    let may = on && !owner_scripts_switched_off(zone, &name) && record_lets_run(zone, &name);
     // (script, sha256), `game` first, at most the most an arena keeps (a
     // file edited by hand may hold more)
     let mut want: Vec<(String, String)> = Vec::new();
@@ -5409,13 +5428,17 @@ fn cmd_reload(zone: &mut Zone, inv: &Invocation<'_>) {
 fn cmd_status(zone: &mut Zone, inv: &Invocation<'_>) {
     let Some(arena) = inv.arena else { return };
     let Some(k) = key(zone) else { return };
-    let lines: Vec<String> = ZONES.with(|z| {
+    let mut lines: Vec<String> = ZONES.with(|z| {
         let z = z.borrow();
         let Some(mods) = z.get(&k).and_then(|zl| zl.arenas.get(&arena)) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for (name, r) in mods {
+            if owner_script_of(name).is_some() {
+                // listed with the arena's owner scripts, below
+                continue;
+            }
             let state = match r.engine.disabled() {
                 _ if r.engine.is_running() => "running".to_owned(),
                 Some(f) => format!("stopped ({})", f.class),
@@ -5435,12 +5458,278 @@ fn cmd_status(zone: &mut Zone, inv: &Invocation<'_>) {
         }
         out
     });
+    for (script, state, error) in owner_script_states(zone, arena) {
+        lines.push(format!("owner script {script}: {state}"));
+        if let Some(e) = error {
+            lines.push(format!("  last error: {e}"));
+        }
+    }
     if lines.is_empty() {
-        chat::message(zone, inv.sender, "No Lua modules in this arena.");
+        chat::message(
+            zone,
+            inv.sender,
+            "No Lua modules or owner scripts in this arena.",
+        );
     }
     for l in lines {
         chat::message(zone, inv.sender, &l);
     }
+}
+
+/// `arena`'s owner scripts, `game` first: each one's name, its state as
+/// zone-link gives it (`running`, `off`, `disabled`, `failed`, `stopped`)
+/// and its last error while it is loaded. Empty when the arena keeps none,
+/// or its scripts can't be read now.
+fn owner_script_states(zone: &Zone, arena: ArenaId) -> Vec<(String, &'static str, Option<String>)> {
+    let Some(name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
+        return Vec::new();
+    };
+    let Some(dir) = with_lua(zone, |zl| {
+        zl.owner_runs.get(&arena).and_then(|r| r.folder.clone())
+    })
+    .flatten() else {
+        return Vec::new();
+    };
+    if !owner_folder_read(zone, &dir) {
+        return Vec::new();
+    }
+    let (on, _) = owner_policy(zone);
+    let on = on && !owner_scripts_switched_off(zone, &name);
+    with_lua(zone, |zl| {
+        let Some(f) = zl.owner_folders.get(&dir) else {
+            return Vec::new();
+        };
+        let mods = zl.arenas.get(&arena);
+        f.scripts
+            .ordered()
+            .into_iter()
+            .map(|x| {
+                let run = mods.and_then(|m| m.get(&format!("@{}", x.script)));
+                let state = if run.is_some_and(|r| r.engine.is_running()) {
+                    "running"
+                } else {
+                    crate::modules::zonelink::scripts::state(x, on, false)
+                };
+                // a failed script is no longer loaded: its reason is in the
+                // script log, the error before the zone's "failed to load"
+                let error = run.and_then(|r| r.last_error.clone()).or_else(|| {
+                    if state != "failed" {
+                        return None;
+                    }
+                    let mut own = f.scripts.log.iter().rev().filter(|l| l.script == x.script);
+                    let last = own.next()?;
+                    if last.line == "stopped: it failed to load"
+                        && let Some(before) = own.next()
+                    {
+                        return Some(before.line.clone());
+                    }
+                    Some(last.line.clone())
+                });
+                (x.script.clone(), state, error)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+const OWNERSCRIPTS_USAGE: &str =
+    "Use ?ownerscripts, ?ownerscripts off|on, or ?ownerscripts off|on <arena>.";
+
+/// The capability `?ownerscripts` needs, as it was sent: `privcmd_…` when
+/// sent privately, else `cmd_…`. A private send to a player in another
+/// arena, which the command check takes as `rprivcmd_…` there, needs
+/// `privcmd_…` here too.
+fn ownerscripts_cap(inv: &Invocation<'_>) -> String {
+    use crate::commands::Target;
+    let prefix = match inv.target {
+        Target::Player(_) | Target::Freq(..) => "privcmd",
+        _ => "cmd",
+    };
+    format!("{prefix}_{}", inv.name)
+}
+
+/// Whether the sender's zone-wide or session group has `cap`: the zone-wide
+/// forms of `?ownerscripts`, other arenas and the listing need it, since a
+/// group given for one arena only covers that arena. Without a capability
+/// manager everything is allowed, as for every command.
+fn zone_staff(zone: &mut Zone, sender: PlayerId, cap: &str) -> bool {
+    use crate::modules::capman::{self, Counted};
+    if zone.iface::<dyn Capabilities>().is_none() {
+        return true;
+    }
+    capman::counted_groups_of(zone, sender)
+        .into_iter()
+        .filter(|(_, c)| matches!(c, Counted::ZoneWide | Counted::Session))
+        .any(|(g, _)| capman::group_has_cap(zone, &g, cap))
+}
+
+/// Whether the sender has `cap` in the arena they are in and it is `arena`:
+/// an arena's own staff may stop and restart its owner scripts.
+fn arena_staff_here(zone: &mut Zone, inv: &Invocation<'_>, arena: &str, cap: &str) -> bool {
+    let here = inv
+        .arena
+        .and_then(|a| zone.arenas.get(a))
+        .is_some_and(|a| a.name.eq_ignore_ascii_case(arena));
+    here && zone
+        .iface::<dyn Capabilities>()
+        .is_none_or(|cm| cm.has_capability(zone, inv.sender, cap))
+}
+
+const OWNERSCRIPTS_ZONE_ONLY: &str = "That needs ?ownerscripts in your zone-wide group; an arena's staff may stop or restart only the owner scripts of the arena they are in, with ?ownerscripts off|on <arena>; ?luastatus lists that arena's.";
+
+/// `?ownerscripts [off|on [arena]]`: stops every owner script in the zone,
+/// or one arena's, until `on` or a restart; alone, lists them.
+fn cmd_ownerscripts(zone: &mut Zone, inv: &Invocation<'_>) {
+    let mut words = inv.params.split_whitespace();
+    let what = words.next().map(str::to_ascii_lowercase);
+    let arena = words.next().map(str::to_ascii_lowercase);
+    if words.next().is_some() {
+        chat::message(zone, inv.sender, OWNERSCRIPTS_USAGE);
+        return;
+    }
+    let cap = ownerscripts_cap(inv);
+    let zone_wide = zone_staff(zone, inv.sender, &cap);
+    let on = match what.as_deref() {
+        None => {
+            if !zone_wide {
+                chat::message(zone, inv.sender, OWNERSCRIPTS_ZONE_ONLY);
+                return;
+            }
+            for l in owner_listing(zone) {
+                chat::message(zone, inv.sender, &l);
+            }
+            return;
+        }
+        Some("off") => false,
+        Some("on") => true,
+        Some(_) => {
+            chat::message(zone, inv.sender, OWNERSCRIPTS_USAGE);
+            return;
+        }
+    };
+    if let Some(a) = &arena
+        && crate::modules::arenaman::clean_arena_name(a) != *a
+    {
+        chat::message(zone, inv.sender, &format!("{a} is not an arena name."));
+        return;
+    }
+    let may = zone_wide
+        || arena
+            .as_deref()
+            .is_some_and(|a| arena_staff_here(zone, inv, a, &cap));
+    if !may {
+        chat::message(zone, inv.sender, OWNERSCRIPTS_ZONE_ONLY);
+        return;
+    }
+    let by = zone
+        .players
+        .get(inv.sender)
+        .map(|p| p.name.clone())
+        .unwrap_or_default();
+    let sw = zone.res.get_or_default::<OwnerSwitch>();
+    if let Some(a) = &arena
+        && on
+        && !zone_wide
+        && sw.arenas_off.get(a) == Some(&true)
+    {
+        let r = format!(
+            "Zone-wide staff stopped the owner scripts of {a}: only they may restart them."
+        );
+        chat::message(zone, inv.sender, &r);
+        return;
+    }
+    let mut taken_over = false;
+    let changed = match &arena {
+        None => std::mem::replace(&mut sw.zone_off, !on) == on,
+        Some(a) if on => sw.arenas_off.remove(a).is_some(),
+        // a stop already there becomes zone-wide staff's if they repeat it
+        Some(a) => match sw.arenas_off.get_mut(a) {
+            Some(by_zone) => {
+                taken_over = zone_wide && !*by_zone;
+                *by_zone |= zone_wide;
+                false
+            }
+            None => {
+                sw.arenas_off.insert(a.clone(), zone_wide);
+                true
+            }
+        },
+    };
+    let zone_still_off = sw.zone_off;
+    let still: Vec<String> = sw.arenas_off.keys().cloned().collect();
+    let reply = match (&arena, on, changed) {
+        (None, false, true) => "Owner scripts are stopped in every arena until ?ownerscripts on or the zone restarts. To keep them off, set [Arenas] OwnerScripts = off.".to_owned(),
+        (None, false, false) => "Owner scripts are already stopped in every arena.".to_owned(),
+        (None, true, true) if still.is_empty() => "Owner scripts may run again, where nothing else keeps them off.".to_owned(),
+        (None, true, true) => format!("Owner scripts may run again, where nothing else keeps them off. Still stopped one by one: {}.", still.join(", ")),
+        (None, true, false) => "?ownerscripts had not stopped owner scripts for the zone.".to_owned(),
+        (Some(a), false, true) => format!("Owner scripts are stopped in {a} until ?ownerscripts on {a} or the zone restarts."),
+        (Some(a), false, false) if taken_over => format!("Owner scripts were already stopped in {a}; now only zone-wide staff may restart them."),
+        (Some(a), false, false) => format!("Owner scripts are already stopped in {a}."),
+        (Some(a), true, true) if zone_still_off => format!("?ownerscripts no longer stops {a} on its own, but the zone-wide stop still holds."),
+        (Some(a), true, true) => format!("Owner scripts may run again in {a}, where nothing else keeps them off."),
+        (Some(a), true, false) if zone_still_off => format!("?ownerscripts had not stopped {a} on its own; the zone-wide stop still holds."),
+        (Some(a), true, false) => format!("?ownerscripts had not stopped the owner scripts of {a}."),
+    };
+    if taken_over && let Some(a) = arena.as_deref() {
+        tracing::warn!(target: "lua", by = %by, arena = %a, "owner scripts' stop in the arena taken over by zone-wide staff with ?ownerscripts");
+    }
+    if changed {
+        let what = if on { "allowed again" } else { "stopped" };
+        match arena.as_deref() {
+            Some(a) => {
+                tracing::warn!(target: "lua", by = %by, arena = %a, "owner scripts {what} in the arena by ?ownerscripts")
+            }
+            None => {
+                tracing::warn!(target: "lua", by = %by, "owner scripts {what} in the zone by ?ownerscripts")
+            }
+        }
+    }
+    for a in zone.arenas.ids() {
+        sync_owner(zone, a);
+    }
+    chat::message(zone, inv.sender, &reply);
+}
+
+/// What `?ownerscripts` alone lists: the configuration's switch, what the
+/// command holds stopped, then each running arena's owner scripts by name.
+fn owner_listing(zone: &Zone) -> Vec<String> {
+    let (on, _) = owner_policy(zone);
+    let mut out = vec![if on {
+        "Owner scripts are on in the configuration.".to_owned()
+    } else {
+        "Owner scripts are off in the configuration ([Arenas] OwnerScripts).".to_owned()
+    }];
+    let (zone_off, arenas_off) = zone
+        .res
+        .get::<OwnerSwitch>()
+        .map(|s| (s.zone_off, s.arenas_off.keys().cloned().collect::<Vec<_>>()))
+        .unwrap_or_default();
+    out.push(match (zone_off, arenas_off.is_empty()) {
+        (true, _) => "?ownerscripts has stopped them in every arena.".to_owned(),
+        (false, true) => "?ownerscripts has stopped none.".to_owned(),
+        (false, false) => format!(
+            "?ownerscripts has stopped them in: {}.",
+            arenas_off.join(", ")
+        ),
+    });
+    let mut arenas: Vec<(String, ArenaId)> =
+        zone.arenas.iter().map(|a| (a.name.clone(), a.id)).collect();
+    arenas.sort();
+    let mut any = false;
+    for (name, id) in arenas {
+        for (script, state, error) in owner_script_states(zone, id) {
+            any = true;
+            out.push(format!("{name} {script}: {state}"));
+            if let Some(e) = error {
+                out.push(format!("  last error: {e}"));
+            }
+        }
+    }
+    if !any {
+        out.push("No running arena has owner scripts.".to_owned());
+    }
+    out
 }
 
 /// The `lua` module.
@@ -5481,8 +5770,17 @@ impl Module for LuaModule {
             me,
             "luastatus",
             None,
-            Some("Lists this arena's Lua modules, their state and last error"),
+            Some("Lists this arena's Lua modules and owner scripts, their state and last error"),
             cmd_status,
+        );
+        zone.add_command(
+            me,
+            "ownerscripts",
+            None,
+            Some(
+                "Args: [off|on [arena]]\nStops every owner script in the zone, or one arena's, until on or a restart; alone, lists them. To keep them off, set [Arenas] OwnerScripts = off",
+            ),
+            cmd_ownerscripts,
         );
         // the wallet and items calls: what a bundle's `ledger>=1` needs
         zone.res

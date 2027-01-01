@@ -866,6 +866,59 @@ every key whose name holds `password`, `passwd`, `secret` or `token`.
   minute; an op that writes and finds the file can't be written first
   fails rather than read it.
 
+### Stopping them
+
+Staff stop owner scripts in the game, at once and without touching the
+configuration:
+
+- `?ownerscripts off` stops every owner script in the zone;
+  `?ownerscripts off <arena>` stops one arena's.
+- `?ownerscripts on` and `?ownerscripts on <arena>` undo those. The zone's
+  `on` doesn't undo an arena's `off`: each is lifted on its own.
+- `?ownerscripts` alone lists the configuration's switch, what the command
+  has stopped, and each running arena's owner scripts with their state
+  (`running`, `off`, `disabled`, `failed`, `stopped`) and last error.
+  `?luastatus` lists the arena's own after its Lua modules.
+
+**It lasts until the zone restarts.** The switch is not kept anywhere: a
+restart goes back to the configuration. To keep owner scripts off, set
+`[Arenas] OwnerScripts = off`; to keep one arena's off, suspend its record
+or have its scripts disabled.
+
+- **It only stops.** `on` lifts only an `off` the command set. It never
+  runs a script that the configuration, the arena's record (suspended,
+  archived or declined) or the script itself (disabled or failed) keeps
+  from running.
+- **Nothing is lost.** Scripts, their data and their `enabled` flags stay
+  as they are, and script writes are still taken; `on` starts what may
+  run. A stopped script gets no further call, as when owner scripts are
+  turned off.
+- **What the link sees.** A stopped script's state is `off` in the script
+  ops' results, as when the configuration turns owner scripts off, so a
+  site needs nothing new. `zone_info`'s `owner_scripts` still gives the
+  configuration's value, since writes are still taken.
+- **Who may.** It needs the capability `cmd_ownerscripts`, which the
+  bundled zone gives `smod` and above (`conf/groupdef.dir/smod`). **The
+  zone-wide forms need a zone-wide group:** `?ownerscripts off`, `on`, an
+  arena other than the one the player is in, and the listing need the
+  capability in the player's zone-wide group (or a group for this session
+  alone). A group that counts only in one arena (the staff list's for
+  it, or the owner's or a co-moderator's group its record gives, if the
+  operator gave those the capability) covers only that arena: its staff
+  may use `?ownerscripts off <arena>` and `?ownerscripts on <arena>` for
+  the arena they are in. That never lifts a zone-wide stop, nor an arena's
+  stop that zone-wide staff set or repeated: only zone-wide staff lift
+  those. Each change is logged, with who made it.
+- An arena is named as the game names it (`duel`, `duel2`, `0`), and a
+  name that isn't one is refused. An arena may be stopped before it runs.
+  It stops that arena only: the public arenas share their scripts, so
+  `?ownerscripts off 0` leaves them running in `1`, `2` and the others;
+  stop each, or the zone.
+- Sent privately, the command needs `privcmd_ownerscripts`, as every
+  command does ([docs/lua.md](lua.md)).
+- `?luastatus` gives an owner script's state and last error; its prints and
+  warnings are in the arena's script log.
+
 ## Owner timers
 
 Since zone-link 0.32.0 an arena may have up to 16 named timers: countdowns
