@@ -794,6 +794,87 @@ fn a_zone_that_cant_keep_up_stops_owner_scripts_first() {
 }
 
 #[test]
+fn an_arena_another_names_as_its_score_group_shares_its_points() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('chat.message', function(p, kind, text) \
+         server.arena_message('added ' .. tostring(score.add(p.pid, 1))) end)\n",
+    );
+    let alice = t.join("Alice");
+    let added = |t: &mut T| {
+        t.texts(alice);
+        t.chat(alice, "score");
+        let heard = t.texts(alice);
+        heard
+            .iter()
+            .find_map(|l| l.strip_prefix("added ").map(|v| v == "true"))
+            .unwrap_or_else(|| panic!("{heard:?}"))
+    };
+    assert!(added(&mut t), "its own points");
+    // another arena, running or not, keeps its points under duel's group
+    let other = t.dir.join("arenas/other");
+    write(
+        &t.dir,
+        "arenas/other/arena.conf",
+        b"[General]\nScoreGroup = duel\n",
+    );
+    t.next_second();
+    assert!(!added(&mut t), "shared within a second");
+    std::fs::remove_dir_all(&other).expect("remove");
+    t.next_second();
+    assert!(added(&mut t), "its own again");
+    // a folder named for a numbered arena is no arena's: duel2 reads duel's
+    write(
+        &t.dir,
+        "arenas/duel2/arena.conf",
+        b"[General]\nScoreGroup = duel\n",
+    );
+    write(
+        &t.dir,
+        "arenas/other/arena.conf",
+        b"[General]\nScoreGroup = league\n",
+    );
+    t.next_second();
+    assert!(added(&mut t), "another group, and a numbered folder");
+    // a private arena's folder counts as any other
+    let private = t.dir.join("arenas/#priv");
+    write(
+        &t.dir,
+        "arenas/#priv/arena.conf",
+        b"[General]\nScoreGroup = duel\n",
+    );
+    t.next_second();
+    assert!(!added(&mut t), "a private arena's folder");
+    std::fs::remove_dir_all(&private).expect("remove");
+    t.next_second();
+    assert!(added(&mut t), "its own once more");
+    // the other arena's file changes to duel's group, keeping its time (a
+    // rewrite within the file system's time resolution); a script that
+    // starts knows at once, with no second gone by
+    let conf = t.dir.join("arenas/other/arena.conf");
+    let then = std::fs::metadata(&conf)
+        .and_then(|m| m.modified())
+        .expect("time");
+    write(
+        &t.dir,
+        "arenas/other/arena.conf",
+        b"[General]\nScoreGroup = duel\n",
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&conf)
+        .and_then(|f| f.set_modified(then))
+        .expect("keep the time");
+    t.set(
+        "game",
+        "on('chat.message', function(p, kind, text) \
+         server.arena_message('added ' .. tostring(score.add(p.pid, 1))) end)\n-- again\n",
+    );
+    assert!(!added(&mut t), "shared from its start");
+}
+
+#[test]
 fn an_owner_script_reads_no_locked_setting() {
     let mut t = T::new();
     // a module the arena names with its pack, which doesn't run (there is

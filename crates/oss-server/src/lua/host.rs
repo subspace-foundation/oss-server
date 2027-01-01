@@ -211,6 +211,11 @@ struct ZoneLua {
     /// When a folder of owner scripts that couldn't be read was last logged
     /// (host ms), so it is logged once a minute, not at every check.
     owner_unreadable: HashMap<PathBuf, u64>,
+    /// Each arena folder's score group as last read ([`score_groups`]).
+    score_folders: HashMap<String, FolderGroup>,
+    /// The zone's score groups and the tick they were read at, so scripts
+    /// starting in one tick read them once.
+    score_groups: Option<(u64, Rc<ScoreGroups>)>,
 }
 
 /// The owner scripts of one arena folder, from its `scripts.json`: the
@@ -277,6 +282,9 @@ struct OwnerRun {
     /// Its scripts' work this second.
     second: super::owner::Second,
     overruns: super::owner::Overruns,
+    /// Whether another arena shares its points, as last worked out
+    /// ([`refresh_points_shared`]); `None` before it first is.
+    points_shared: Option<bool>,
 }
 
 impl ZoneLua {
@@ -712,6 +720,9 @@ struct ArenaView {
     /// Those of `commands` only the arena's owner scripts hold: a zone
     /// module may add them, and its command replaces the script's.
     owner_only_commands: std::collections::BTreeSet<String>,
+    /// Whether another arena shares this one's points, as last worked out
+    /// for its owner scripts ([`refresh_points_shared`]).
+    points_shared: Option<bool>,
     flag_owner: Option<String>,
     regions: Rc<Regions>,
     /// The zone's ledger, if `items` is loaded.
@@ -817,9 +828,190 @@ fn owner_scripts_here(zone: &Zone, arena: ArenaId) -> bool {
 /// (its `fill_in_ag` rule), whether or not another arena of the group is
 /// running. Without one, the group is the base name, which only the
 /// arena's numbered copies (`foo`, `foo2`) have: the same arena and owner,
-/// so not shared.
+/// so not shared, unless another arena names that base name as its group
+/// ([`points_shared_in`]).
 pub fn points_shared(name: &str, score_group: Option<&str>) -> bool {
     score_group.is_some_and(|g| g != crate::arena::basename(name))
+}
+
+/// Each score group, with the base names of the arenas in it.
+pub type ScoreGroups = HashMap<String, BTreeSet<String>>;
+
+/// An arena folder's `arena.conf` as [`score_groups`] last read it.
+#[derive(Default)]
+struct FolderGroup {
+    /// The files it was read from, each with its [`folder_stamp`] then.
+    sources: Vec<(PathBuf, FolderStamp)>,
+    /// Its `General:ScoreGroup`.
+    group: Option<String>,
+}
+
+/// A file's modification time and a hash of what it holds.
+type FolderStamp = (Option<std::time::SystemTime>, Option<u64>);
+
+/// `path`'s [`FolderStamp`] as `src` has it. The content counts as well as
+/// the time, as the zone's own configuration reload has it: a rewrite
+/// within the file system's time resolution keeps the time.
+fn folder_stamp(src: &dyn crate::config::ConfSource, path: &Path) -> FolderStamp {
+    use std::hash::{Hash, Hasher};
+    let content = src.read(path).map(|data| {
+        let mut h = std::hash::DefaultHasher::new();
+        data.hash(&mut h);
+        h.finish()
+    });
+    (src.modified(path), content)
+}
+
+/// The zone's score groups: each group persist keeps shared points under,
+/// with the base names of the arenas whose points go there. An arena's
+/// group is its `General:ScoreGroup`, or else its base name. Every running
+/// arena counts, and every arena folder with an `arena.conf`, running or
+/// not (the `(default)` and `(public)` ones too, whose settings reach the
+/// arenas without a folder of their own). A folder no arena reads
+/// ([`arena_folder`]: one named for a numbered arena, `duel2`, say, since
+/// arenas read their folder by base name) counts for nothing.
+///
+/// A folder's file is read again only when it or one of its includes has
+/// a new time or content, and without the zone's own configuration cache, so a
+/// folder nobody runs adds nothing to the zone's reloads and a folder
+/// that goes is forgotten.
+fn score_groups(zone: &mut Zone) -> ScoreGroups {
+    let mut groups = ScoreGroups::new();
+    for a in zone.arenas.iter() {
+        let group = a
+            .cfg
+            .get("General", "ScoreGroup")
+            .map_or_else(|| a.basename.clone(), str::to_owned);
+        groups.entry(group).or_default().insert(a.basename.clone());
+    }
+    let folders: Vec<String> = zone
+        .dir
+        .as_ref()
+        .and_then(|d| std::fs::read_dir(d.root().join("arenas")).ok())
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().join("arena.conf").is_file())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut known = with_lua(zone, |zl| std::mem::take(&mut zl.score_folders)).unwrap_or_default();
+    let mut kept = HashMap::new();
+    let src = zone.cfg.source();
+    for folder in folders {
+        // arena names, and so base names, are lower case
+        let name = folder.to_ascii_lowercase();
+        if !arena_folder(&name) {
+            continue;
+        }
+        let read = match known.remove(&folder) {
+            Some(f) if f.sources.iter().all(|(p, t)| folder_stamp(src, p) == *t) => f,
+            _ => match crate::config::ConfigFile::load(src, Some(&folder), "arena.conf") {
+                Some(cfg) => FolderGroup {
+                    sources: cfg
+                        .sources()
+                        .iter()
+                        .map(|p| (p.clone(), folder_stamp(src, p)))
+                        .collect(),
+                    group: cfg.get("General", "ScoreGroup").map(str::to_owned),
+                },
+                None => continue,
+            },
+        };
+        let group = read.group.clone().unwrap_or_else(|| name.clone());
+        groups.entry(group).or_default().insert(name);
+        kept.insert(folder, read);
+    }
+    with_lua(zone, |zl| zl.score_folders = kept);
+    groups
+}
+
+/// Whether a folder named `name` (lower case) is one an arena reads: an
+/// arena's base name, that is a name an arena may have
+/// ([`clean_arena_name`](crate::modules::arenaman::clean_arena_name): up to
+/// 15 letters and digits, a private arena's `#` first) that does not end in
+/// a digit, as a numbered arena's `duel2` would; or `(default)` or
+/// `(public)`.
+fn arena_folder(name: &str) -> bool {
+    name == "(default)"
+        || name == crate::arena::PUBLIC_BASENAME
+        || (crate::modules::arenaman::clean_arena_name(name) == name
+            && crate::arena::basename(name) == name)
+}
+
+/// Whether the points of the arena named `name`, whose `General:ScoreGroup`
+/// is `score_group`, reach other arenas, by the zone's `groups`
+/// (each group with the base names of the arenas in it): its group is set
+/// to anything but its base name ([`points_shared`]), or an arena of
+/// another base name has the same group, one that names this arena's base
+/// name as its `ScoreGroup`, say.
+pub fn points_shared_in(name: &str, score_group: Option<&str>, groups: &ScoreGroups) -> bool {
+    let base = crate::arena::basename(name);
+    let group = score_group.unwrap_or(&base);
+    points_shared(name, score_group)
+        || groups
+            .get(group)
+            .is_some_and(|bases| bases.iter().any(|b| *b != base))
+}
+
+/// Works out again whether another arena shares its points, for each arena
+/// with an owner script running and for `starting`, an arena whose script
+/// is about to start: at each script's start and once a second, so a
+/// configuration change (another arena taking this one's group, say) is
+/// seen within a second. A zone with no owner script running reads
+/// nothing, and the zone's groups are read at most once a tick however
+/// many scripts start in it.
+fn refresh_points_shared(zone: &mut Zone, starting: Option<ArenaId>) {
+    let now = zone.now().0;
+    let (arenas, cached) = with_lua(zone, |zl| {
+        let arenas = zl
+            .owner_runs
+            .keys()
+            .copied()
+            .filter(|a| {
+                Some(*a) == starting
+                    || zl
+                        .arenas
+                        .get(a)
+                        .is_some_and(|m| m.keys().any(|n| owner_script_of(n).is_some()))
+            })
+            .collect::<Vec<_>>();
+        let cached = zl
+            .score_groups
+            .as_ref()
+            .filter(|(at, _)| *at == now)
+            .map(|(_, g)| g.clone());
+        (arenas, cached)
+    })
+    .unwrap_or_default();
+    if arenas.is_empty() {
+        return;
+    }
+    let groups = match cached {
+        Some(g) => g,
+        None => {
+            let g = Rc::new(score_groups(zone));
+            with_lua(zone, |zl| zl.score_groups = Some((now, g.clone())));
+            g
+        }
+    };
+    let shared: Vec<(ArenaId, bool)> = arenas
+        .into_iter()
+        .filter_map(|id| {
+            let a = zone.arenas.get(id)?;
+            Some((
+                id,
+                points_shared_in(&a.name, a.cfg.get("General", "ScoreGroup"), &groups),
+            ))
+        })
+        .collect();
+    with_lua(zone, |zl| {
+        for (id, s) in shared {
+            if let Some(r) = zl.owner_runs.get_mut(&id) {
+                r.points_shared = Some(s);
+            }
+        }
+    });
 }
 
 /// `player`'s staff level in `arena` as a module there counts it, as
@@ -1129,6 +1321,12 @@ fn view_for(
             })
         })
         .unwrap_or_default();
+    let points_shared = key(zone).and_then(|k| {
+        ZONES.with(|z| {
+            let z = z.try_borrow().ok()?;
+            z.get(&k)?.owner_runs.get(&arena)?.points_shared
+        })
+    });
     let mut modules = running_names(zone, arena);
     if let Some(e) = extra.filter(|e| !modules.iter().any(|m| m == e)) {
         modules.push(e.to_owned());
@@ -1176,6 +1374,7 @@ fn view_for(
         cfg,
         commands,
         owner_only_commands,
+        points_shared,
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
         regions: regions(zone, arena),
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
@@ -1319,7 +1518,9 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
             .iter()
             .find(|(sec, k, _)| sec == "general" && k.eq_ignore_ascii_case("ScoreGroup"))
             .map(|(_, _, g)| g.as_str());
-        sh.points_shared = points_shared(&v.name, group);
+        // by its own group at once, and by the other arenas' as last worked
+        // out for the zone
+        sh.points_shared = points_shared(&v.name, group) || v.points_shared.unwrap_or(false);
         sh.arena_settings = v.owner_settings();
     }
     sh.access = match v.grants.get(name) {
@@ -3542,6 +3743,11 @@ fn owner_script_failed(zone: &Zone, dir: &Path, script: &str) -> Option<bool> {
 fn start_owner(zone: &mut Zone, arena: ArenaId, dir: &Path, script: &str, sha: &str) {
     let Some(k) = key(zone) else { return };
     let name = owner_key(script);
+    with_lua(zone, |zl| {
+        zl.owner_runs.entry(arena).or_default();
+    });
+    // its first call knows whether another arena shares the points
+    refresh_points_shared(zone, Some(arena));
     // a script loaded already (by a sync its own start set off) goes first
     if running_keys(zone, arena).contains(&name) {
         stop(zone, arena, &name);
@@ -3997,6 +4203,7 @@ fn owner_tick(zone: &mut Zone) {
         }
     }
     if flush {
+        refresh_points_shared(zone, None);
         let dirs = with_lua(zone, |zl| {
             zl.owner_folders.keys().cloned().collect::<Vec<_>>()
         })
