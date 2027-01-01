@@ -211,6 +211,15 @@ struct ZoneLua {
     /// When a folder of owner scripts that couldn't be read was last logged
     /// (host ms), so it is logged once a minute, not at every check.
     owner_unreadable: HashMap<PathBuf, u64>,
+    /// The zone's score groups and the tick they were read at, so scripts
+    /// starting in one tick read them once.
+    score_groups: Option<(u64, Rc<ScoreGroups>)>,
+    /// When unknown score groups were last logged (host ms), so it is
+    /// logged once a minute while they last.
+    score_unknown_told: u64,
+    /// Each folder's resolution at the last clean read of the score groups,
+    /// by folder name and whether it resolved as arenas with no folder do.
+    score_resolved: HashMap<(String, bool), Rc<Resolved>>,
 }
 
 /// The owner scripts of one arena folder, from its `scripts.json`: the
@@ -277,6 +286,9 @@ struct OwnerRun {
     /// Its scripts' work this second.
     second: super::owner::Second,
     overruns: super::owner::Overruns,
+    /// Whether another arena shares its points, as last worked out
+    /// ([`refresh_points_shared`]); `None` before it first is.
+    points_shared: Option<bool>,
 }
 
 impl ZoneLua {
@@ -712,6 +724,9 @@ struct ArenaView {
     /// Those of `commands` only the arena's owner scripts hold: a zone
     /// module may add them, and its command replaces the script's.
     owner_only_commands: std::collections::BTreeSet<String>,
+    /// Whether another arena shares this one's points, as last worked out
+    /// for its owner scripts ([`refresh_points_shared`]).
+    points_shared: Option<bool>,
     flag_owner: Option<String>,
     regions: Rc<Regions>,
     /// The zone's ledger, if `items` is loaded.
@@ -817,9 +832,396 @@ fn owner_scripts_here(zone: &Zone, arena: ArenaId) -> bool {
 /// (its `fill_in_ag` rule), whether or not another arena of the group is
 /// running. Without one, the group is the base name, which only the
 /// arena's numbered copies (`foo`, `foo2`) have: the same arena and owner,
-/// so not shared.
+/// so not shared, unless another arena names that base name as its group
+/// ([`points_shared_in`]).
 pub fn points_shared(name: &str, score_group: Option<&str>) -> bool {
     score_group.is_some_and(|g| g != crate::arena::basename(name))
+}
+
+/// Each score group, with the base names of the arenas in it.
+pub type ScoreGroups = HashMap<String, BTreeSet<String>>;
+
+/// The largest configuration file [`score_groups`] reads; a larger one
+/// makes the zone's groups unknown.
+const SCORE_CONF_MAX: u64 = 1 << 20;
+
+/// What [`Probe`] found at a path.
+enum Probed {
+    /// Nothing is there.
+    Missing,
+    /// A file, with what it holds.
+    File(Rc<Vec<u8>>),
+    /// Something that could not be read as a file: an error other than
+    /// not-found, something other than a regular file, or a file too large.
+    Bad,
+}
+
+/// The zone's configuration files as [`score_groups`] reads them: on the
+/// zone's own search path and through its own parser, as an arena resolves
+/// its settings, but telling a file that isn't there from one that can't
+/// be read, which makes the pass [`failed`](Self::failed). Each path is
+/// looked at once a pass, however many folders resolve to it.
+struct Probe<'a> {
+    root: &'a Path,
+    /// Resolving as an arena with no folder of its own does: the search
+    /// path's entries in the arena's folder are left out.
+    folderless: bool,
+    /// What each path held, by the path exactly as it was looked at:
+    /// paths compare by their components, which takes `x.conf/` for
+    /// `x.conf`, and the file system does not.
+    seen: &'a RefCell<HashMap<std::ffi::OsString, Probed>>,
+    /// The first path that could not be read.
+    failed: &'a RefCell<Option<PathBuf>>,
+    /// Every path this resolution looked at, in order, found or not.
+    looked: RefCell<Vec<PathBuf>>,
+}
+
+impl Probe<'_> {
+    /// Whether `path` is a file to read, looking at it the first time.
+    fn check(&self, path: &Path) -> bool {
+        self.looked.borrow_mut().push(path.to_owned());
+        if let Some(p) = self.seen.borrow().get(path.as_os_str()) {
+            return matches!(p, Probed::File(_));
+        }
+        let probed = match std::fs::metadata(path) {
+            Ok(m) if m.is_file() && m.len() <= SCORE_CONF_MAX => read_conf(path),
+            Ok(_) => Probed::Bad,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Probed::Missing
+            }
+            Err(_) => Probed::Bad,
+        };
+        if matches!(probed, Probed::Bad) {
+            self.failed
+                .borrow_mut()
+                .get_or_insert_with(|| path.to_owned());
+        }
+        let file = matches!(probed, Probed::File(_));
+        self.seen
+            .borrow_mut()
+            .insert(path.as_os_str().to_owned(), probed);
+        file
+    }
+}
+
+/// Reads the regular file at `path`, at most [`SCORE_CONF_MAX`] bytes: the
+/// open file must still be a regular file, and one that has grown past the
+/// limit since it was looked at is [`Probed::Bad`], not read whole.
+fn read_conf(path: &Path) -> Probed {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(path) else {
+        return Probed::Bad;
+    };
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Probed::Bad;
+    }
+    let mut data = Vec::new();
+    match f.take(SCORE_CONF_MAX + 1).read_to_end(&mut data) {
+        Ok(n) if n as u64 <= SCORE_CONF_MAX => Probed::File(Rc::new(data)),
+        _ => Probed::Bad,
+    }
+}
+
+impl crate::config::ConfSource for Probe<'_> {
+    fn find(&self, search_path: &str, repls: &[(char, &str)]) -> Option<PathBuf> {
+        let path: String = if self.folderless {
+            search_path
+                .split(':')
+                .filter(|t| !t.contains("%b"))
+                .collect::<Vec<_>>()
+                .join(":")
+        } else {
+            search_path.to_owned()
+        };
+        crate::config::search::find_on_path(&path, repls, |rel| self.check(&self.root.join(rel)))
+            .map(|rel| self.root.join(rel))
+    }
+
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        match self.seen.borrow().get(path.as_os_str()) {
+            Some(Probed::File(data)) => Some(data.as_ref().clone()),
+            _ => None,
+        }
+    }
+}
+
+/// What resolving one folder's `arena.conf` (or the settings of arenas with
+/// no folder) gave at a clean read: its `ScoreGroup`, and every path the
+/// resolution looked at with what was there, a file's bytes or nothing.
+/// Resolution goes only by what it finds at the paths it looks at, so while
+/// each of them holds the same again, it would give the same group, and
+/// [`score_groups`] keeps it without parsing again.
+struct Resolved {
+    looked: Vec<(PathBuf, Option<Rc<Vec<u8>>>)>,
+    group: Option<String>,
+}
+
+/// The base name [`score_groups`] gives the arenas with no folder of their
+/// own, all of them: no arena's base name holds a space.
+const FOLDERLESS: &str = "(no folder)";
+
+/// The zone's score groups: each group persist keeps shared points under,
+/// with the base names of the arenas whose points go there. An arena's
+/// group is its `General:ScoreGroup`, or else its base name. Every running
+/// arena counts as the zone has its settings; so does every arena folder an
+/// arena reads ([`arena_folder`]), running or not, the `(default)` and
+/// `(public)` ones too; and so do the arenas with no folder of their own,
+/// as one, when the settings they resolve to (`conf/arena.conf`,
+/// `arena.conf` or `arenas/(default)/arena.conf`) set a `ScoreGroup`.
+///
+/// Folders are resolved each time, includes and fallbacks as the zone's
+/// search path has them, so a file that appears, changes or takes
+/// another's place is seen at the next read. A folder is parsed again only
+/// when a path its last resolution looked at holds something else now
+/// ([`Resolved`]); each path is still looked at, and read, once a read.
+///
+/// An error, with the first path that could not be read (anything but a
+/// file that isn't there), when the groups are unknown: every arena's
+/// points then count as shared until a clean read.
+fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
+    let mut groups = ScoreGroups::new();
+    for a in zone.arenas.iter() {
+        let group = a
+            .cfg
+            .get("General", "ScoreGroup")
+            .map_or_else(|| a.basename.clone(), str::to_owned);
+        groups.entry(group).or_default().insert(a.basename.clone());
+    }
+    // a zone with no folder of its own (built from a configuration source,
+    // as in tests) has no arena folders to read: its running arenas are all
+    let Some(root) = zone.dir.as_ref().map(|d| d.root().to_owned()) else {
+        return Ok(groups);
+    };
+    // what the last clean read resolved, taken out so that a read that
+    // fails, here or below, leaves nothing kept
+    let known = with_lua(zone, |zl| std::mem::take(&mut zl.score_resolved)).unwrap_or_default();
+    let arenas = root.join("arenas");
+    let mut folders = Vec::new();
+    match std::fs::read_dir(&arenas) {
+        Ok(rd) => {
+            for e in rd {
+                let e = e.map_err(|_| arenas.clone())?;
+                // arena names hold only ASCII, so a name that isn't text is
+                // no arena's
+                let Ok(folder) = e.file_name().into_string() else {
+                    continue;
+                };
+                if !arena_folder(&folder.to_ascii_lowercase()) {
+                    continue;
+                }
+                match std::fs::metadata(e.path()) {
+                    Ok(m) if m.is_dir() => folders.push(folder),
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(e.path()),
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(arenas),
+    }
+    let seen = RefCell::new(HashMap::new());
+    let failed = RefCell::new(None);
+    let probe = |folderless| Probe {
+        root: &root,
+        folderless,
+        seen: &seen,
+        failed: &failed,
+        looked: RefCell::new(Vec::new()),
+    };
+    let mut resolved = HashMap::new();
+    // `arena`'s ScoreGroup, resolved as `folderless` says: as before when
+    // every path the last clean resolution looked at holds the same again
+    let mut group_of = |arena: &str, folderless: bool| -> Option<String> {
+        let p = probe(folderless);
+        let key = (arena.to_owned(), folderless);
+        if let Some(prev) = known.get(&key)
+            && prev.looked.iter().all(|(path, was)| {
+                p.check(path);
+                match seen.borrow().get(path.as_os_str()) {
+                    Some(Probed::File(now)) => was.as_deref() == Some(now.as_ref()),
+                    Some(Probed::Missing) => was.is_none(),
+                    _ => false,
+                }
+            })
+        {
+            let group = prev.group.clone();
+            resolved.insert(key, prev.clone());
+            return group;
+        }
+        let p = probe(folderless);
+        let cfg = crate::config::ConfigFile::load(&p, Some(arena), "arena.conf");
+        let group = cfg
+            .as_ref()
+            .and_then(|c| c.get("General", "ScoreGroup"))
+            .map(str::to_owned);
+        let looked = p
+            .looked
+            .into_inner()
+            .into_iter()
+            .map(|path| {
+                let was = match seen.borrow().get(path.as_os_str()) {
+                    Some(Probed::File(data)) => Some(data.clone()),
+                    _ => None,
+                };
+                (path, was)
+            })
+            .collect();
+        resolved.insert(
+            key,
+            Rc::new(Resolved {
+                looked,
+                group: group.clone(),
+            }),
+        );
+        group
+    };
+    for folder in folders {
+        // arena names, and so base names, are lower case
+        let name = folder.to_ascii_lowercase();
+        let group = group_of(&folder, false).unwrap_or_else(|| name.clone());
+        groups.entry(group).or_default().insert(name);
+    }
+    if let Some(group) = group_of(FOLDERLESS, true) {
+        groups
+            .entry(group)
+            .or_default()
+            .insert(FOLDERLESS.to_owned());
+    }
+    match failed.into_inner() {
+        // nothing from a read that failed is kept: an unreadable file was
+        // taken for one that isn't there
+        Some(path) => Err(path),
+        None => {
+            with_lua(zone, |zl| zl.score_resolved = resolved);
+            Ok(groups)
+        }
+    }
+}
+
+/// Whether a folder named `name` (lower case) is one an arena reads: an
+/// arena's base name, that is a name an arena may have
+/// ([`clean_arena_name`](crate::modules::arenaman::clean_arena_name): up to
+/// 15 letters and digits, a private arena's `#` first) that does not end in
+/// a digit, as a numbered arena's `duel2` would; or `(default)` or
+/// `(public)`.
+fn arena_folder(name: &str) -> bool {
+    name == "(default)"
+        || name == crate::arena::PUBLIC_BASENAME
+        || (crate::modules::arenaman::clean_arena_name(name) == name
+            && crate::arena::basename(name) == name)
+}
+
+/// Whether the points of the arena named `name`, whose `General:ScoreGroup`
+/// is `score_group`, reach other arenas, by the zone's `groups`
+/// (each group with the base names of the arenas in it): its group is set
+/// to anything but its base name ([`points_shared`]), or an arena of
+/// another base name has the same group, one that names this arena's base
+/// name as its `ScoreGroup`, say.
+pub fn points_shared_in(name: &str, score_group: Option<&str>, groups: &ScoreGroups) -> bool {
+    let base = crate::arena::basename(name);
+    let group = score_group.unwrap_or(&base);
+    points_shared(name, score_group)
+        || groups
+            .get(group)
+            .is_some_and(|bases| bases.iter().any(|b| *b != base))
+}
+
+/// Works out again whether another arena shares its points, for each arena
+/// with an owner script running and for `starting`, an arena whose script
+/// is about to start: at each script's start and once a second, so a
+/// configuration change (another arena taking this one's group, say) is
+/// seen within a second. A zone with no owner script running reads
+/// nothing, and the zone's groups are read at most once a tick however
+/// many scripts start in it.
+fn refresh_points_shared(zone: &mut Zone, starting: Option<ArenaId>) {
+    let now = zone.now().0;
+    let (arenas, cached) = with_lua(zone, |zl| {
+        let arenas = zl
+            .owner_runs
+            .keys()
+            .copied()
+            .filter(|a| {
+                Some(*a) == starting
+                    || zl
+                        .arenas
+                        .get(a)
+                        .is_some_and(|m| m.keys().any(|n| owner_script_of(n).is_some()))
+            })
+            .collect::<Vec<_>>();
+        let cached = zl
+            .score_groups
+            .as_ref()
+            .filter(|(at, _)| *at == now)
+            .map(|(_, g)| g.clone());
+        (arenas, cached)
+    })
+    .unwrap_or_default();
+    if arenas.is_empty() {
+        return;
+    }
+    // unknown groups are kept for no tick: the next read may be clean
+    let groups = match cached {
+        Some(g) => Some(g),
+        None => match score_groups(zone) {
+            Ok(g) => Some(Rc::new(g)),
+            Err(path) => {
+                score_groups_unknown(zone, &path);
+                None
+            }
+        },
+    };
+    if let Some(g) = &groups {
+        with_lua(zone, |zl| zl.score_groups = Some((now, g.clone())));
+    }
+    let shared: Vec<(ArenaId, bool)> = arenas
+        .into_iter()
+        .filter_map(|id| {
+            let a = zone.arenas.get(id)?;
+            // unknown groups share every arena's points
+            Some((
+                id,
+                groups.as_ref().is_none_or(|g| {
+                    points_shared_in(&a.name, a.cfg.get("General", "ScoreGroup"), g)
+                }),
+            ))
+        })
+        .collect();
+    with_lua(zone, |zl| {
+        for (id, s) in shared {
+            if let Some(r) = zl.owner_runs.get_mut(&id) {
+                r.points_shared = Some(s);
+            }
+        }
+    });
+}
+
+/// Logs that the zone's score groups are unknown because `path` could not
+/// be read, so owner scripts add no points anywhere: once a minute while it
+/// lasts.
+fn score_groups_unknown(zone: &mut Zone, path: &Path) {
+    let now = now_ms(zone);
+    let tell = with_lua(zone, |zl| {
+        let last = zl.score_unknown_told;
+        let tell = last == 0 || now.saturating_sub(last) >= 60_000;
+        if tell {
+            zl.score_unknown_told = now.max(1);
+        }
+        tell
+    })
+    .unwrap_or(true);
+    if tell {
+        tracing::warn!(
+            target: "lua",
+            file = %path.display(),
+            "can't read the arenas' settings, so no owner script adds points until it can"
+        );
+    }
 }
 
 /// `player`'s staff level in `arena` as a module there counts it, as
@@ -1129,6 +1531,12 @@ fn view_for(
             })
         })
         .unwrap_or_default();
+    let points_shared = key(zone).and_then(|k| {
+        ZONES.with(|z| {
+            let z = z.try_borrow().ok()?;
+            z.get(&k)?.owner_runs.get(&arena)?.points_shared
+        })
+    });
     let mut modules = running_names(zone, arena);
     if let Some(e) = extra.filter(|e| !modules.iter().any(|m| m == e)) {
         modules.push(e.to_owned());
@@ -1176,6 +1584,7 @@ fn view_for(
         cfg,
         commands,
         owner_only_commands,
+        points_shared,
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
         regions: regions(zone, arena),
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
@@ -1319,7 +1728,9 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
             .iter()
             .find(|(sec, k, _)| sec == "general" && k.eq_ignore_ascii_case("ScoreGroup"))
             .map(|(_, _, g)| g.as_str());
-        sh.points_shared = points_shared(&v.name, group);
+        // by its own group at once, and by the other arenas' as last worked
+        // out for the zone
+        sh.points_shared = points_shared(&v.name, group) || v.points_shared.unwrap_or(true);
         sh.arena_settings = v.owner_settings();
     }
     sh.access = match v.grants.get(name) {
@@ -3295,6 +3706,12 @@ pub const LEDGER_VERSION: u32 = 1;
 /// from its records ([`sync_owner`]).
 #[doc(hidden)]
 pub fn reload_as_owner_script(zone: &mut Zone, arena: ArenaId, name: &str, source: &str) -> bool {
+    // its first call knows whether another arena shares the points, as a
+    // script the zone starts does
+    with_lua(zone, |zl| {
+        zl.owner_runs.entry(arena).or_default();
+    });
+    refresh_points_shared(zone, Some(arena));
     let now = now_ms(zone);
     with_zone(zone, |zl| {
         let Some(r) = zl.arenas.get_mut(&arena).and_then(|m| m.get_mut(name)) else {
@@ -3542,6 +3959,11 @@ fn owner_script_failed(zone: &Zone, dir: &Path, script: &str) -> Option<bool> {
 fn start_owner(zone: &mut Zone, arena: ArenaId, dir: &Path, script: &str, sha: &str) {
     let Some(k) = key(zone) else { return };
     let name = owner_key(script);
+    with_lua(zone, |zl| {
+        zl.owner_runs.entry(arena).or_default();
+    });
+    // its first call knows whether another arena shares the points
+    refresh_points_shared(zone, Some(arena));
     // a script loaded already (by a sync its own start set off) goes first
     if running_keys(zone, arena).contains(&name) {
         stop(zone, arena, &name);
@@ -3997,6 +4419,7 @@ fn owner_tick(zone: &mut Zone) {
         }
     }
     if flush {
+        refresh_points_shared(zone, None);
         let dirs = with_lua(zone, |zl| {
             zl.owner_folders.keys().cloned().collect::<Vec<_>>()
         })
