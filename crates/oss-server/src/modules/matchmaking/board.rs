@@ -46,7 +46,8 @@
 //! [group]` shows a player's rating, rank and record, or how many
 //! placement matches are left. Its text is a name, a name and a group
 //! (the last word, when a queue uses it), or a group alone (the asker's
-//! own); names may hold spaces. A ranked player's rating and record are
+//! own); names may hold spaces, group names can't (a group whose name
+//! has a space can't be typed in `?mm top` or `?mm rating`). A ranked player's rating and record are
 //! the board's, from the same moment as the rank. Staff
 //! (`matchmaking_admin`) also see the mean, uncertainty and matches behind
 //! the rating, as of now.

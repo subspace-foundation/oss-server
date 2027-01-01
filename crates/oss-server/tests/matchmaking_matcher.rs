@@ -2511,12 +2511,13 @@ fn a_group_alone_is_the_askers_own_rating_there() {
 fn a_group_spelled_two_ways_is_one_group() {
     let mut h = H::new();
     // stored under two spellings, as two queues' RatingGroup could write
-    // them: the row played last is the player's rating
+    // them: the row played last is the player's rating, though the store
+    // lists "Duel" before "duel"
     let older = PlayerRating {
         last_played: DEC_1 - DAY,
-        ..seeded("ace-pilot", "Duel", 650, 5)
+        ..seeded("ace-pilot", "duel", 650, 5)
     };
-    h.seed(vec![older, seeded("ace-pilot", "duel", 800, 5)]);
+    h.seed(vec![older, seeded("ace-pilot", "Duel", 800, 5)]);
     assert_eq!(h.board("duel"), [(1, "ace-pilot".to_owned(), 800)]);
     assert_eq!(h.board("DUEL"), h.board("duel"));
     assert_eq!(h.rating("ace-pilot", "Duel"), Some(800));
