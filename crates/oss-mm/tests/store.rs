@@ -43,6 +43,10 @@ fn rating(player: &str, season: &str, mu: f64, games: u32) -> PlayerRating {
         rating: Rating { mu, sigma: 4.0 },
         games,
         last_played: 1_000 + u64::from(games),
+        name: player.to_ascii_uppercase(),
+        wins: games / 2,
+        losses: games - games / 2,
+        draws: 0,
     }
 }
 
@@ -827,16 +831,68 @@ fn a_version_1_file_gains_duel_stats_and_keeps_its_ratings() {
     {
         // back to version 1, as a server before duel stats left it
         let db = rusqlite::Connection::open(&path).expect("open");
-        db.execute_batch("DROP TABLE duel_stats; PRAGMA user_version = 1;")
-            .expect("downgrade");
+        db.execute_batch(
+            "DROP TABLE duel_stats; ALTER TABLE rating DROP COLUMN name;
+             ALTER TABLE rating DROP COLUMN wins; ALTER TABLE rating DROP COLUMN losses;
+             ALTER TABLE rating DROP COLUMN draws; PRAGMA user_version = 1;",
+        )
+        .expect("downgrade");
     }
     let mut s = SqliteStore::open(&path).expect("migrate");
     assert_eq!(s.schema_version().expect("version"), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 2);
+    // the rating is kept; its name and record (schema 3) start empty
     assert_eq!(
         s.rating("ace", "2v2").expect("read"),
-        Some(rating("ace", "s0", 27.0, 3))
+        Some(PlayerRating {
+            name: String::new(),
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            ..rating("ace", "s0", 27.0, 3)
+        })
     );
     s.put_duel_stats(&duel("ace", 3)).expect("write");
     assert_eq!(s.duel_stats("ace").expect("read"), Some(duel("ace", 3)));
+}
+
+#[test]
+fn a_version_2_file_gains_a_record_and_a_name_and_keeps_its_ratings() {
+    let dir = temp_dir();
+    let path = dir.0.join("v2.db");
+    {
+        SqliteStore::open(&path).expect("create");
+    }
+    {
+        // back to version 2, as a server before leaderboards left it, with
+        // a rating it wrote
+        let db = rusqlite::Connection::open(&path).expect("open");
+        db.execute_batch(
+            "ALTER TABLE rating DROP COLUMN name; ALTER TABLE rating DROP COLUMN wins;
+             ALTER TABLE rating DROP COLUMN losses; ALTER TABLE rating DROP COLUMN draws;
+             INSERT INTO rating (player, rating_group, season, mu, sigma, games, last_played, updated)
+               VALUES ('ace', '2v2', 's0', 27.0, 4.0, 3, 1003, 1);
+             PRAGMA user_version = 2;",
+        )
+        .expect("downgrade");
+    }
+    let mut s = SqliteStore::open(&path).expect("migrate");
+    assert_eq!(s.schema_version().expect("version"), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 3);
+    // no name and no record before this version: they count from here
+    let old = PlayerRating {
+        name: String::new(),
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        ..rating("ace", "s0", 27.0, 3)
+    };
+    assert_eq!(s.rating("ace", "2v2").expect("read"), Some(old.clone()));
+    assert_eq!(s.snapshot(0).expect("snapshot").ratings, vec![old]);
+    let new = PlayerRating {
+        draws: 1,
+        ..rating("ace", "s0", 28.0, 4)
+    };
+    s.put_rating(&new).expect("write");
+    assert_eq!(s.rating("ace", "2v2").expect("read"), Some(new.clone()));
+    assert_eq!(s.snapshot(0).expect("snapshot").ratings, vec![new]);
 }

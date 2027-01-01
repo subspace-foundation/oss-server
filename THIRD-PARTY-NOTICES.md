@@ -8,6 +8,7 @@ Source files in this repository that hold code or ideas ported from other projec
 - **Licence:** MIT (below).
 - **Used in:**
   - `crates/oss-server/src/modules/matchmaking/matcher.rs`: how the rating matcher chooses entries (the preference order, patience, and searching the matches level by level, by their longest-waiting entry). The file carries this notice in its header.
+  - `crates/oss-server/src/modules/matchmaking/board.rs`: how a leaderboard is ordered and its places given (by rating, then by name; equal ratings share a place). The file carries this notice in its header.
 
 This project is not Match Engine, and is not made, endorsed or supported by Reclamation Labs.
 
