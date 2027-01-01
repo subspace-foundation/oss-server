@@ -264,6 +264,26 @@ fn settings(zone: &Zone, p: PlayerId) -> Option<ArenaSettings> {
     Some(ArenaSettings::from_client_settings(&cs))
 }
 
+/// Whether tile (`x`, `y`) is on one of `bricks`' live bricks, as
+/// [`brick_cells`] lays a brick out: a vertical one when its x ends are
+/// equal, else a horizontal one when its y ends are, over the range from
+/// its first end to its second (none when the second is before the first).
+fn listed_brick_at(bricks: &LiveBricks, x: i32, y: i32) -> bool {
+    bricks.live.iter().any(|b| {
+        let (x1, y1, x2, y2) = (
+            i32::from(b.x1),
+            i32::from(b.y1),
+            i32::from(b.x2),
+            i32::from(b.y2),
+        );
+        if x1 == x2 {
+            x == x1 && (y1..=y2).contains(&y)
+        } else {
+            y1 == y2 && y == y1 && (x1..=x2).contains(&x)
+        }
+    })
+}
+
 /// `arena`'s grid as it is now, bricks included.
 pub fn arena_grid(zone: &Zone, arena: ArenaId) -> Option<Arc<TileGrid>> {
     super::super::mapdata::arena_map(zone, arena).map(|m| m.grid.clone())
@@ -322,9 +342,11 @@ impl Tap {
     /// The grid costs nothing while it is the one the copy has (a pointer
     /// compare); after it changed, the tiles that changed are written in,
     /// but not the bricks drawn in it, which come from `bricks`. A change
-    /// to or from the brick tile on a tile no brick covers (one the bricks
-    /// module neither lists now nor the copy still holds) is another
-    /// module's `set_tile`, and is written in too (oss-server#672).
+    /// to or from the brick tile on a tile no listed brick covers is
+    /// another module's `set_tile`, or a brick that left the list clearing
+    /// its tiles, and is written in too (oss-server#672): the bricks the
+    /// copy holds are oss-sim's, above its map, so a cleared tile under
+    /// one doesn't free it.
     pub fn sync(&mut self, grid: &Arc<TileGrid>, bricks: &LiveBricks) {
         if !Arc::ptr_eq(&self.grid, grid) {
             // Both are 1024x1024. A row at a time, so the rows a brick
@@ -343,7 +365,7 @@ impl Tap {
                         continue;
                     }
                     let (x, y) = (x as i32, y as i32);
-                    if (was != TILE_BRICK && is != TILE_BRICK) || !self.brick_covers(bricks, x, y) {
+                    if (was != TILE_BRICK && is != TILE_BRICK) || !listed_brick_at(bricks, x, y) {
                         self.sim.map.set(x, y, is);
                     }
                 }
@@ -351,16 +373,6 @@ impl Tap {
             self.grid = Arc::clone(grid);
         }
         self.place_bricks(bricks);
-    }
-
-    /// Whether tile (`x`, `y`) is one of a brick's: a live one of
-    /// `bricks`, or one the copy still holds (as a brick that expired or
-    /// was lifted since the last sync is cleared from the grid).
-    fn brick_covers(&self, bricks: &LiveBricks, x: i32, y: i32) -> bool {
-        let on = |b: &Brick| {
-            brick_cells(b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into()).any(|c| c == (x, y))
-        };
-        bricks.live.iter().any(on) || self.held.iter().any(|h| on(&h.brick))
     }
 
     /// Brings the copy's bricks up to `bricks`. Nothing is done while the
@@ -1405,6 +1417,57 @@ mod tests {
         here.do_brick(false, 65, 60, 65, 65);
         tap.sync(&here.grid, &at(&[], 60));
         assert_eq!(struck_east(&mut tap), vec![1], "lifted");
+
+        // a brick tile set on the shot's row before a brick is dropped over
+        // it: the brick's lift clears that tile in the grid, and the copy
+        // follows, leaving no wall of its own behind
+        here.set_tile(65, 62, TILE_BRICK);
+        tap.sync(&here.grid, &at(&[], 70));
+        assert!(struck_east(&mut tap).is_empty(), "the set tile blocks it");
+        let over = [live(1, 9999, WALL, 80)];
+        here.do_brick(true, 65, 60, 65, 65);
+        tap.sync(&here.grid, &at(&over, 90));
+        here.do_brick(false, 65, 60, 65, 65);
+        assert_eq!(
+            here.grid.get(65_u32, 62_u32),
+            0,
+            "the lift cleared it in the grid"
+        );
+        tap.sync(&here.grid, &at(&[], 100));
+        assert_eq!(
+            struck_east(&mut tap),
+            vec![1],
+            "no stale wall after the lift"
+        );
+    }
+
+    /// `listed_brick_at` covers the tiles `brick_cells` lays a brick on,
+    /// and no others.
+    #[test]
+    fn a_listed_brick_covers_the_cells_brick_cells_gives() {
+        let shapes = [
+            (65, 60, 65, 65),
+            (10, 7, 14, 7),
+            (3, 3, 3, 3),
+            (9, 5, 9, 2),
+            (8, 4, 2, 4),
+            (1, 1, 4, 6),
+        ];
+        for (x1, y1, x2, y2) in shapes {
+            let b = [live(0, 0, (x1, y1, x2, y2), 0)];
+            let list = at(&b, 0);
+            let cells: std::collections::HashSet<(i32, i32)> =
+                brick_cells(x1.into(), y1.into(), x2.into(), y2.into()).collect();
+            for x in 0..20 {
+                for y in 0..70 {
+                    assert_eq!(
+                        listed_brick_at(&list, x, y),
+                        cells.contains(&(x, y)),
+                        "{x1},{y1},{x2},{y2} at {x},{y}"
+                    );
+                }
+            }
+        }
     }
 
     /// Whether a player's shot due east from (1000, 1000), `age` ticks old,
