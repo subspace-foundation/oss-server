@@ -54,7 +54,11 @@ cmd_last
 cmd_listarena
 
 ; this isn't as dangerous as it looks.
-; you need higher_than_x capabilities to set other people's groups.
+; you need higher_than_x capabilities to set other people's groups. A group
+; that counts zone-wide (?setgroup -a, -t, a player in a session group or in
+; no arena, ?rmgroup of a zone-wide or session group) needs higher_than_x in
+; a zone-wide group: staff of one arena give and take away that arena's
+; groups only (docs/staff.md)
 privcmd_setgroup
 privcmd_rmgroup
 
