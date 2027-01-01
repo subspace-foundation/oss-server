@@ -307,7 +307,20 @@ fn writer() -> &'static Writer {
     })
 }
 
+/// Marks the writer's thread gone if it ends by a panic, so writes are
+/// made on the thread that asks for them from then on.
+struct Gone<'a>(&'a Writer);
+
+impl Drop for Gone<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            lock(self.0).no_thread = true;
+        }
+    }
+}
+
 fn write_loop(w: &Writer) {
+    let _gone = Gone(w);
     loop {
         // taken from the queue and marked busy at once, so a write is never
         // neither waiting nor under way; a folder being written now waits
@@ -356,22 +369,12 @@ pub fn write_later(dir: PathBuf, scripts: crate::modules::zonelink::scripts::Scr
     w.1.notify_all();
 }
 
-/// Waits until no write of `dir`'s `scripts.json` is under way, so how the
-/// last went is known ([`take_failed`]).
-pub fn wait_idle(dir: &Path) {
-    let w = writer();
-    let mut g = lock(w);
-    while g.busy.contains(dir) {
-        g =
-            w.1.wait(g)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-    }
-}
-
 /// Writes `dir`'s `scripts.json` now, on this thread, once no write to it
 /// is under way: with `scripts`, or else with the write to it still
 /// waiting, if any. After this the file holds the newest owner scripts
-/// given for it, unless it returns an error.
+/// given for it, unless it returns an error. With nothing to write, the
+/// error is the last write's, if it failed and [`take_failed`] has not
+/// told it yet.
 pub fn write_now(
     dir: &Path,
     scripts: Option<crate::modules::zonelink::scripts::Scripts>,
@@ -385,7 +388,11 @@ pub fn write_now(
     }
     let waiting = g.queue.remove(dir);
     let Some(scripts) = scripts.or(waiting) else {
-        return Ok(());
+        // nothing to write: the last write's failure, if it failed
+        return match g.failed.get(dir) {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        };
     };
     g.busy.insert(dir.to_path_buf());
     drop(g);
@@ -584,9 +591,11 @@ mod tests {
             crate::modules::zonelink::scripts::Scripts::default(),
         );
         settle();
+        // with nothing to write, a write now says the last one failed
+        assert!(write_now(&inside, None).is_err());
         assert!(take_failed(&inside).is_some());
         assert_eq!(take_failed(&inside), None, "told once");
-        // with nothing given or waiting, nothing is written
+        // with nothing given, waiting or failed, nothing is written
         assert!(write_now(&inside, None).is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }

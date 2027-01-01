@@ -2121,9 +2121,9 @@ fn dispatch_with(
     };
     let now = now_ms(zone);
     // the NPC view only for an admitted module that may run
-    // whether anything is called at all (an owner script only when its
-    // timer is due at the tick, which it never is), and the NPC view only
-    // for an admitted module that may run
+    // whether anything is called at all (under `Timers`, an owner script
+    // only when its timer is due), and whether the NPC view is needed: for
+    // an admitted module that is called
     let (any, npc_due) = ZONES.with(|z| {
         let z = z.borrow();
         let Some(mods) = z.get(&k).and_then(|zl| zl.arenas.get(&arena)) else {
@@ -3756,9 +3756,10 @@ fn owner_snapshot(zone: &Zone, dir: &Path) -> Option<crate::modules::zonelink::s
 /// wrote. On an error nothing is taken as written, so it is written again
 /// later, and the op reads nothing.
 pub fn flush_owner_scripts(zone: &Zone, dir: &Path) -> Result<(), String> {
-    // a write under way ends first, so one that failed is seen below and
-    // its changes are written again
-    super::owner::wait_idle(dir);
+    // a write of the folder waiting or under way is made or ended first,
+    // here: one that failed (now or before) is seen by the snapshot below,
+    // which then takes every change as not yet written
+    let _ = super::owner::write_now(dir, None);
     let whole = owner_snapshot(zone, dir);
     let result = super::owner::write_now(dir, whole);
     if let Err(e) = &result {

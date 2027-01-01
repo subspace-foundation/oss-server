@@ -729,8 +729,39 @@ fn a_write_that_failed_is_made_again() {
     oss_server::lua::owner::settle();
     // put right, with the file as it was: the next second writes Bob again
     std::fs::remove_dir_all(&file).expect("remove dir");
-    std::fs::write(&file, good).expect("write");
+    std::fs::write(&file, &good).expect("write");
     t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Bob");
+}
+
+#[test]
+fn an_op_fails_rather_than_read_past_a_failed_write() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice");
+    let file = t.dir.join("arenas/duel/scripts.json");
+    let good = std::fs::read(&file).expect("read");
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    t.join("Bob");
+    // the second's write is waiting or has failed already: an op now fails
+    // either way, and never reads a file without Bob
+    t.next_second();
+    let r = t.answer("b_alice", "list_arena_scripts", json!({"name": "duel"}));
+    assert!(!r["error"].is_null(), "{r}");
+    std::fs::remove_dir_all(&file).expect("remove dir");
+    std::fs::write(&file, &good).expect("write");
+    // put right, the next op writes Bob first and reads him
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "other", "source": GREET}),
+    );
     assert_eq!(t.kept()["data"]["last"], "Bob");
 }
 
