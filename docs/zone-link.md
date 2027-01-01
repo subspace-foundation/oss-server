@@ -648,6 +648,17 @@ holding the pack see at once. A zone without the module leaves them out of
   event, `{"what": "bots", "added", "removed", "set", "matches"}`.
 - **Names.** The site always names a new bot. A name a player the zone knows,
   an account or any bot has is `name_taken`.
+- **Fill bots.** The ops see and change only the bots that players added.
+  The zone's fill bots, which it adds itself under `Bots:FillTeams` (see
+  [Filling teams](bots.md#filling-teams)), are left out of both ops'
+  answers (the arena's `bots`, and the `zone_bots` and `your_bots` counts,
+  after a `set_bots` too), and `set_bots`'s `remove` and `remove_all` never
+  touch them.
+  The limit checks count only added bots, as `LIST`'s `max` does; when a new
+  bot is placed where the arena's or the zone's limit is already reached, a
+  fill bot is taken out to make room for it, in that arena or another, and
+  arenas whose fill bots made room are filled again once every change is
+  in. A fill bot's name still counts as taken.
 
 Every change is an event in the zone's public arena log, numbered from 1. The
 zone sends each event to the site as an `arena_event` frame, right after the
