@@ -93,6 +93,11 @@ fn present(sh: &Sh, pid: i64) -> Option<u16> {
 
 /// Counts one action against the quota: `false` when over it.
 pub(crate) fn quota(sh: &Sh, host: &Host) -> bool {
+    // an arena's owner scripts share one quota
+    if sh.borrow().owner_script {
+        let limits = sh.borrow().owner_limits.clone();
+        return limits.borrow_mut().action(host.now_ms());
+    }
     let second = host.now_ms() / 1000;
     let mut s = sh.borrow_mut();
     let count = if s.actions.0 == second {

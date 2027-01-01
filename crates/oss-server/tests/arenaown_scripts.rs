@@ -1,8 +1,8 @@
 //! Owner scripts in a real zone (module `arenaown`, zone-link 0.27.0): the
 //! script ops keep an arena's scripts in `scripts.json` in its folder and
 //! never touch its configuration; `transfer_arena` disables them; the
-//! switch binds staff too. This server keeps scripts but doesn't run them
-//! yet, so no script is ever `running`.
+//! switch binds staff too. This zone doesn't load `lua`, so it keeps the
+//! scripts and runs none: no script is ever `running`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

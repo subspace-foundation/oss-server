@@ -1140,6 +1140,11 @@ fn run(c: &Value) -> Value {
     }
     model.live.store(true, Ordering::SeqCst);
     let p = fops::paths(&h.zone);
+    // the pack signature files before the op (zone-link 0.42.1), in place
+    // of those the installs above wrote, with their vouchers
+    if let Some(files) = i.get("pack_signature_files") {
+        set_signature_files(&p, files);
+    }
     let records_before = std::fs::read(p.records()).ok();
     if i["blocked"].as_bool() == Some(true) {
         store::set_blocked(&p, "a vector says so").expect("blocked");
@@ -1337,6 +1342,13 @@ fn finish(
             .expect("after")
             .insert("stores".into(), stores);
     }
+    // the pack signature files beside the pack archives (zone-link 0.42.1)
+    if want.get("pack_signature_files").is_some() {
+        after
+            .as_object_mut()
+            .expect("after")
+            .insert("pack_signature_files".into(), signature_files(p));
+    }
     // the zone packs as list_zone_packs shows them (zone-link 0.23.0)
     if want.get("zone_packs").is_some() {
         after
@@ -1447,6 +1459,78 @@ fn finish(
         "frames": frames,
         "after": after,
     })
+}
+
+/// The `.pack.sig` files in the zone's pack folder.
+fn signature_paths(p: &store::Paths) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(&p.pack_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|f| f.to_string_lossy().ends_with(".pack.sig"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The file name of the signature file beside a record's pack archive.
+fn signature_name(pk: &store::PackRecord) -> String {
+    format!("{}-{}.pack.sig", pk.id, pk.version)
+}
+
+/// A case's `pack_signature_files` before the op: each file's text beside
+/// the archives, and no other, and each installed feature whose pack is that
+/// archive vouching for it when the case names it.
+fn set_signature_files(p: &store::Paths, files: &Value) {
+    for f in signature_paths(p) {
+        std::fs::remove_file(f).expect("remove a signature file");
+    }
+    let files = files.as_object().expect("pack_signature_files");
+    std::fs::create_dir_all(&p.pack_dir).expect("mkdir");
+    for (name, f) in files {
+        let text = f["text"].as_str().expect("text");
+        std::fs::write(p.pack_dir.join(name), text).expect("signature file");
+    }
+    let mut records = store::read_records(p).expect("records");
+    if records.is_empty() {
+        return;
+    }
+    for r in records.values_mut() {
+        let id = r.id.clone();
+        if let Some(pk) = r.pack.as_mut() {
+            pk.vouches = files
+                .get(&signature_name(pk))
+                .is_some_and(|f| strings(&f["vouchers"]).contains(&id));
+        }
+    }
+    store::write_durably(
+        &p.records(),
+        &store::records_bytes(&records).expect("records bytes"),
+    )
+    .expect("write records");
+}
+
+/// The pack signature files after the op, as a case's `after` gives them:
+/// each file's text and the installed features that vouch for it, sorted.
+fn signature_files(p: &store::Paths) -> Value {
+    let records = store::read_records(p).expect("records");
+    let mut out = Map::new();
+    for f in signature_paths(p) {
+        let name = f.file_name().expect("name").to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&f).expect("signature file");
+        let mut vouchers: Vec<&str> = records
+            .values()
+            .filter(|r| {
+                r.pack
+                    .as_ref()
+                    .is_some_and(|pk| pk.vouches && signature_name(pk) == name)
+            })
+            .map(|r| r.id.as_str())
+            .collect();
+        vouchers.sort();
+        out.insert(name, json!({ "text": text, "vouchers": vouchers }));
+    }
+    out.into()
 }
 
 /// `{arena: {pack id: {key: value}}}` of the `feature.` keys in each
@@ -1757,6 +1841,17 @@ fn zone_packs_owner_vectors() {
         grouped_stores(&mut c["expect"]["ok"]["after"]["stores"]);
     }
     run_all(cases, 30);
+}
+
+/// The pack signature files beside the pack archives (zone-link 0.42.0 to
+/// 0.42.2; the vectors as of 0.47.4).
+#[test]
+fn pack_signature_file_vectors() {
+    let cases: Vec<Value> = load("pack-signature-files")
+        .iter()
+        .map(without_unbuilt)
+        .collect();
+    run_all(cases, 23);
 }
 
 /// zone-link 0.41.0: an arena that exists with only a declined record is a
