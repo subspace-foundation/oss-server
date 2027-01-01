@@ -1,0 +1,1058 @@
+//! Owner scripts running in a real zone (modules `arenaown` and `lua`,
+//! zone-link's owner scripts, oss-server#312): an enabled script runs in
+//! its arena while the arena is live and follows every script write; an
+//! arena's scripts share one store, kept in `scripts.json`, and one budget
+//! a second; prints and failures go to the script log; a script that runs
+//! away, holds too much memory or keeps its thread too long fails alone; a
+//! suspended arena, owner scripts turned off, or a zone that can't keep up
+//! stops them. Scripts read no locked setting, get events
+//! after the arena's modules with `game` first, and at most eight run.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+use oss_server::lua::owner::SHED_TICKS;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::arenaown;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::zonelink::writes::Begun;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+use serde_json::{Map, Value, json};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+const ON: &str = "OwnerScripts = on";
+const OFF: &str = "OwnerScripts = off";
+
+fn global(scripts: &str) -> String {
+    global_with(scripts, 64)
+}
+
+fn global_with(scripts: &str, store_max: u64) -> String {
+    format!(
+        "[Directory]\nName = Invented Zone\n[Chat]\nMessageReliable = 1\nFloodLimit = 1000\n[Arenas]\nOwnerWrites = settings, scripts\n{scripts}\nScriptStoreMaxBytes = {store_max}\n"
+    )
+}
+
+/// Greets each player entering the arena.
+const GREET: &str = "on('player.enter', function(p) server.arena_message('hi ' .. p.name) end)\n";
+
+struct T {
+    zone: Zone,
+    dir: PathBuf,
+    lo: Loopback,
+    t: u64,
+    bindings: BTreeMap<String, String>,
+    n: u32,
+}
+
+impl Drop for T {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn write(dir: &std::path::Path, p: &str, data: &[u8]) {
+    let p = dir.join(p);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    std::fs::write(p, data).expect("write");
+}
+
+fn args(v: Value) -> Map<String, Value> {
+    serde_json::from_value(v).expect("args")
+}
+
+impl T {
+    /// A zone running `lua` and `arenaown`, owner scripts on, with
+    /// Alice's active arena `duel`.
+    fn new() -> T {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("owner-scripts-run-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = |p: &str, data: &[u8]| write(&dir, p, data);
+        w("conf/global.conf", global(ON).as_bytes());
+        w(
+            "conf/groupdef.conf",
+            b"[default]\ncmd_go\ncmd_dance\n[sysop]\ncmd_go\nzonelink_arenas\n",
+        );
+        w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
+        w(
+            "conf/passwd.conf",
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+        );
+        w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+        w(
+            "arena-templates/default/arena.conf",
+            b"; the default template\n[Lua]\nModules =\n[Misc]\nGreeting = hello\nRoomPassword = invented\n",
+        );
+        let zone = ServerBuilder::new(&dir)
+            .modules(
+                DEFAULT_MODULES
+                    .iter()
+                    .copied()
+                    .chain(["extension", "lua", "arenaown"]),
+            )
+            .build_zone()
+            .expect("zone");
+        let bindings = [("b_op", "Zone Op"), ("b_alice", "Alice")]
+            .into_iter()
+            .map(|(b, n)| (b.to_owned(), n.to_owned()))
+            .collect();
+        let mut t = T {
+            zone,
+            dir,
+            lo: Loopback::default(),
+            t: 0,
+            bindings,
+            n: 0,
+        };
+        let res = t.answer(
+            "b_alice",
+            "request_arena",
+            json!({"name": "duel", "pitch": "a place to duel"}),
+        );
+        assert!(res["error"].is_null(), "{res}");
+        t
+    }
+
+    fn answer(&mut self, binding: &str, op: &str, a: Value) -> Value {
+        self.n += 1;
+        let scopes = ["read".to_owned(), "arenas".to_owned()];
+        let (res, events) = arenaown::answer(
+            &mut self.zone,
+            &self.bindings,
+            &scopes,
+            0,
+            &format!("a{}", self.n),
+            op,
+            binding,
+            &args(a),
+        );
+        arenaown::publish(&mut self.zone, &events);
+        serde_json::to_value(res).expect("res")
+    }
+
+    /// An owner write (a script op) as the link runs it: its `ok`.
+    fn ok(&mut self, binding: &str, op: &str, a: Value) -> Value {
+        let res = self.write_op(binding, op, a);
+        assert!(res["error"].is_null(), "{op}: {res}");
+        res["ok"].clone()
+    }
+
+    /// An owner write (a script op) as the link runs it: its answer.
+    fn write_op(&mut self, binding: &str, op: &str, a: Value) -> Value {
+        self.n += 1;
+        let scopes = ["read".to_owned(), "arenas".to_owned()];
+        let id = format!("w{}", self.n);
+        let (begun, _) = arenaown::begin_write(
+            &mut self.zone,
+            &self.bindings,
+            &scopes,
+            0,
+            &id,
+            op,
+            binding,
+            &args(a),
+        );
+        match begun {
+            Begun::Done(res) => serde_json::to_value(res).expect("res"),
+            Begun::Go(plan) => {
+                let (res, events) =
+                    arenaown::finish_write(&mut self.zone, &self.bindings, &plan, Ok(None), None);
+                arenaown::publish(&mut self.zone, &events);
+                serde_json::to_value(res).expect("res")
+            }
+        }
+    }
+
+    fn set(&mut self, script: &str, source: &str) {
+        self.ok(
+            "b_alice",
+            "set_arena_script",
+            json!({"name": "duel", "script": script, "source": source}),
+        );
+    }
+
+    fn enable(&mut self, script: &str, on: bool) {
+        self.ok(
+            "b_alice",
+            "set_arena_script_enabled",
+            json!({"name": "duel", "script": script, "enabled": on}),
+        );
+    }
+
+    /// Each script's state, as `list_arena_scripts` gives it.
+    fn states(&mut self) -> Vec<(String, String)> {
+        let list = self.ok("b_alice", "list_arena_scripts", json!({"name": "duel"}));
+        list["scripts"]
+            .as_array()
+            .expect("scripts")
+            .iter()
+            .map(|e| {
+                (
+                    e["script"].as_str().unwrap_or("").to_owned(),
+                    e["state"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether the zone runs `script` in `duel` now, as the host has it.
+    fn runs(&self, script: &str) -> bool {
+        let Some(arena) = self
+            .zone
+            .arenas
+            .iter()
+            .find(|a| a.name == "duel")
+            .map(|a| a.id)
+        else {
+            return false;
+        };
+        oss_server::lua::host::module_state(&self.zone, arena, &format!("@{script}"))
+            .is_some_and(|m| m.running)
+    }
+
+    fn state(&mut self, script: &str) -> String {
+        self.states()
+            .into_iter()
+            .find(|(s, _)| s == script)
+            .map(|(_, st)| st)
+            .expect("the script is listed")
+    }
+
+    /// The arena's script log, as `script: line`.
+    fn log(&mut self) -> Vec<String> {
+        let log = self.ok("b_alice", "arena_script_log", json!({"name": "duel"}));
+        log["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .map(|l| {
+                format!(
+                    "{}: {}",
+                    l["script"].as_str().unwrap_or(""),
+                    l["line"].as_str().unwrap_or("")
+                )
+            })
+            .collect()
+    }
+
+    fn kept(&self) -> Value {
+        // the zone writes it off the game thread
+        oss_server::lua::owner::settle();
+        let b = std::fs::read(self.dir.join("arenas/duel/scripts.json")).expect("scripts.json");
+        serde_json::from_slice(&b).expect("json")
+    }
+
+    /// Moves the zone `step` ticks on, `n` times.
+    fn ticks_by(&mut self, n: u64, step: u64) {
+        for _ in 0..n {
+            self.t += step;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn ticks(&mut self, n: u64) {
+        self.ticks_by(n, 1);
+    }
+
+    /// Ticks to the start of the next second of zone time.
+    fn next_second(&mut self) {
+        let left = 100 - self.t % 100;
+        self.ticks(left);
+    }
+
+    fn join(&mut self, name: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(10);
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(b"duel"),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(20);
+        p
+    }
+
+    fn chat(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(2);
+    }
+
+    /// The chat lines `p` was sent since the last call.
+    fn texts(&mut self, p: PlayerId) -> Vec<String> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+            .map(|(d, _)| {
+                let c = S2CChat::decode(&d).expect("chat").0;
+                String::from_utf8_lossy(&c.text).into_owned()
+            })
+            .collect()
+    }
+
+    fn set_owner_scripts(&mut self, scripts: &str) {
+        self.set_global(&global(scripts));
+    }
+
+    fn set_global(&mut self, text: &str) {
+        write(&self.dir, "conf/global.conf", text.as_bytes());
+        assert!(
+            !self.zone.cfg.reload_changed().is_empty(),
+            "the change is seen"
+        );
+    }
+}
+
+#[test]
+fn an_enabled_script_runs_in_its_live_arena_and_follows_every_write() {
+    let mut t = T::new();
+    t.set("game", GREET);
+    // nobody has started the arena yet
+    assert_eq!(t.state("game"), "stopped");
+    let alice = t.join("Alice");
+    assert!(t.texts(alice).iter().any(|l| l == "hi Alice"), "it runs");
+    assert_eq!(t.state("game"), "running");
+
+    // a new source replaces the running one at once
+    t.set(
+        "game",
+        "on('player.enter', function(p) server.arena_message('hello ' .. p.name) end)\n",
+    );
+    t.texts(alice);
+    t.join("Bob");
+    let heard = t.texts(alice);
+    assert!(heard.iter().any(|l| l == "hello Bob"), "{heard:?}");
+    assert!(!heard.iter().any(|l| l == "hi Bob"), "{heard:?}");
+
+    // disabled, it stops
+    t.enable("game", false);
+    assert_eq!(t.state("game"), "disabled");
+    t.join("Carol");
+    let heard = t.texts(alice);
+    assert!(!heard.iter().any(|l| l.contains("Carol")), "{heard:?}");
+
+    // removed, it never runs again
+    t.enable("game", true);
+    t.ok(
+        "b_alice",
+        "remove_arena_script",
+        json!({"name": "duel", "script": "game"}),
+    );
+    t.join("Dave");
+    let heard = t.texts(alice);
+    assert!(!heard.iter().any(|l| l.contains("Dave")), "{heard:?}");
+}
+
+#[test]
+fn an_arenas_scripts_share_one_store_kept_in_its_scripts_file() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    // named `a`, before `game` by name: `game` still gets each event first
+    t.set(
+        "a",
+        "on('player.enter', function(p) server.arena_message('last ' .. tostring(store.get('last'))) end)\n",
+    );
+    let alice = t.join("Alice");
+    // `game` runs first, and `a` reads what it set
+    assert!(
+        t.texts(alice).iter().any(|l| l == "last Alice"),
+        "the store is shared"
+    );
+    // kept at the next second, not at every write
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice");
+
+    // a set over ScriptStoreMaxBytes (64) is a limit error and changes
+    // nothing
+    t.set(
+        "big",
+        &format!(
+            "on('player.enter', function(p) store.set('big', '{}') end)\n",
+            "x".repeat(80)
+        ),
+    );
+    t.join("Bob");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Bob");
+    assert!(t.kept()["data"].get("big").is_none());
+    assert!(
+        t.log()
+            .iter()
+            .any(|l| l.starts_with("big: ") && l.contains("limit")),
+        "{:?}",
+        t.log()
+    );
+
+    // a wipe empties the data the running scripts see
+    t.ok(
+        "b_alice",
+        "wipe_arena_script_data",
+        json!({"name": "duel", "confirm": "duel"}),
+    );
+    t.ok(
+        "b_alice",
+        "remove_arena_script",
+        json!({"name": "duel", "script": "game"}),
+    );
+    t.texts(alice);
+    t.join("Carol");
+    assert!(
+        t.texts(alice).iter().any(|l| l == "last nil"),
+        "the running scripts see the wipe"
+    );
+}
+
+#[test]
+fn prints_and_a_failed_load_go_to_the_script_log() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set("game", "print('starting')\nerror('nope')\n");
+    assert_eq!(t.state("game"), "failed");
+    let log = t.log();
+    assert!(log.iter().any(|l| l == "game: starting"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("game: ") && l.contains("nope")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(|l| l == "game: stopped: it failed to load"),
+        "{log:?}"
+    );
+    // kept in the file too, by the next second
+    t.next_second();
+    assert_eq!(t.kept()["scripts"][0]["failed"], true);
+
+    // enabling it again tries it again
+    let before = t.log().len();
+    t.enable("game", true);
+    assert_eq!(t.state("game"), "failed");
+    assert!(t.log().len() > before, "it was tried again");
+
+    // a source that loads runs
+    t.set("game", GREET);
+    assert_eq!(t.state("game"), "running");
+    t.texts(alice);
+    t.join("Bob");
+    assert!(t.texts(alice).iter().any(|l| l == "hi Bob"));
+}
+
+/// Each of `src`'s three runaway calls is an overrun: the script fails,
+/// and `game` beside it keeps running.
+fn fails_alone(src: &str, why: &str) {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set("game", GREET);
+    t.set("wild", src);
+    assert_eq!(t.state("wild"), "running");
+    for name in ["Bob", "Carol", "Dave"] {
+        t.join(name);
+    }
+    assert_eq!(t.state("wild"), "failed");
+    assert_eq!(t.state("game"), "running");
+    let log = t.log();
+    let stopped = format!("wild: stopped: {why}: ");
+    assert!(log.iter().any(|l| l.starts_with(&stopped)), "{log:?}");
+    t.texts(alice);
+    t.join("Erin");
+    assert!(
+        t.texts(alice).iter().any(|l| l == "hi Erin"),
+        "game runs on"
+    );
+}
+
+#[test]
+fn a_runaway_script_fails_alone() {
+    fails_alone(
+        "on('player.enter', function() while true do end end)\n",
+        "budget",
+    );
+}
+
+#[test]
+fn a_script_holding_too_much_memory_fails_alone() {
+    // about 3.5 MiB kept: more than an owner script's 2 MiB, well under a
+    // module's 8 MiB
+    fails_alone(
+        "local kept = {}\non('player.enter', function() for i = 1, 56 do kept[#kept + 1] = string.rep('x', 65536) .. #kept end end)\n",
+        "memory",
+    );
+}
+
+#[test]
+fn a_script_holding_its_thread_too_long_fails_alone() {
+    // every call is past the backstop
+    let was = oss_server::lua::engine::hold_calls_to(Some(std::time::Duration::ZERO));
+    struct Restore(Option<std::time::Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            oss_server::lua::engine::hold_calls_to(self.0);
+        }
+    }
+    let _restore = Restore(was);
+    let mut t = T::new();
+    t.join("Alice");
+    // a light handler, which the backstop checks as it loops (every 256
+    // instructions)
+    t.set(
+        "wild",
+        "on('player.enter', function() for i = 1, 1000 do end end)\n",
+    );
+    for name in ["Bob", "Carol", "Dave"] {
+        t.join(name);
+    }
+    assert_eq!(t.state("wild"), "failed");
+    assert!(
+        t.log()
+            .iter()
+            .any(|l| l.starts_with("wild: stopped: budget: ")),
+        "{:?}",
+        t.log()
+    );
+}
+
+#[test]
+fn an_arenas_scripts_share_one_budget_a_second() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    // each is well under one script's second alone, not together
+    let busy = "on('chat.message', function() for i = 1, 60000 do end end)\n";
+    t.set("a", busy);
+    t.set("b", busy);
+    for _ in 0..3 {
+        t.next_second();
+        for _ in 0..10 {
+            t.chat(alice, "busy");
+        }
+    }
+    assert_eq!(t.state("a"), "failed");
+    assert_eq!(t.state("b"), "failed");
+    assert!(
+        t.log()
+            .iter()
+            .any(|l| l == "a: stopped: the arena's scripts went over their budget too often"),
+        "{:?}",
+        t.log()
+    );
+}
+
+#[test]
+fn a_call_s_overruns_and_over_budget_seconds_count_together() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    let busy = "on('chat.message', function() for i = 1, 60000 do end end)\n";
+    // a handler that overruns its memory, cheaply, and keeps nothing after
+    t.set(
+        "a",
+        &format!(
+            "on('player.enter', function() local t = {{}} for i = 1, 56 do t[i] = string.rep('x', 65536) .. i end end)\n{busy}"
+        ),
+    );
+    t.set("b", busy);
+    // a call over its memory: one overrun of a's, the call going on
+    t.join("Bob");
+    t.next_second();
+    // a second over the arena's budget: a's second, b's first
+    for _ in 0..10 {
+        t.chat(alice, "busy");
+    }
+    t.next_second();
+    assert_eq!(t.state("a"), "running");
+    // a's third, of either kind, fails it; b, with one, runs on
+    t.join("Carol");
+    assert_eq!(t.state("a"), "failed");
+    assert_eq!(t.state("b"), "running");
+}
+
+#[test]
+fn one_script_alone_has_the_whole_budget() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set(
+        "a",
+        "on('chat.message', function() for i = 1, 60000 do end end)\n",
+    );
+    for _ in 0..3 {
+        t.next_second();
+        for _ in 0..10 {
+            t.chat(alice, "busy");
+        }
+    }
+    assert_eq!(t.state("a"), "running");
+}
+
+#[test]
+fn suspending_the_arena_stops_its_scripts_and_reviving_it_starts_them() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set("game", GREET);
+    assert_eq!(t.state("game"), "running");
+    let r = t.answer(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert!(r["error"].is_null(), "{r}");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert_eq!(t.state("game"), "stopped");
+    // Alice is still in the arena, and its script no longer runs
+    assert!(!t.runs("game"), "it stopped");
+    t.texts(alice);
+
+    let r = t.answer("b_op", "revive_arena", json!({"name": "duel"}));
+    assert!(r["error"].is_null(), "{r}");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert_eq!(t.state("game"), "running");
+    assert!(t.runs("game"));
+    let carol = t.join("Carol");
+    assert!(
+        t.texts(carol).iter().any(|l| l == "hi Carol"),
+        "it runs again"
+    );
+}
+
+#[test]
+fn a_script_the_host_stops_gets_no_unload_and_one_stopped_in_order_does() {
+    let mut t = T::new();
+    t.join("Alice");
+    // each prints to the script log as it unloads
+    let bye = |_: &str| "on('module.unload', function() print('bye') end)\n".to_owned();
+    let unloads = |t: &mut T, key: &str| {
+        let line = format!("{key}: bye");
+        t.log().iter().filter(|l| **l == line).count()
+    };
+    t.set(
+        "game",
+        &format!("command.add('dance', '', function(p) end)\n{}", bye("game")),
+    );
+    // owner scripts turned off: its command goes with it all the same
+    let arena = t
+        .zone
+        .arenas
+        .iter()
+        .find(|a| a.name == "duel")
+        .map(|a| a.id)
+        .expect("duel");
+    assert_eq!(t.zone.commands.lookup("dance", Some(arena)).len(), 1);
+    t.set_owner_scripts(OFF);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"));
+    assert!(
+        t.zone.commands.lookup("dance", Some(arena)).is_empty(),
+        "its command went"
+    );
+    assert_eq!(unloads(&mut t, "game"), 0, "turned off: no unload");
+    t.set_owner_scripts(ON);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(t.runs("game"));
+    // failed by the host: three seconds over the budget they share, each
+    // call well within its own
+    let busy = "on('chat.message', function() for i = 1, 60000 do end end)\n";
+    t.set("wild", &format!("{busy}{}", bye("wild")));
+    t.set("other", busy);
+    let alice = t.join("Erin");
+    for _ in 0..3 {
+        t.next_second();
+        for _ in 0..10 {
+            t.chat(alice, "busy");
+        }
+    }
+    assert_eq!(t.state("wild"), "failed");
+    assert_eq!(unloads(&mut t, "wild"), 0, "failed: no unload");
+    // disabled by the owner: an orderly stop, which runs it
+    t.enable("game", false);
+    assert_eq!(unloads(&mut t, "game"), 1, "disabled: its unload runs");
+    t.enable("game", true);
+    assert!(t.runs("game"));
+    // its arena suspended
+    let r = t.answer(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert!(r["error"].is_null(), "{r}");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"));
+    assert_eq!(unloads(&mut t, "game"), 1, "suspended: no unload");
+}
+
+#[test]
+fn turning_owner_scripts_off_stops_every_one_without_a_restart() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set("game", GREET);
+    assert!(t.runs("game"));
+    t.set_owner_scripts(OFF);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert_eq!(t.state("game"), "off");
+    assert!(!t.runs("game"));
+    t.texts(alice);
+    t.join("Bob");
+    assert!(!t.texts(alice).iter().any(|l| l == "hi Bob"), "off");
+    // kept, and on again they start
+    assert_eq!(t.kept()["scripts"][0]["enabled"], true);
+    t.set_owner_scripts(ON);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert_eq!(t.state("game"), "running");
+    t.join("Carol");
+    assert!(t.texts(alice).iter().any(|l| l == "hi Carol"), "on again");
+}
+
+#[test]
+fn a_zone_that_cant_keep_up_stops_owner_scripts_first() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set("game", GREET);
+    // a stall with scripts that cost next to nothing fails none
+    t.next_second();
+    t.ticks_by(SHED_TICKS, 2);
+    assert_eq!(t.state("game"), "running", "idle: not shed");
+    t.set(
+        "game",
+        "on('chat.message', function() for i = 1, 60000 do end end)\n",
+    );
+    t.next_second();
+    // a tick short of shedding in a second, then a second on time forgets it
+    t.chat(alice, "busy");
+    t.chat(alice, "busy");
+    t.ticks_by(SHED_TICKS - 1, 2);
+    t.ticks(oss_server::lua::owner::PACE_WINDOW);
+    assert_eq!(t.state("game"), "running");
+    // a slow tick then one on time, over and over: never two slow in a row,
+    // and a tenth of a second lost within one second, by scripts that
+    // cost a tenth of their budget
+    t.chat(alice, "busy");
+    t.chat(alice, "busy");
+    for _ in 0..SHED_TICKS {
+        t.ticks_by(1, 2);
+        t.ticks(1);
+    }
+    assert_eq!(t.state("game"), "failed");
+    let log = t.log();
+    assert_eq!(
+        log.iter()
+            .filter(|l| *l == "game: stopped: the zone could not keep up")
+            .count(),
+        1,
+        "{log:?}"
+    );
+}
+
+#[test]
+fn an_owner_script_reads_no_locked_setting() {
+    let mut t = T::new();
+    // a module the arena names with its pack, which doesn't run (there is
+    // no such module): its section is locked all the same
+    let conf = t.dir.join("arenas/duel/arena.conf");
+    let text = std::fs::read_to_string(&conf).expect("arena.conf");
+    std::fs::write(
+        &conf,
+        text.replace("Modules =", "Modules = ghost:nopack") + "[Ghost]\nLevel = 3\n",
+    )
+    .expect("write");
+    t.zone.cfg.reload_changed();
+    t.set(
+        "game",
+        "on('player.enter', function(p) server.arena_message(tostring(config.get('Misc', 'Greeting')) \
+         .. ' ' .. tostring(config.get('Misc', 'RoomPassword')) \
+         .. ' ' .. tostring(config.get('Lua', 'Modules')) \
+         .. ' ' .. tostring(config.get('General', 'Map')) \
+         .. ' ' .. tostring(config.get('Ghost', 'Level'))) end)\n",
+    );
+    let alice = t.join("Alice");
+    let heard = t.texts(alice);
+    assert!(
+        heard.iter().any(|l| l == "hello nil nil nil nil"),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_write_that_failed_is_made_again() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice");
+    // a folder in the file's place: the next write fails
+    let file = t.dir.join("arenas/duel/scripts.json");
+    let good = std::fs::read(&file).expect("read");
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    t.join("Bob");
+    t.next_second();
+    oss_server::lua::owner::settle();
+    // put right, with the file as it was: the failure is seen at the next
+    // second, and a second after that Bob is written again
+    std::fs::remove_dir_all(&file).expect("remove dir");
+    std::fs::write(&file, &good).expect("write");
+    t.next_second();
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Bob");
+}
+
+#[test]
+fn a_folder_that_stays_unwritable_is_retried_less_and_less_often() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice");
+    let file = t.dir.join("arenas/duel/scripts.json");
+    let good = std::fs::read(&file).expect("read");
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    t.join("Bob");
+    // tried at once, then a second later, then two, then four: eight
+    // seconds on, the next try is three more seconds away
+    for _ in 0..8 {
+        t.next_second();
+        oss_server::lua::owner::settle();
+    }
+    std::fs::remove_dir_all(&file).expect("remove dir");
+    std::fs::write(&file, &good).expect("write");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice", "not tried yet");
+    for _ in 0..3 {
+        t.next_second();
+    }
+    assert_eq!(t.kept()["data"]["last"], "Bob", "tried again, and kept");
+}
+
+#[test]
+fn an_op_fails_rather_than_read_past_a_failed_write() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice");
+    let file = t.dir.join("arenas/duel/scripts.json");
+    let good = std::fs::read(&file).expect("read");
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    t.join("Bob");
+    // the second's write is waiting or has failed already: a write op now
+    // fails either way, and never reads a file without Bob
+    t.next_second();
+    let r = t.write_op(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "other", "source": GREET}),
+    );
+    assert!(!r["error"].is_null(), "{r}");
+    // an op that only reads answers from what the zone holds: Bob, with
+    // nothing written
+    let r = t.ok("b_alice", "list_arena_scripts", json!({"name": "duel"}));
+    assert_eq!(r["arena"], "duel", "{r}");
+    let r = t.ok("b_alice", "arena_script_log", json!({"name": "duel"}));
+    assert!(r["lines"].is_array(), "{r}");
+    assert!(file.is_dir(), "nothing was written");
+    std::fs::remove_dir_all(&file).expect("remove dir");
+    std::fs::write(&file, &good).expect("write");
+    // put right, the next op writes Bob first and reads him
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "other", "source": GREET}),
+    );
+    assert_eq!(t.kept()["data"]["last"], "Bob");
+}
+
+#[test]
+fn a_zone_module_s_command_replaces_an_owner_script_s() {
+    let mut t = T::new();
+    // a zone module of the arena that adds ?dance only when asked
+    write(
+        &t.dir,
+        "lua/dancer/main.lua",
+        b"on('chat.message', function(p, kind, text)\n\
+          if text == 'take' then\n\
+            local ok = pcall(command.add, 'dance', '', function(q) server.message(q.pid, 'module dance') end)\n\
+            server.arena_message('took dance: ' .. tostring(ok))\n\
+          end\n\
+        end)\n",
+    );
+    let conf = t.dir.join("arenas/duel/arena.conf");
+    let text = std::fs::read_to_string(&conf).expect("arena.conf");
+    std::fs::write(&conf, text.replace("Modules =", "Modules = dancer")).expect("write");
+    t.zone.cfg.reload_changed();
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    t.set(
+        "game",
+        "command.add('dance', '', function(p) server.message(p.pid, 'script dance') end)\n",
+    );
+    let alice = t.join("Alice");
+    t.texts(alice);
+    t.chat(alice, "?dance");
+    let heard = t.texts(alice);
+    assert!(heard.iter().any(|l| l == "script dance"), "{heard:?}");
+    // the module adds the name the script holds: it may, and its command
+    // is the one that runs
+    t.chat(alice, "take");
+    let heard = t.texts(alice);
+    assert!(heard.iter().any(|l| l == "took dance: true"), "{heard:?}");
+    t.chat(alice, "?dance");
+    let heard = t.texts(alice);
+    assert!(heard.iter().any(|l| l == "module dance"), "{heard:?}");
+    assert!(!heard.iter().any(|l| l == "script dance"), "{heard:?}");
+}
+
+#[test]
+fn an_op_right_after_the_scripts_wrote_keeps_what_they_wrote() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    t.join("Bob");
+    // before the zone's once-a-second write: the op writes the file whole
+    t.set("other", GREET);
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Bob");
+}
+
+#[test]
+fn scripts_may_shrink_a_store_over_a_lowered_max() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set(p.name, string.rep('x', 20)) end)\n\
+         on('player.leave', function(p) store.set(p.name, nil) end)\n",
+    );
+    let alice = t.join("Alice");
+    t.join("Bob");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["Bob"], "x".repeat(20));
+    // lowered under what the store holds (about 50 bytes)
+    let text = global_with(ON, 16);
+    t.set_global(&text);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    t.join("Carol");
+    let log = t.log();
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("game: ") && l.contains("limit")),
+        "a set that grows it is refused: {log:?}"
+    );
+    // Alice leaving deletes her key, which a store over its max allows
+    let before = t.log().len();
+    core_mod::kick(&mut t.zone, alice);
+    t.ticks(5);
+    t.next_second();
+    assert!(t.kept()["data"].get("Alice").is_none(), "{}", t.kept());
+    assert_eq!(t.log().len(), before, "no error: {:?}", t.log());
+}
+
+#[test]
+fn at_most_eight_scripts_run_in_an_arena() {
+    let mut t = T::new();
+    // a file edited by hand, with nine enabled: the ops refuse a ninth
+    let names = ["game", "a", "b", "c", "d", "e", "f", "g", "h"];
+    let scripts: Vec<Value> = names
+        .iter()
+        .map(|n| {
+            json!({
+                "script": n,
+                "source": format!("on('player.enter', function(p) server.arena_message('{n}') end)\n"),
+                "enabled": true,
+                "failed": false,
+            })
+        })
+        .collect();
+    write(
+        &t.dir,
+        "arenas/duel/scripts.json",
+        serde_json::to_vec(&json!({"scripts": scripts}))
+            .expect("json")
+            .as_slice(),
+    );
+    t.join("Alice");
+    for n in &names[..8] {
+        assert!(t.runs(n), "{n}");
+    }
+    assert!(!t.runs("h"), "the ninth, last by name, doesn't run");
+}
+
+#[test]
+fn an_owner_script_s_load_is_held_to_a_call_s_time() {
+    // every call is past the backstop; a module's load would have its own,
+    // longer one
+    let was = oss_server::lua::engine::hold_calls_to(Some(std::time::Duration::ZERO));
+    struct Restore(Option<std::time::Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            oss_server::lua::engine::hold_calls_to(self.0);
+        }
+    }
+    let _restore = Restore(was);
+    let mut t = T::new();
+    t.join("Alice");
+    t.set("game", "for i = 1, 1000 do end\n");
+    assert_eq!(t.state("game"), "failed");
+}

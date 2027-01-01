@@ -283,6 +283,45 @@ pub fn owner_settings_entries(
     entries
 }
 
+/// The sections every key of which is a locked setting (zone-link 0.27.0),
+/// lower-case: the policy's (`Arenas`) among them.
+const LOCKED_SECTIONS: &[&str] = &[
+    "packs",
+    "modules",
+    "lua",
+    "npc",
+    "grants",
+    "security",
+    "features",
+    "zonelink",
+    "ownersettingtext",
+    "arenas",
+];
+
+/// Whether `section`/`key` of an arena is a locked setting (zone-link
+/// 0.27.0): never an owner setting, and missing to its owner scripts.
+/// `modules` are the modules the arena runs, any case: a section named
+/// after one is locked. So is a denied setting ([`super::ops::denied`]),
+/// every key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`,
+/// `Security`, `Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`,
+/// and every key whose name holds `password`, `passwd`, `secret` or
+/// `token`. This zone keeps what its other ops change (controls, bots,
+/// co-mods and the rest) outside the arena's configuration, except the
+/// pack and features, whose sections are locked already.
+pub fn locked_setting<S: AsRef<str>>(section: &str, key: &str, modules: &[S]) -> bool {
+    let key_lower = key.to_ascii_lowercase();
+    super::ops::denied(section, key)
+        || LOCKED_SECTIONS
+            .iter()
+            .any(|s| section.eq_ignore_ascii_case(s))
+        || modules
+            .iter()
+            .any(|m| section.eq_ignore_ascii_case(m.as_ref()))
+        || ["password", "passwd", "secret", "token"]
+            .iter()
+            .any(|w| key_lower.contains(w))
+}
+
 /// A warning for each of `keys` (the `[Arenas]` section's keys, as written)
 /// that is `OwnerSettings` and a number the zone never reads (zone-link
 /// 0.31.0): `OwnerSettings1`, any number above 16 such as `OwnerSettings17`
@@ -739,6 +778,12 @@ pub trait OwnerWorld: ArenaWorld {
     /// when they can't be read now, so nothing is written over them.
     fn scripts(&mut self, _arena: &str) -> Result<super::scripts::Scripts, String> {
         Ok(super::scripts::Scripts::default())
+    }
+    /// The arena's owner scripts for an op that only reads them: as
+    /// [`OwnerWorld::scripts`], or as the zone holds them, with nothing
+    /// written first.
+    fn scripts_to_read(&mut self, arena: &str) -> Result<super::scripts::Scripts, String> {
+        self.scripts(arena)
     }
     /// Whether this zone runs owner scripts at all: a zone without the
     /// scripts' runtime keeps them and answers the script ops, and no
@@ -1426,7 +1471,21 @@ fn read_scripts(
     world: &mut dyn OwnerWorld,
     name: &str,
 ) -> Result<super::scripts::Scripts, ErrorObj> {
-    world.scripts(name).map_err(|e| {
+    scripts_read_error(world.scripts(name))
+}
+
+/// The arena's scripts for an op that only reads them.
+fn scripts_to_read(
+    world: &mut dyn OwnerWorld,
+    name: &str,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    scripts_read_error(world.scripts_to_read(name))
+}
+
+fn scripts_read_error(
+    r: Result<super::scripts::Scripts, String>,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    r.map_err(|e| {
         err(
             "internal",
             &format!("The arena's scripts couldn't be read: {e}"),
@@ -1442,7 +1501,8 @@ fn scripts_full() -> ErrorObj {
 
 /// Whether the arena's scripts run now, as far as the arena goes: owner
 /// scripts are on, this zone runs them, its record is `active` (or it is a
-/// zone arena, `None`) and it is running.
+/// zone arena: no record but a declined one, `None`, as
+/// [`arenas::Book::owner_record`] gives it) and it is running.
 fn scripts_run(
     world: &mut dyn OwnerWorld,
     on: bool,
@@ -1471,9 +1531,9 @@ pub fn scripts_json(
     policy: &OwnerPolicy,
     name: &str,
 ) -> Result<Value, ErrorObj> {
-    let s = read_scripts(world, name)?;
+    let s = scripts_to_read(world, name)?;
     let on = policy.scripts_on();
-    let runs = scripts_run(world, on, book.records.get(name), name);
+    let runs = scripts_run(world, on, book.owner_record(name), name);
     Ok(json!({
         "arena": name,
         "scripts": script_entries(&s, on, runs),
@@ -1494,11 +1554,11 @@ fn script_read(
     match op {
         "list_arena_scripts" => scripts_json(book, world, policy, name),
         "get_arena_script" => {
-            let s = read_scripts(world, name)?;
+            let s = scripts_to_read(world, name)?;
             let script = a.script.as_deref().unwrap_or_default();
             let x = s.get(script).ok_or_else(no_such_script)?;
             let on = policy.scripts_on();
-            let runs = scripts_run(world, on, book.records.get(name), name);
+            let runs = scripts_run(world, on, book.owner_record(name), name);
             Ok(json!({
                 "arena": name,
                 "script": super::scripts::entry(x, super::scripts::state(x, on, runs)),
@@ -1507,7 +1567,7 @@ fn script_read(
         }
         _ => {
             // arena_script_log
-            let s = read_scripts(world, name)?;
+            let s = scripts_to_read(world, name)?;
             let lines: Vec<&super::scripts::LogLine> = s
                 .log
                 .iter()
@@ -2534,6 +2594,43 @@ pub fn set_settings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn locked_settings() {
+        use super::locked_setting;
+        let mods = ["ctf", "NpcGuard"];
+        for (sec, key) in [
+            ("General", "Map"),
+            ("general", "ScoreGroup"),
+            ("Modules", "Anything"),
+            ("Lua", "Modules"),
+            ("lua", "NpcModules"),
+            ("Packs", "Required"),
+            ("NPC", "MaxPerArena"),
+            ("Grants", "ScriptKinds"),
+            ("Security", "Level"),
+            ("Features", "OwnerMay"),
+            ("ZoneLink", "Url"),
+            ("OwnerSettingText", "Misc:GreetMessage"),
+            ("Arenas", "OwnerScripts"),
+            ("CTF", "FlagReward"),
+            ("npcguard", "Range"),
+            ("Misc", "AdminPassword"),
+            ("Chat", "BotToken"),
+            ("Any", "SharedSecret"),
+            ("Any", "passwd"),
+        ] {
+            assert!(locked_setting(sec, key, &mods), "{sec}:{key}");
+        }
+        for (sec, key) in [
+            ("Misc", "GreetMessage"),
+            ("Warbird", "BombSpeed"),
+            ("General", "MaxPlayers"),
+            ("Soccer", "Mode"),
+        ] {
+            assert!(!locked_setting(sec, key, &mods), "{sec}:{key}");
+        }
+    }
+
     use super::*;
 
     fn graphics_args(picks: Value) -> Map<String, Value> {

@@ -233,21 +233,53 @@ fn save_timers(zone: &mut Zone, name: &str, t: &[Timer]) -> Result<(), String> {
     write_durably(&dir.join(TIMERS), &json).map_err(|e| e.to_string())
 }
 
-/// The owner scripts of the arena `name`, from its folder.
+/// The owner scripts of the arena `name`, from its folder, with what its
+/// running scripts wrote since the zone last kept it
+/// ([`crate::lua::host::flush_owner_scripts`]).
 pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
     match arena_dir(zone, name) {
-        Some(d) => load_scripts(&d),
+        Some(d) => {
+            crate::lua::host::flush_owner_scripts(zone, &d)
+                .map_err(|e| format!("the arena's running scripts couldn't be kept first: {e}"))?;
+            load_scripts(&d)
+        }
+        None => Ok(Scripts::default()),
+    }
+}
+
+/// The owner scripts of the arena `name` for an op that only reads them:
+/// as the zone holds them while they run, newer than their file by what
+/// the running scripts wrote since, or else from the file. Nothing is
+/// written, or waited for, on the game thread.
+pub fn scripts_to_read(zone: &Zone, name: &str) -> Result<Scripts, String> {
+    match arena_dir(zone, name) {
+        Some(d) => match crate::lua::host::owner_scripts_held(zone, &d) {
+            Some(s) => Ok(s),
+            None => load_scripts(&d),
+        },
         None => Ok(Scripts::default()),
     }
 }
 
 /// Writes the arena's owner scripts whole, in the folder a write to it
-/// lands in. A `scripts.json` there that doesn't parse is first moved
-/// aside ([`move_damaged_aside`]), so the write never loses it.
+/// lands in ([`write_scripts_in`]), through the zone's one writer of
+/// scripts files, so it never meets a write of the running scripts' log
+/// and data under way ([`crate::lua::owner::write_now`]); the zone's
+/// running scripts then follow what was written
+/// ([`crate::lua::host::owner_scripts_written`]).
 fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> {
     let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
+    crate::lua::owner::write_now(&dir, Some(s.clone()))?;
+    crate::lua::host::owner_scripts_written(zone, &dir, s);
+    Ok(())
+}
+
+/// Writes owner scripts whole to `dir`'s `scripts.json`. A file there that
+/// doesn't parse is first moved aside, to `scripts.json.damaged` (or
+/// `.damaged.2` and on), so the write never loses it.
+pub fn write_scripts_in(dir: &Path, s: &Scripts) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-    move_damaged_aside(&dir)?;
+    move_damaged_aside(dir)?;
     write_durably(&dir.join(SCRIPTS), &json).map_err(|e| e.to_string())
 }
 
@@ -816,6 +848,12 @@ impl OwnerWorld for Live<'_> {
     }
     fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
         scripts_of(self.w.zone, arena)
+    }
+    fn scripts_to_read(&mut self, arena: &str) -> Result<Scripts, String> {
+        scripts_to_read(self.w.zone, arena)
+    }
+    fn runs_scripts(&mut self) -> bool {
+        crate::lua::host::runs_owner_scripts(self.w.zone)
     }
     fn timers(&mut self, arena: &str) -> Result<Vec<Timer>, String> {
         timers_of(self.w.zone, arena)
