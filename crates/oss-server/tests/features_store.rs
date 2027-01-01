@@ -2324,3 +2324,152 @@ fn an_arena_created_after_the_install_gets_its_layout_without_another_op() {
     let again = oss_server::modules::packsettings::read_file(&duel).expect("readable");
     assert_eq!(again.revision, 1);
 }
+
+// ---- pack signature files at start (zone-link 0.42.0, Applying) --------------
+
+/// Puts a signature file beside `version`'s archive, as a verified install
+/// or update leaves one (or an operator does: start-up doesn't ask which).
+fn put_signature(p: &store::Paths, version: &str) -> PathBuf {
+    let sig = p.pack_signature(PACK, version);
+    std::fs::write(&sig, format!("a signature for {version}\n")).expect("sig");
+    sig
+}
+
+/// A removal and an update to another pack leave the old archive and its
+/// signature file while the zone runs; at the next start, nothing names the
+/// archive, so both go, and the new version's pair stays.
+#[test]
+fn an_unnamed_archive_and_its_signature_go_at_start() {
+    // a removal
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let (zip, sig) = {
+        let mut h = H::new(&dir);
+        h.install(install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ))
+        .expect("installed");
+        let sig = put_signature(&p, "0.1.0");
+        h.remove(Remove {
+            id: ID.into(),
+            delete_data: false,
+            confirm: None,
+        })
+        .expect("removed");
+        let zip = p.pack_archive(PACK, "0.1.0");
+        assert!(
+            zip.is_file() && sig.is_file(),
+            "both stay while the zone runs"
+        );
+        (zip, sig)
+    };
+    let _h = H::new(&dir);
+    assert!(!zip.exists(), "nothing names it: deleted at start");
+    assert!(!sig.exists(), "its signature goes with it");
+
+    // an update to another pack version
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let (old_zip, old_sig, new_sig) = {
+        let mut h = H::new(&dir);
+        h.install(install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ))
+        .expect("installed");
+        let old_sig = put_signature(&p, "0.1.0");
+        h.update(update_req("0.2.0")).expect("updated");
+        let new_sig = put_signature(&p, "0.2.0");
+        let old_zip = p.pack_archive(PACK, "0.1.0");
+        assert!(
+            old_zip.is_file() && old_sig.is_file(),
+            "both stay while the zone runs"
+        );
+        (old_zip, old_sig, new_sig)
+    };
+    let _h = H::new(&dir);
+    assert!(!old_zip.exists(), "nothing names it: deleted at start");
+    assert!(!old_sig.exists(), "its signature goes with it");
+    assert!(
+        p.pack_archive(PACK, "0.2.0").is_file(),
+        "the feature names it"
+    );
+    assert!(new_sig.is_file(), "and its signature stays");
+}
+
+/// An archive that the zone's own `[Packs]` or another installed feature
+/// still names keeps its signature file at start, once the feature that
+/// brought it is removed.
+#[test]
+fn a_named_archive_keeps_its_signature_at_start() {
+    let with_pack = || {
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        })
+    };
+    let remove = |h: &mut H| {
+        h.remove(Remove {
+            id: ID.into(),
+            delete_data: false,
+            confirm: None,
+        })
+        .expect("removed");
+    };
+
+    // named by the zone's own [Packs]
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let global = dir.0.join("conf/global.conf");
+    let own = std::fs::read_to_string(&global).expect("global.conf");
+    std::fs::write(&global, format!("{own}[Packs]\nOptional = {PACK} 0.1.0\n")).expect("write");
+    std::fs::create_dir_all(&p.pack_dir).expect("mkdir");
+    std::fs::write(p.pack_archive(PACK, "0.1.0"), pack_zip("0.1.0")).expect("zip");
+    let sig = {
+        let mut h = H::new(&dir);
+        h.install(install_req(with_pack(), "0.1.0"))
+            .expect("installed");
+        let sig = put_signature(&p, "0.1.0");
+        remove(&mut h);
+        sig
+    };
+    let _h = H::new(&dir);
+    assert!(p.pack_archive(PACK, "0.1.0").is_file(), "[Packs] names it");
+    assert!(sig.is_file(), "so its signature stays");
+
+    // named by another installed feature
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let sig = {
+        let mut h = H::new(&dir);
+        h.install(install_req(with_pack(), "0.1.0"))
+            .expect("installed");
+        let sig = put_signature(&p, "0.1.0");
+        // another feature using the same archive, as its record says
+        let mut records = store::read_records(&p).expect("records");
+        let mut other = records[ID].clone();
+        other.id = "example.other".into();
+        other.module = None;
+        records.insert(other.id.clone(), other);
+        std::fs::write(
+            p.records(),
+            store::records_bytes(&records).expect("not empty"),
+        )
+        .expect("records");
+        remove(&mut h);
+        sig
+    };
+    let _h = H::new(&dir);
+    assert!(
+        p.pack_archive(PACK, "0.1.0").is_file(),
+        "another feature names it"
+    );
+    assert!(sig.is_file(), "so its signature stays");
+}

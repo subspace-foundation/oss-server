@@ -221,6 +221,9 @@ OpenSec key in `data/`) is kept.
 
 **Update a pack:** copy its zip to `/var/lib/oss-test-zone/zone/packs/<pack id>-<version>.zip`,
 put the new version in `[Packs] Optional` in `conf/global.conf`, and restart the zone.
+To send it signed, put its signature file beside it as `<pack id>-<version>.pack.sig`
+before the restart. The zone reads that file when it first loads the pack, so adding,
+replacing or removing one beside a pack already loaded takes a restart too.
 
 **Update the browser page:** run oss-client's `web/build.sh` into the page folder again
 (or, for the fallback page, change `VERSION` and `SHA256` in `fetch-play.sh` and run it).

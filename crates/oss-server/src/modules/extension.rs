@@ -152,7 +152,9 @@
 //! loads: adding, replacing or removing a `.pack.sig` beside a pack the zone
 //! has already loaded takes a restart. A feature bundle may carry its pack's
 //! signature, which [`super::features::bundle::pack_signature`] checks; an
-//! install doesn't yet keep it beside the archive (oss-server#577).
+//! install or update writes one that verifies beside the archive, in its
+//! transaction (zone-link 0.42.0), so a pack that first loads after the op
+//! is sent signed.
 //!
 //! Nothing else the client offers is granted yet.
 //!
