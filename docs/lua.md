@@ -627,11 +627,22 @@ What it does have works as for a module, except:
 - `score.add` returns `false` and adds nothing in an arena whose points
   other arenas share: one whose `General:ScoreGroup` is set to anything but
   its own base name (`duel` for `duel2`), whether or not another arena of
-  that group is running. The server keeps shared points under that group,
-  so a script's points never reach past its arena. Without a
-  `ScoreGroup`, an arena shares points only with its numbered copies
-  (`duel`, `duel2`), which are the same arena and owner, so a script adds
-  them there.
+  that group is running, and one whose group another arena also has (an
+  arena whose `ScoreGroup` is `duel`, for `duel`). An arena's group is its
+  `ScoreGroup`, or its base name without one. The server keeps shared
+  points under that group, so a script's points never reach past its
+  arena. Other arenas count whether they run or not: every running arena;
+  every arena folder an arena reads (not one named for a numbered arena,
+  such as `duel2`), `(default)` and `(public)` included; and the arenas
+  with no folder of their own, when the settings they fall back to
+  (`conf/arena.conf`, `arena.conf` or `arenas/(default)/arena.conf`) set a
+  `ScoreGroup`. Folders are resolved as the zone resolves an arena's
+  settings, includes and all, when a script starts and once a second
+  after, so a change is seen within a second. If a file on the way can't
+  be read (anything but one that isn't there), every arena's points count
+  as shared until it can. An arena with no other arena in its group shares
+  points only with its numbered copies (`duel`, `duel2`), which are the
+  same arena and owner, so a script adds them there.
 
 ## Example
 

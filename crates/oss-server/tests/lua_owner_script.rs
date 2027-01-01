@@ -8,7 +8,7 @@
 //! and sound spacing, and no points added where other arenas share them.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +22,7 @@ use oss_sandbox::{Limits, Value};
 use oss_server::lua::api::{Out, OwnerLimits, PlayerInfo, Shared};
 use oss_server::lua::engine::{Engine, Step};
 use oss_server::lua::grants::{GrantItem, GrantView};
-use oss_server::lua::host::{self, points_shared};
+use oss_server::lua::host::{self, points_shared, points_shared_in};
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::player::{ClientKind, PlayerId};
@@ -543,6 +543,46 @@ fn points_are_shared_when_the_score_group_is_not_the_base_name() {
     );
     assert!(!points_shared("race", Some("race")), "its own base name");
     assert!(!points_shared("race3", Some("race")), "its own base name");
+}
+
+/// An arena's points are shared too when an arena of another base name has
+/// the same group: one that names this arena's base name as its
+/// `ScoreGroup`, or one with the same `ScoreGroup`.
+#[test]
+fn points_are_shared_when_another_arena_has_the_same_group() {
+    let groups = |list: &[(&str, &[&str])]| {
+        list.iter()
+            .map(|(g, bases)| {
+                (
+                    (*g).to_owned(),
+                    bases
+                        .iter()
+                        .map(|b| (*b).to_owned())
+                        .collect::<BTreeSet<_>>(),
+                )
+            })
+            .collect::<HashMap<_, _>>()
+    };
+    let alone = groups(&[("duel", &["duel"]), ("race", &["race"])]);
+    assert!(!points_shared_in("duel", None, &alone));
+    assert!(!points_shared_in("duel2", None, &alone), "a numbered copy");
+    assert!(!points_shared_in("race", Some("race"), &alone));
+    let named = groups(&[("duel", &["duel", "other"])]);
+    assert!(
+        points_shared_in("duel", None, &named),
+        "another arena names duel as its group"
+    );
+    assert!(points_shared_in("duel3", None, &named), "and its copies");
+    assert!(
+        points_shared_in("duel", Some("duel"), &named),
+        "its own group set to its base name"
+    );
+    let league = groups(&[("league", &["ctf", "pub"])]);
+    assert!(points_shared_in("ctf", Some("league"), &league));
+    assert!(
+        points_shared_in("ctf", Some("league"), &HashMap::new()),
+        "its own group is enough"
+    );
 }
 
 /// A `false` for shared points counts towards no quota: the arena's 100
