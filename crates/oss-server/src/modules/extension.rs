@@ -156,6 +156,11 @@
 //! transaction (zone-link 0.42.0), so a pack that first loads after the op
 //! is sent signed.
 //!
+//! `pack_cues` is granted whenever the client offers it; a granted player is
+//! marked with [`PackCuesGranted`], and [`send_cue`] sends it a `CUE` on its
+//! `pack_idx` for a pack it holds (pack-cues 0.1.0). The quest `music`
+//! action sends one ([`super::npc::quest`], npc 0.37.2).
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -173,7 +178,7 @@ use std::sync::{Arc, Mutex};
 
 use oss_proto::ext::{
     self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, Message, PackEntry, PackSignature,
-    Via, check_ack, compress, compression,
+    Via, check_ack, compress, compression, cues::Cue,
 };
 use sha2::{Digest, Sha256};
 
@@ -1111,6 +1116,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         caps.caps.pack_settings && zone.res.get::<PackSettingsStore>().is_some();
     let grant_staff_levels = caps.caps.staff_levels;
     let grant_level_file_swap = caps.caps.level_file_swap && super::level_swap::enabled(zone);
+    let grant_pack_cues = caps.caps.pack_cues;
     if grant_pack_list {
         // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
         packs.truncate(usize::from(ext::CONTROL));
@@ -1139,6 +1145,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             staff_levels: grant_staff_levels,
             level_file_swap: grant_level_file_swap,
             pack_signatures: grant_pack_signatures,
+            pack_cues: grant_pack_cues,
             ..Capabilities::default()
         },
         // with pack_list the list follows in PACK_LIST frames
@@ -1228,6 +1235,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if grant_level_file_swap {
             p.ext.insert(LevelFileSwapGranted);
+        }
+        if grant_pack_cues {
+            p.ext.insert(PackCuesGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -1613,6 +1623,11 @@ pub struct ShipVisualGranted;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaffLevelsGranted;
 
+/// Marks a player whose `CAPS_ACK` granted `pack_cues`. Inserted when that
+/// `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackCuesGranted;
+
 /// A `CMD_LIST_REQ` from a client granted `commands`, for the module that
 /// answers it (`cmdlist`).
 #[derive(Debug, Clone)]
@@ -1851,6 +1866,38 @@ pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8
     false
 }
 
+/// Sends `player` `cue` on its `pack_idx` for `pack_id`, in a reliable
+/// datagram (pack-cues: never a sized transfer). Returns false, sending
+/// nothing, unless the player was granted `pack_cues` and holds (or was
+/// sent) the pack, or if the cue can't be encoded.
+pub fn send_cue(zone: &mut Zone, player: PlayerId, pack_id: &str, cue: Cue) -> bool {
+    let granted = zone
+        .players
+        .get(player)
+        .is_some_and(|p| p.ext.get::<PackCuesGranted>().is_some());
+    if !granted {
+        return false;
+    }
+    let Some(idx) = held_pack_idx(zone, player, pack_id) else {
+        return false;
+    };
+    let frame = Frame {
+        pack_idx: idx,
+        long: false,
+        message: Message::Cue(cue),
+    };
+    match frame.encode(datagram_via(zone, player)) {
+        Ok(bytes) => {
+            zone.send(player, &bytes, SendFlags::RELIABLE);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(target: "extension", pid = player.0, pack = pack_id, "can't send CUE: {e}");
+            false
+        }
+    }
+}
+
 /// `player`'s `pack_idx` for `pack_id`, if it holds (or was sent) that pack.
 pub fn held_pack_idx(zone: &Zone, player: PlayerId, pack_id: &str) -> Option<u16> {
     let s = zone.players.get(player)?.ext.get::<Session>()?;
@@ -2019,6 +2066,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<PackSettingsGranted>();
                 p.ext.remove::<StaffLevelsGranted>();
                 p.ext.remove::<LevelFileSwapGranted>();
+                p.ext.remove::<PackCuesGranted>();
             }
         }
     }

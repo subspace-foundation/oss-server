@@ -133,6 +133,35 @@ on_enter = [ { do = "complete" } ]
 on_complete = [ { do = "title", id = "champion" }, { do = "look", id = "gilded" } ]
 "#;
 
+/// The second pack's quest that needs its own pack's `champion` title,
+/// which it reads as `beta.npcs:champion`.
+const PODIUM: &str = r#"format = 1
+id = "podium"
+name = "Podium"
+repeat = "always"
+requires = "title:champion"
+start = { on = "signal", name = "podium" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "set_flag", flag = "podium" } ]
+"#;
+
+/// The first pack's quest that needs its own `champion` title, bare.
+const PLINTH: &str = r#"format = 1
+id = "plinth"
+name = "Plinth"
+repeat = "always"
+requires = "title:champion"
+start = { on = "signal", name = "plinth" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "set_flag", flag = "plinth" } ]
+"#;
+
 /// A title and a look with the same ids, which both packs' `rewards.toml`
 /// register.
 const REWARDS: &str = r#"
@@ -264,6 +293,14 @@ fn zone(beta_feature: Option<&str>) -> TempDir {
         (
             format!("packs/{ALPHA}/server/quests/crest.quest.toml"),
             CREST.into(),
+        ),
+        (
+            format!("packs/{BETA}/server/quests/podium.quest.toml"),
+            PODIUM.into(),
+        ),
+        (
+            format!("packs/{ALPHA}/server/quests/plinth.quest.toml"),
+            PLINTH.into(),
         ),
         (
             format!("packs/{ALPHA}/server/quests/lap.quest.toml"),
@@ -704,6 +741,45 @@ fn a_quest_of_the_second_pack_grants_that_pack_s_title_and_look() {
         both.sort_unstable();
         assert_eq!(held, both, "{kind}");
     }
+}
+
+/// A `title:` condition in the second pack's quest reads the title that
+/// pack's quest granted (`beta.npcs:champion` in the player's titles), and
+/// the first pack's bare `title:` reads only the first pack's own
+/// (npc 0.36.0).
+#[test]
+fn a_second_pack_s_title_condition_reads_the_title_its_own_quest_granted() {
+    let mut h = H::new();
+    for pack in [ALPHA, BETA] {
+        packrewards::register_pack_rewards(&mut h.zone, pack, REWARDS).expect("registered");
+    }
+    let p = h.join("dock-pilot", "duo");
+    h.start_quest(p, "podium");
+    assert!(
+        !h.flags(p, BETA).contains(&"podium".to_owned()),
+        "no title yet"
+    );
+
+    h.start_quest(p, "medal");
+    let beta = packrewards::id(&h.zone, BETA, "title", "champion").expect("registered");
+    assert_eq!(grants::held(&h.zone, p, "title"), vec![u32::from(beta)]);
+    h.start_quest(p, "podium");
+    assert!(
+        h.flags(p, BETA).contains(&"podium".to_owned()),
+        "the second pack's quest sees the second pack's title"
+    );
+    h.start_quest(p, "plinth");
+    assert!(
+        !h.flags(p, ALPHA).contains(&"plinth".to_owned()),
+        "the first pack's quest doesn't take it for its own"
+    );
+
+    h.start_quest(p, "crest");
+    h.start_quest(p, "plinth");
+    assert!(
+        h.flags(p, ALPHA).contains(&"plinth".to_owned()),
+        "its own title, once the first pack's quest grants it"
+    );
 }
 
 #[test]
