@@ -163,6 +163,23 @@
 //! cues' limit on music changes; one over it is dropped). The quest `music`
 //! action sends one ([`super::npc::quest`], npc 0.37.2).
 //!
+//! `hud_layout` is granted whenever the client offers it; a granted player is
+//! marked with [`HudLayoutGranted`] and is sent `HUD_POLICY` on each arena
+//! entry, and again whenever its arena's settings are reloaded (spec page
+//! `extension-packet`, "HUD_POLICY"). A client without the grant is never
+//! sent one. The policy comes from two settings in the arena's `arena.conf`
+//! ([`HudPolicySetting`]):
+//!
+//! - `[HUD] PackSlots`: which HUD slots packs may take. `all` (the default),
+//!   `none`, or a comma-separated list of slot names from the slot table
+//!   (`energy_bar`, `energy_number`, `effects`, `status`, `items`, `weapons`,
+//!   `radar`, `stat_box`, `chat`, `centre_note`; case and spaces are
+//!   ignored). An unknown name is logged and left out.
+//! - `[HUD] PlayerStyles`: whether the player's personal HUD styles may run
+//!   in the arena, `on` (the default) or `off`. Only `off`, `no`, `false` or
+//!   `0` turn them off. It limits the arena only: which `personal_packs`
+//!   scope the zone grants is still `Extensions:PersonalPacks`.
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -179,8 +196,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use oss_proto::ext::{
-    self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, Message, PackEntry, PackSignature,
-    Via, check_ack, compress, compression, cues::Cue,
+    self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, HudPolicy, Message, PackEntry,
+    PackSignature, Via, check_ack, compress, compression, cues::Cue,
 };
 use sha2::{Digest, Sha256};
 
@@ -1047,22 +1064,150 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
             if needs.broken {
                 tracing::error!(target: "extension", arena = arena.0, "arena's required packs can't be served; nobody can enter it");
             }
+            let hud = HudPolicySetting::read(&cfg);
             if let Some(a) = zone.arenas.get_mut(arena) {
                 a.ext.insert(needs);
+            }
+            if let Some(a) = zone.arenas.get_mut(arena) {
+                a.ext.insert(hud);
             }
             // a pack added to an arena a player is in reaches them now
             let here: Vec<PlayerId> = zone.players.in_arena(arena).map(|p| p.id).collect();
             for p in here {
                 offer_arena_only(zone, p, arena);
+                // and a reload sends the arena's HUD_POLICY again
+                send_hud_policy(zone, p, arena);
             }
         }
         ArenaActionKind::Destroy => {
             if let Some(a) = zone.arenas.get_mut(arena) {
                 a.ext.remove::<ArenaPacks>();
+                a.ext.remove::<HudPolicySetting>();
             }
         }
         _ => {}
     }
+}
+
+// ---- HUD policy -----------------------------------------------------------------
+
+/// The HUD slots, in the order of the slot table (spec page
+/// `lua-client-api`, "The slots"): slot `i` is bit `i` of `pack_slots`.
+pub const HUD_SLOTS: [&str; 10] = [
+    "energy_bar",
+    "energy_number",
+    "effects",
+    "status",
+    "items",
+    "weapons",
+    "radar",
+    "stat_box",
+    "chat",
+    "centre_note",
+];
+
+/// Every slot's bit: packs may take them all.
+pub const ALL_HUD_SLOTS: u16 = (1 << HUD_SLOTS.len()) - 1;
+
+/// An arena's `[HUD]` settings, read with its `arena.conf` and kept on the
+/// arena: what its `HUD_POLICY` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudPolicySetting {
+    /// `[HUD] PackSlots`: the slots packs may take, one bit each.
+    pub pack_slots: u16,
+    /// `[HUD] PlayerStyles`: the player's personal HUD styles may run.
+    pub personal_styles: bool,
+}
+
+impl Default for HudPolicySetting {
+    /// No rule: packs may take every slot, and personal styles may run.
+    fn default() -> Self {
+        Self {
+            pack_slots: ALL_HUD_SLOTS,
+            personal_styles: true,
+        }
+    }
+}
+
+impl HudPolicySetting {
+    /// The `[HUD]` settings of an arena's config.
+    pub fn read(cfg: &crate::config::ConfigFile) -> Self {
+        Self {
+            pack_slots: parse_pack_slots(cfg.get("HUD", "PackSlots")),
+            personal_styles: parse_player_styles(cfg.get("HUD", "PlayerStyles")),
+        }
+    }
+
+    /// The `HUD_POLICY` that says it.
+    pub fn message(&self) -> Message {
+        Message::HudPolicy(HudPolicy {
+            version: 0,
+            pack_slots: self.pack_slots & ALL_HUD_SLOTS,
+            personal_styles: self.personal_styles,
+        })
+    }
+}
+
+/// `[HUD] PackSlots`: `all` (or unset, or empty) is every slot, `none` no
+/// slot, and anything else a comma-separated list of slot names
+/// ([`HUD_SLOTS`]), case and spaces ignored. An unknown name is logged and
+/// left out.
+pub fn parse_pack_slots(setting: Option<&str>) -> u16 {
+    let value = setting
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match value.as_str() {
+        "" | "all" => ALL_HUD_SLOTS,
+        "none" => 0,
+        list => list
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .fold(0, |mask, name| {
+                match HUD_SLOTS.iter().position(|slot| *slot == name) {
+                    Some(bit) => mask | 1 << bit,
+                    None => {
+                        tracing::warn!(target: "extension", slot = name, "[HUD] PackSlots names a slot that doesn't exist; left out");
+                        mask
+                    }
+                }
+            }),
+    }
+}
+
+/// `[HUD] PlayerStyles`: on unless set to `off`, `no`, `false` or `0`. Any
+/// other value but `on`, `yes`, `true` or `1` is logged and read as on.
+pub fn parse_player_styles(setting: Option<&str>) -> bool {
+    let value = setting
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match value.as_str() {
+        "off" | "no" | "false" | "0" => false,
+        "" | "on" | "yes" | "true" | "1" => true,
+        other => {
+            tracing::warn!(target: "extension", value = other, "[HUD] PlayerStyles is not on or off; personal styles stay on");
+            true
+        }
+    }
+}
+
+/// Sends `player` its arena's `HUD_POLICY`, if it holds the `hud_layout`
+/// grant. An arena with no `[HUD]` settings sends the default: every slot,
+/// personal styles on.
+fn send_hud_policy(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
+    let granted = zone
+        .players
+        .get(player)
+        .is_some_and(|p| p.ext.get::<HudLayoutGranted>().is_some());
+    if !granted {
+        return;
+    }
+    let setting = zone
+        .arenas
+        .get(arena)
+        .and_then(|a| a.ext.get::<HudPolicySetting>().copied())
+        .unwrap_or_default();
+    send_control_datagram(zone, player, setting.message());
 }
 
 // ---- packets ------------------------------------------------------------------
@@ -1119,6 +1264,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let grant_staff_levels = caps.caps.staff_levels;
     let grant_level_file_swap = caps.caps.level_file_swap && super::level_swap::enabled(zone);
     let grant_pack_cues = caps.caps.pack_cues;
+    let grant_hud_layout = caps.caps.hud_layout;
     if grant_pack_list {
         // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
         packs.truncate(usize::from(ext::CONTROL));
@@ -1148,6 +1294,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             level_file_swap: grant_level_file_swap,
             pack_signatures: grant_pack_signatures,
             pack_cues: grant_pack_cues,
+            hud_layout: grant_hud_layout,
             ..Capabilities::default()
         },
         // with pack_list the list follows in PACK_LIST frames
@@ -1241,6 +1388,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         if grant_pack_cues {
             p.ext.insert(PackCuesGranted);
         }
+        if grant_hud_layout {
+            p.ext.insert(HudLayoutGranted);
+        }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
     // Encoded before the switch, so it fits the original limits.
@@ -1278,6 +1428,10 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
                 tracing::warn!(target: "extension", pid = player.0, "can't split the pack list: {e}");
             }
         }
+    }
+    // A player already in an arena gets its policy now, after the pack list.
+    if grant_hud_layout && let Some(arena) = zone.players.get(player).and_then(|p| p.arena) {
+        send_hud_policy(zone, player, arena);
     }
     tracing::debug!(target: "extension", pid = player.0, packs = offered, "CAPS answered");
 }
@@ -1624,6 +1778,11 @@ pub struct ShipVisualGranted;
 /// `CAPS_ACK` is sent, removed with the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaffLevelsGranted;
+
+/// Marks a player whose `CAPS_ACK` granted `hud_layout`. Inserted when that
+/// `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudLayoutGranted;
 
 /// Marks a player whose `CAPS_ACK` granted `pack_cues`. Inserted when that
 /// `CAPS_ACK` is sent, removed with the session.
@@ -2098,6 +2257,11 @@ impl Module for ExtensionModule {
             {
                 on_pre_enter(z, ev.player, arena);
             }
+            if ev.action == Action::EnterArena
+                && let Some(arena) = ev.arena
+            {
+                send_hud_policy(z, ev.player, arena);
+            }
         });
         Ok(())
     }
@@ -2109,6 +2273,7 @@ impl Module for ExtensionModule {
         for id in zone.arenas.ids() {
             if let Some(a) = zone.arenas.get_mut(id) {
                 a.ext.remove::<ArenaPacks>();
+                a.ext.remove::<HudPolicySetting>();
             }
         }
         for id in zone.players.ids() {
@@ -2123,6 +2288,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<StaffLevelsGranted>();
                 p.ext.remove::<LevelFileSwapGranted>();
                 p.ext.remove::<PackCuesGranted>();
+                p.ext.remove::<HudLayoutGranted>();
                 p.ext.remove::<CuePace>();
             }
         }
@@ -2132,6 +2298,83 @@ impl Module for ExtensionModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[HUD] PackSlots`: all, none, a list in any case and spacing, and an
+    /// unknown name left out.
+    #[test]
+    fn pack_slots_setting() {
+        assert_eq!(parse_pack_slots(None), ALL_HUD_SLOTS);
+        assert_eq!(ALL_HUD_SLOTS, 0x03ff);
+        for all in ["all", " ALL ", "All", ""] {
+            assert_eq!(parse_pack_slots(Some(all)), ALL_HUD_SLOTS, "{all:?}");
+        }
+        for none in ["none", " None"] {
+            assert_eq!(parse_pack_slots(Some(none)), 0, "{none:?}");
+        }
+        assert_eq!(parse_pack_slots(Some("energy_bar")), 1);
+        assert_eq!(parse_pack_slots(Some("centre_note")), 1 << 9);
+        assert_eq!(
+            parse_pack_slots(Some(" Radar ,chat,  STAT_BOX ")),
+            1 << 6 | 1 << 8 | 1 << 7
+        );
+        assert_eq!(
+            parse_pack_slots(Some("radar, minimap, chat,")),
+            1 << 6 | 1 << 8,
+            "an unknown name and an empty entry are left out"
+        );
+        assert_eq!(parse_pack_slots(Some("minimap")), 0);
+        assert_eq!(
+            parse_pack_slots(Some("all, radar")),
+            1 << 6,
+            "all is a whole value, not a list entry"
+        );
+        assert_eq!(
+            parse_pack_slots(Some(&HUD_SLOTS.join(","))),
+            ALL_HUD_SLOTS,
+            "every slot by name"
+        );
+    }
+
+    /// `[HUD] PlayerStyles`: on by default; only an off value turns it off.
+    #[test]
+    fn player_styles_setting() {
+        assert!(parse_player_styles(None));
+        for on in ["on", "ON", " yes", "true", "1", "", "maybe"] {
+            assert!(parse_player_styles(Some(on)), "{on:?}");
+        }
+        for off in ["off", " OFF ", "no", "false", "0"] {
+            assert!(!parse_player_styles(Some(off)), "{off:?}");
+        }
+    }
+
+    /// The spec's worked example: packs kept off the radar (bit 6), personal
+    /// styles allowed.
+    #[test]
+    fn hud_policy_matches_the_worked_example() {
+        let setting = HudPolicySetting {
+            pack_slots: parse_pack_slots(Some(
+                "energy_bar, energy_number, effects, status, items, weapons, stat_box, chat, centre_note",
+            )),
+            personal_styles: true,
+        };
+        let bytes = Frame::control(setting.message())
+            .encode(Via::DATAGRAM)
+            .unwrap();
+        assert_eq!(
+            bytes,
+            [
+                0x40, 0x01, 0x1e, 0x00, 0xff, 0xff, 0x04, 0x00, 0x00, 0xbf, 0x03, 0x01
+            ]
+        );
+        let off = HudPolicySetting {
+            pack_slots: 0,
+            personal_styles: false,
+        };
+        let bytes = Frame::control(off.message()).encode(Via::DATAGRAM).unwrap();
+        assert_eq!(&bytes[8..], [0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(HudPolicySetting::default().pack_slots, ALL_HUD_SLOTS);
+        assert!(HudPolicySetting::default().personal_styles);
+    }
 
     /// The smaller of offer and ceiling; nothing without an offer or with the
     /// setting at 0; a ceiling outside 512..=1400 is brought into it.
