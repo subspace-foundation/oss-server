@@ -293,6 +293,11 @@ fn out_json(o: &Out) -> Json {
                     m.insert("do".into(), json!("set_encounter_open"));
                     m.insert("open".into(), json!(open));
                 }
+                NpcAct::Damage { amount, pid } => {
+                    m.insert("do".into(), json!("damage"));
+                    m.insert("amount".into(), json!(amount));
+                    m.insert("pid".into(), json!(pid));
+                }
             }
             json!({ "npc_action": m })
         }

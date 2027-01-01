@@ -132,7 +132,7 @@ command.add('w', 'who', function(p, args)
   say(p, q and q.bot, q and q.npc)
 end)
 command.add('ab', 'absent', function(p)
-  say(p, npc.roll_loot, npc.on, npc.on_group_cleared, quest, h.damage)
+  say(p, npc.roll_loot, npc.on, npc.on_group_cleared, quest)
 end)
 -- one command for the 0.17.0 calls: modules add at most 16
 local sp
@@ -163,6 +163,12 @@ local z = {
   loop = function() while true do end end,
   spn = function(p) spawners(10); say(p, #sps) end,
   cnt = function(p) say(p, #sps) end,
+  -- h:damage(amount, pid): `dmg <amount> [pid]`
+  dmg = function(p, args)
+    local amount, pid = args:match('^(%S+) ?(%S*)$')
+    local ok, a, b = pcall(h.damage, h, tonumber(amount) or amount, tonumber(pid))
+    if ok then say(p, a, b) else say(p, 'error', tostring(a):match('must be [%w ]+')) end
+  end,
   act = function(p)
     say(p, h:set_state('rest'), h:set_state('dance'), h:say('Hold.'), h:move_to(8100, 8100),
       h:use_skill('zap'), h:set_encounter_open(true))
@@ -347,6 +353,14 @@ impl H {
         p
     }
 
+    /// `p` goes into spectator mode.
+    fn spec(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::SetShip { ship: 8 }.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(3);
+    }
+
     /// Says `text` in public chat; the chat lines `p` was sent.
     fn say(&mut self, p: PlayerId, text: &str) -> Vec<String> {
         let mut buf = Vec::new();
@@ -497,7 +511,7 @@ fn calls_not_yet_supported_are_absent() {
     let mut h = H::new();
     let p = h.join("Wren");
     h.probe(p, "?s drone home");
-    assert_eq!(h.probe(p, "?ab"), ["nil"; 5].join(" "));
+    assert_eq!(h.probe(p, "?ab"), ["nil"; 4].join(" "));
 }
 
 /// The arena's living NPCs' world indices.
@@ -1279,4 +1293,84 @@ fn a_folder_named_no_pack_id_gives_a_module_no_npcs() {
     assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
     h.tick(5);
     assert_eq!(h.ids(p), ["drone"]);
+}
+
+/// `h:damage` (lua-server-api 0.18.0) is the engine's `damage` host call:
+/// without a player it takes health and credits no one; with one it is
+/// their hit; a spectator's or a bot's `pid` is refused, and an amount that
+/// isn't an integer of 1 or more is a runtime error.
+#[test]
+fn h_damage_is_the_engines_damage_call() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let q = h.join("Sable");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 300);
+
+    assert_eq!(h.probe(p, "?riftz dmg 40"), "true nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 260, "no armour or multiplier");
+    assert_eq!(h.probe(p, &format!("?riftz dmg 60 {}", p.0)), "true nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 200);
+
+    // the NPC's own body is a bot
+    let body = h.probe(p, "?h");
+    let bot = body.split(' ').nth(1).expect("its pid").to_owned();
+    assert_eq!(h.probe(p, &format!("?riftz dmg 10 {bot}")), "nil bot");
+    // a spectator is no living player
+    h.spec(q);
+    assert_eq!(h.probe(p, &format!("?riftz dmg 10 {}", q.0)), "nil unknown");
+    assert_eq!(h.probe(p, "?riftz dmg 10 9999"), "nil unknown");
+    for bad in ["0", "1.5", "x"] {
+        let said = h.probe(p, &format!("?riftz dmg {bad}"));
+        assert!(said.starts_with("error must be "), "{bad}: {said}");
+    }
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 200, "none of those took health");
+}
+
+/// `h:damage` with a player pays them, so it needs `rewards`; without a
+/// player `spawn` is enough.
+#[test]
+fn h_damage_for_a_player_needs_rewards() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    std::fs::write(
+        h.dir.0.join("lua/riftmode/module.toml"),
+        RIFT_MANIFEST.replace("\"spawn\", \"rewards\"", "\"spawn\""),
+    )
+    .expect("write");
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(
+        h.probe(p, &format!("?riftz dmg 10 {}", p.0)),
+        "nil not_allowed"
+    );
+    assert_eq!(h.probe(p, "?riftz dmg 10"), "true nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 290);
+}
+
+/// A kill by `h:damage` with a player is theirs: the scout's experience
+/// levels them. One with no player is credited to no one.
+#[test]
+fn h_damage_credits_its_player_and_no_one_without_one() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s scout 8400,8300"), "riftmode/scout nil");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?riftz dmg 100"), "true nil");
+    h.tick(10);
+    assert!(h.alive(p).is_empty(), "killed");
+    assert_eq!(h.prog().level(&h.zone, p), 1, "no one's kill");
+
+    assert_eq!(h.probe(p, "?s scout 8400,8300"), "riftmode/scout nil");
+    h.tick(5);
+    assert_eq!(h.probe(p, &format!("?riftz dmg 100 {}", p.0)), "true nil");
+    h.tick(10);
+    assert_eq!(h.prog().level(&h.zone, p), 2, "Wren's kill");
 }

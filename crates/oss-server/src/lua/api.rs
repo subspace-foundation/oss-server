@@ -591,6 +591,13 @@ pub enum NpcAct {
     },
     /// `h:set_encounter_open(open)` (0.17.0), the engine's host call.
     SetEncounterOpen(bool),
+    /// `h:damage(amount, pid)` (0.18.0), the engine's host call.
+    Damage {
+        /// 1 or more, as given: the engine takes at most 1,000,000.
+        amount: i64,
+        /// The player credited, a living player in the arena when called.
+        pid: Option<u16>,
+    },
 }
 
 /// What an arena's owner scripts may do together (zone-link's owner

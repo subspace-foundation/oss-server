@@ -2423,6 +2423,10 @@ fn npc_act(
                 y: i64::from(*y),
             }),
             NpcAct::SetEncounterOpen(open) => Some(HostCall::SetEncounterOpen(*open)),
+            NpcAct::Damage { amount, pid } => Some(HostCall::Damage {
+                amount: *amount,
+                pid: pid.map(i64::from),
+            }),
         };
         // queued with signals and heals for the world's next step, in order;
         // the module checked every range when it called

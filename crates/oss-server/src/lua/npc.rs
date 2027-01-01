@@ -53,9 +53,15 @@
 //! in the run that spawned its NPC is made right after the spawn, before
 //! the NPC's first update.
 //!
-//! **Not yet.** `npc.roll_loot` and `h:damage` (oss-server#649; the engine's `hit` is a
-//! player's hit, which needs a living player and takes their weapon's
-//! armour, so it is not `h:damage`); `npc.on` and `npc.on_group_cleared` for
+//! **Damage** (0.18.0). `h:damage(amount, pid)` is the engine's `damage`
+//! host call, queued as the other actions are: `amount` is passed on as
+//! given, for the engine to cap at 1,000,000. With a `pid` it is that
+//! player's hit, crediting their share, XP and loot, so it needs `rewards`
+//! too; the `pid` is checked as a bot, then as a living player in the arena,
+//! as the view knows them when called. With none it needs only `spawn`, and
+//! gives no threat or share.
+//!
+//! **Not yet.** `npc.roll_loot` (oss-server#649); `npc.on` and `npc.on_group_cleared` for
 //! the NPC module's hook tap (oss-server#561); `quest` for oss-server#550.
 //! Until then they are absent (`nil`), so a module can test for them. Until
 //! the spawn queue's grants reach a module (oss-server#561), `queue = true`
@@ -1018,6 +1024,7 @@ fn handle_table(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, n: u32) -> mlua::Res
         "use_skill",
         "move_to",
         "set_encounter_open",
+        "damage",
     ] {
         let (s, h, v) = (sh.clone(), host.clone(), ver.clone());
         t.raw_set(
@@ -1102,6 +1109,26 @@ fn act(
             mlua::Value::Boolean(b) => NpcAct::SetEncounterOpen(b),
             _ => return Err(runtime("open must be a boolean")),
         },
+        "damage" => {
+            // passed on as given: the engine caps it at 1,000,000
+            let amount = integer(&next(), "the amount")?;
+            if amount < 1 {
+                return Err(runtime("the amount must be 1 or more"));
+            }
+            let pid = match next() {
+                mlua::Value::Nil => None,
+                v => Some(integer(&v, "the player id")?),
+            };
+            // with a player it pays them (their share, XP and loot)
+            if pid.is_some() && !view.borrow().may(REWARDS) {
+                return refused(lua, "not_allowed");
+            }
+            NpcAct::Damage {
+                amount,
+                // no player has an id past 65535: unknown, below
+                pid: pid.map(|p| u16::try_from(p).unwrap_or(u16::MAX)),
+            }
+        }
         _ => NpcAct::Despawn,
     };
     if !charge(sh, host, COST_ACTION) {
@@ -1118,6 +1145,13 @@ fn act(
         return refused(lua, "dead");
     }
     let id = h.id.clone();
+    // a bot is never paid: checked before an unknown player, so a dead or
+    // spectating bot is `bot` (0.18.1)
+    if let NpcAct::Damage { pid: Some(p), .. } = &what
+        && is_bot(&sh.borrow(), *p)
+    {
+        return refused(lua, "bot");
+    }
     let def = v.defs.get(&id).cloned().unwrap_or_default();
     let known = match &what {
         NpcAct::SetState(state) => def.states.contains(state),
@@ -1127,6 +1161,7 @@ fn act(
                 && pid.is_none_or(|p| living(&sh.borrow(), p))
         }
         NpcAct::SetEncounterOpen(_) => def.encounter,
+        NpcAct::Damage { pid, .. } => pid.is_none_or(|p| living(&sh.borrow(), p)),
         _ => true,
     };
     if !known {
