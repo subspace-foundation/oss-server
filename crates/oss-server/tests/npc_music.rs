@@ -1198,3 +1198,33 @@ fn a_stop_that_gave_way_to_a_due_loop_goes_when_spectating_drops_it() {
 fn a_stop_that_gave_way_to_a_due_loop_goes_when_leaving_drops_it() {
     a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(Away::Leave);
 }
+
+/// Ann hears the quartet (encounter A, the lower NPC index, so its end is
+/// handled first). In one NPC step Ann joins the duet, whose loop becomes
+/// due for her; the quartet is defeated (no victory track), and its `stop`
+/// gives way to that loop; and the duet is defeated too (no victory track),
+/// which drops the loop. Ann would hear the quartet's loop on, so its `stop`
+/// goes (#686).
+#[test]
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_a_defeat_drops_it() {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    let cy = h.join("Cy", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")], "Ann hears the quartet");
+    h.clear(&[bo, cy]);
+    h.next_second();
+    // one step: Ann joins the duet, then both encounters end
+    h.hit_npc(1, ann, 10);
+    h.hit_npc(0, cy, 10000);
+    h.hit_npc(1, bo, 10000);
+    h.run(2);
+    h.next_second();
+    h.run(2);
+    assert_eq!(
+        h.cues(ann),
+        vec![stop()],
+        "the quartet's stop goes, and no loop"
+    );
+}

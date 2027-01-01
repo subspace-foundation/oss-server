@@ -164,6 +164,19 @@ impl ArenaMusic {
         self.due.retain(|(m, q, _, _)| (*m, *q) != (n, p));
     }
 
+    /// Takes back every cue encounter `n` was to send this tick, and returns
+    /// the players one of them was a fight loop for.
+    fn take_due_loops(&mut self, n: usize) -> BTreeSet<PlayerId> {
+        let looped = self
+            .due
+            .iter()
+            .filter(|(m, _, _, c)| *m == n && c.op == CueOp::Loop)
+            .map(|(_, p, _, _)| *p)
+            .collect();
+        self.due.retain(|(m, _, _, _)| *m != n);
+        looped
+    }
+
     /// Whether a cue of `pack` from an encounter other than `n` is due for
     /// `p` this tick.
     fn other_due(&self, n: usize, p: PlayerId, pack: &str) -> bool {
@@ -349,6 +362,14 @@ fn ended(st: &mut ArenaNpcs, n: usize, won: bool) {
 /// NPC `n` was removed without a death (a despawn): its encounter ends now,
 /// with a `stop` to its listeners.
 pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
+    // a tick's cues are made and sent within the NPC step, and a despawn
+    // (a command, a quest's action, a world dropped) comes between steps,
+    // so no loop of it is due here: dropping one would need [`owed`], as the
+    // ending path in [`tick`] has
+    debug_assert!(
+        st.music.due.iter().all(|(m, _, _, _)| *m != n),
+        "a despawn inside the NPC step"
+    );
     st.music.due.retain(|(m, _, _, _)| *m != n);
     if let Some(e) = st.music.encounters.remove(&n) {
         let audience: Vec<PlayerId> = e.audience.into_iter().collect();
@@ -592,9 +613,16 @@ pub fn flush(zone: &mut Zone) {
 pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
     let arena = st.music.arena;
     for e in std::mem::take(&mut st.music.ending) {
+        let due = st.music.take_due_loops(e.npc);
         for &p in &e.audience {
             st.music.unqueue(e.npc, p);
-            let owed = drop_waiting(zone, &st.music, e.npc, p, &e.pack);
+            // a loop of it dropped, waiting or due, may be one an earlier
+            // encounter's `stop` gave way to (#686)
+            let owed = drop_waiting(zone, &st.music, e.npc, p, &e.pack).or_else(|| {
+                due.contains(&p)
+                    .then(|| owed(zone, &st.music, e.npc, p, &e.pack))
+                    .flatten()
+            });
             let cue = match &e.victory {
                 Some(t) if present(zone, arena, p) => Some(play(CueOp::Play, t)),
                 Some(_) => None,
@@ -683,5 +711,46 @@ pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
             Source::Other
         };
         deliver(zone, p, &pack, cue, source);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigManager, MemSource};
+    use crate::player::ClientKind;
+
+    /// A zone with player `p` hearing the loop of encounter 0 of `arena`,
+    /// an encounter that has ended.
+    fn hearing_an_ended_loop() -> (Zone, ArenaId, PlayerId, ArenaMusic) {
+        let cfg = ConfigManager::new(MemSource::new([("conf/global.conf", "")])).expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        let arena = zone.arenas.create("yard");
+        let now = zone.now();
+        let p = zone.players.alloc(ClientKind::Vie, now).expect("a slot");
+        let mut m = PlayerMusic::default();
+        m.last.insert("pk".into(), Source::Loop(arena, 0));
+        zone.players.get_mut(p).expect("player").ext.insert(m);
+        (zone, arena, p, ArenaMusic::new(arena, BTreeMap::new()))
+    }
+
+    #[test]
+    fn a_dropped_loop_leaves_an_ended_encounter_owing_its_stop() {
+        let (zone, _, p, music) = hearing_an_ended_loop();
+        assert_eq!(owed(&zone, &music, 1, p, "pk"), Some(0));
+    }
+
+    /// Another cue of the pack waiting will replace the track: no `stop` is
+    /// owed, which would take that cue's place (#686).
+    #[test]
+    fn no_stop_is_owed_while_another_cue_of_the_pack_waits() {
+        let (mut zone, _, p, music) = hearing_an_ended_loop();
+        zone.players
+            .get_mut(p)
+            .and_then(|x| x.ext.get_mut::<PlayerMusic>())
+            .expect("music")
+            .waiting
+            .insert("pk".into(), (play(CueOp::Play, "fanfare"), Source::Other));
+        assert_eq!(owed(&zone, &music, 1, p, "pk"), None);
     }
 }
