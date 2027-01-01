@@ -19,9 +19,10 @@ notes on GitHub cover what is listed under its version here.
   scripts first (oss-server#675). An owner script adds no points in an
   arena whose score group another arena also has, running or not
   (oss-server#682). Staff stop every owner script, or one arena's, with
-  `?ownerscripts off [arena]` until `?ownerscripts on [arena]` or a restart, and
-  list them with `?ownerscripts`; `?luastatus` lists an arena's. The
-  bundled zone gives `cmd_ownerscripts` to `smod` and above.
+  `?ownerscripts off [arena]` until `?ownerscripts on [arena]` or a
+  restart, and list them with `?ownerscripts`; `?luastatus` lists an
+  arena's. The bundled zone gives `cmd_ownerscripts` to `smod` and
+  above.
   `OwnerScripts` stays `off` by default; to keep owner scripts off for
   good, leave it `off`. See docs/arenaown.md#running and
   docs/arenaown.md#stopping-them.

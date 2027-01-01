@@ -81,8 +81,8 @@ Z=$T/only-zone
 bash "$prepare" --server "$T/oss-server" --packs "$T/only" "$Z" >"$T/out" 2>&1
 check "a folder of feature packs only makes a zone offering none" '[ $? = 0 ] && [ -z "$(optional "$Z")" ]'
 
-# the bundled zone's files: arenaown is loaded where it stands, the commented
-# OwnerScripts line is replaced, and nothing else moves
+# the bundled zone's layout: arenaown is loaded where it stands, one live
+# [Arenas] section gets the three keys, and the commented lines stay
 Z=$T/bundled
 bash "$prepare" --server "$T/oss-server-bundled" "$Z" >"$T/out" 2>&1
 check "the bundled zone's files make a zone" '[ $? = 0 ]'
