@@ -205,9 +205,12 @@
 //! - **Other world actions.** `prize` gives each
 //!   participant in a ship the prize, as a purchase does; `warp` sends them
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
-//!   on a ball and is logged; `music` waits on a cue message (oss-core#153)
-//!   and is logged. `npc_state`, `npc_path` and `npc_attitude` have no host
-//!   call yet, and each is logged at debug.
+//!   on a ball and is logged. `music` is sent as a `CUE` (`play`, `music`)
+//!   on the `pack_idx` of the pack whose quest file it is in (the world's own
+//!   when that is not known), to each player `to` names who holds that pack
+//!   and was granted `pack_cues` ([`extension::send_cue`], npc 0.37.2);
+//!   others hear nothing. `npc_state`, `npc_path` and `npc_attitude` have no
+//!   host call yet, and each is logged at debug.
 //! - **Rewards.** The engine gives each participant their rewards and
 //!   reports each change; the host carries it out on their lasting records
 //!   (`reward`): experience (reason `quest`), flags and standing through
@@ -247,6 +250,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use oss_npc::engine::{Region, SpawnFrom};
 use oss_npc::quest::{Action as Do, Engine, Event as QuestEvent, Npc, Spot, Trigger};
 use oss_proto::common::{Brick, chat_type};
+use oss_proto::ext::cues::{Cue, CueKind, CueOp};
 use oss_proto::s2c::{PrizeReceive, WarpTo};
 use serde_json::{Value as J, json};
 
@@ -3768,9 +3772,7 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             }
             sound(zone, arena, q, i, &id, &to);
         }
-        Do::Music { id, to } => {
-            tracing::debug!(target: "npc", id, to, "quest music: no cue message yet (oss-core#153)");
-        }
+        Do::Music { id, to } => music(zone, arena, q, i, &id, &to),
         Do::WorldFlag { .. }
         | Do::Stage { .. }
         | Do::Timer { .. }
@@ -4062,6 +4064,36 @@ fn bark(zone: &mut Zone, arena: ArenaId, ns: &[usize], text: &str) {
             );
         }
     }
+}
+
+/// Sends quest music `id` as a `CUE` (`play`, `music`) to the players `to`
+/// names who hold the pack of attempt `inst`'s quest file and were granted
+/// `pack_cues`; others hear nothing (npc 0.37.2).
+fn music(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &ArenaQuests,
+    inst: Option<usize>,
+    id: &str,
+    to: &str,
+) {
+    let pack = inst
+        .and_then(|i| q.runs.get(&i))
+        .and_then(|r| q.packs.quests.get(&r.quest))
+        .map_or_else(|| q.packs.own().to_owned(), String::clone);
+    let cue = Cue {
+        version: 0,
+        op: CueOp::Play,
+        kind: CueKind::Music,
+        name: id.to_owned(),
+    };
+    let mut sent = 0usize;
+    for p in audience(zone, arena, q, inst, to) {
+        if extension::send_cue(zone, p, &pack, cue.clone()) {
+            sent += 1;
+        }
+    }
+    tracing::debug!(target: "npc", arena = arena.0, id, pack, sent, "quest music");
 }
 
 /// The players an action's `to` names: the arena's, or attempt `inst`'s.
