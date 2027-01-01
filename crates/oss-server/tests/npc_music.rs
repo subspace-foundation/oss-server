@@ -164,6 +164,29 @@ id = "d"
 phase = ["one", "two", "three", "four"]
 "#;
 
+/// No engage or phase track: only an enrage, 1 s in.
+const FIDDLER: &str = r#"format = 1
+id = "fiddler"
+name = "Fiddler"
+attitude = "hostile"
+[stats]
+hp = 10000
+ship = 4
+radius = 30
+[behaviour]
+initial = "i"
+aggro_radius = 0
+states = [ { id = "i", kind = "idle" } ]
+[encounter]
+trigger = "yard"
+reset_after = 2
+late_join = "open"
+[enrage]
+soft_at = 1
+[music]
+enrage = "reel"
+"#;
+
 /// Another encounter of the pack, in another place, late joiners welcome.
 const DUET: &str = r#"format = 1
 id = "duet"
@@ -275,6 +298,7 @@ fn zone(spawns: &str) -> TempDir {
         ("warden", WARDEN),
         ("quartet", QUARTET),
         ("duet", DUET),
+        ("fiddler", FIDDLER),
     ] {
         files.push((
             format!("packs/{PACK}/server/npcs/{id}.npc.toml"),
@@ -405,6 +429,12 @@ impl H {
 
     /// `p` enters arena `name` (the public one when empty) in a ship.
     fn go(&mut self, p: PlayerId, name: &str) {
+        self.ask_go(p, name);
+        self.tick(20);
+    }
+
+    /// `p` asks to go to arena `name`, with no tick after.
+    fn ask_go(&mut self, p: PlayerId, name: &str) {
         let mut buf = Vec::new();
         GoArena {
             ship: 0,
@@ -416,7 +446,6 @@ impl H {
         }
         .encode(&mut buf);
         self.send(p, &buf);
-        self.tick(20);
     }
 
     fn move_to(&mut self, p: PlayerId, (x, y): (i16, i16)) {
@@ -495,6 +524,12 @@ impl H {
     /// A shot of `p`'s landing on NPC `n`.
     fn hit_npc(&mut self, n: usize, p: PlayerId, damage: i64) {
         let a = self.arena();
+        self.hit_in(a, n, p, damage);
+    }
+
+    /// A shot of `p`'s landing on NPC `n` of arena `a`, for when there is
+    /// more than one arena and [`H::arena`] may name another.
+    fn hit_in(&mut self, a: ArenaId, n: usize, p: PlayerId, damage: i64) {
         npc::with(&self.zone, |w| {
             w.arenas
                 .get_mut(&a)
@@ -1089,4 +1124,173 @@ fn a_zone_leaver_seen_while_the_worlds_are_taken_is_forgotten_when_they_are_back
     h.ship(bo, 8);
     h.run(5);
     assert_eq!(h.cues(bo), vec![], "forgotten: not a listener of anything");
+}
+
+/// A quest's music, then a newer loop of the encounter that the pace leaves
+/// waiting: that loop replaced the quest's track, so after spectating and
+/// coming back the loop is given back (#686).
+#[test]
+fn a_loop_newer_than_a_quest_s_music_comes_back_after_spectating() {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    h.next_second();
+    h.hit(ann, 2000);
+    h.run(2);
+    h.anthem(ann);
+    assert_eq!(
+        h.cues(ann),
+        vec![lp("two"), play("anthem")],
+        "the pace is full"
+    );
+    h.hit(ann, 2000);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![], "the newer loop waits");
+    h.ship(ann, 8);
+    h.run(2);
+    h.next_second();
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![], "away: the waiting loop is dropped");
+    h.ship(ann, 0);
+    h.keep(ann, IN_YARD);
+    h.run(5);
+    assert_eq!(h.cues(ann), vec![lp("three")], "the loop comes back");
+}
+
+/// How Ann goes away in the tick the quartet's loop becomes due.
+#[derive(Clone, Copy)]
+enum Away {
+    Spectate,
+    Leave,
+}
+
+/// Ann hears the duet (encounter B) and is in the quartet's audience (A).
+/// In one tick Bo defeats the duet, whose `stop` gives way to A's new loop
+/// due for Ann, and Ann goes away, which drops that due loop. Ann would hear
+/// the duet's loop on, so its `stop` goes (#686).
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(how: Away) {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    let cy = h.join("Cy", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    h.clear(&[bo, cy]);
+    h.next_second();
+    h.hit_npc(1, ann, 10);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![lp("duet")], "Ann joins the duet");
+    h.next_second();
+    // one tick: the quartet's next phase, the duet's defeat, Ann away
+    let yard = h.arena();
+    match how {
+        Away::Spectate => {
+            h.hit_npc(0, cy, 2000);
+            h.hit_npc(1, bo, 10000);
+            h.ship(ann, 8);
+        }
+        Away::Leave => {
+            // the arena is left a few ticks after the ask, after that
+            // tick's NPC step: the hits go in the next tick's step, the
+            // first that sees Ann gone
+            h.ask_go(ann, "elsewhere");
+            for _ in 0..20 {
+                if h.zone.players.get(ann).and_then(|p| p.arena) != Some(yard) {
+                    break;
+                }
+                h.tick(1);
+            }
+            assert_ne!(h.zone.players.get(ann).and_then(|p| p.arena), Some(yard));
+            h.hit_in(yard, 0, cy, 2000);
+            h.hit_in(yard, 1, bo, 10000);
+            h.tick(2);
+        }
+    }
+    h.next_second();
+    h.run(2);
+    let got = h.cues(ann);
+    assert_eq!(got, vec![stop()], "the duet's stop goes, and no loop");
+}
+
+#[test]
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_spectating_drops_it() {
+    a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(Away::Spectate);
+}
+
+#[test]
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_leaving_drops_it() {
+    a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(Away::Leave);
+}
+
+/// Ann hears the quartet (encounter A, the lower NPC index, so its end is
+/// handled first). In one NPC step Ann joins the duet, whose loop becomes
+/// due for her; the quartet is defeated (no victory track), and its `stop`
+/// gives way to that loop; and the duet is defeated too (no victory track),
+/// which drops the loop. Ann would hear the quartet's loop on, so its `stop`
+/// goes (#686).
+#[test]
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_a_defeat_drops_it() {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    let cy = h.join("Cy", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")], "Ann hears the quartet");
+    h.clear(&[bo, cy]);
+    h.next_second();
+    // one step: Ann joins the duet, then both encounters end
+    h.hit_npc(1, ann, 10);
+    h.hit_npc(0, cy, 10000);
+    h.hit_npc(1, bo, 10000);
+    h.run(2);
+    h.next_second();
+    h.run(2);
+    assert_eq!(
+        h.cues(ann),
+        vec![stop()],
+        "the quartet's stop goes, and no loop"
+    );
+}
+
+/// `?npc reset` with Ann and Bo in the yard: the old encounter (Ann's) ends
+/// and a new one engages in the same step, with both in its audience. Bo,
+/// who was not in the old one, gets the engage loop; Ann gets no `stop` in
+/// its place, and the loop again (#686).
+#[test]
+fn a_reset_that_engages_again_sends_the_new_audience_its_loop() {
+    let mut h = H::new("Spawn1 = drummer 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("drums")]);
+    let bo = h.join("Bo", FULL, IN_YARD);
+    h.run(20);
+    assert_eq!(
+        h.cues(bo),
+        vec![],
+        "in the yard after the engage: not yet a listener"
+    );
+    h.next_second();
+    h.say(ann, "?npc reset 0");
+    h.run(20);
+    assert_eq!(h.cues(bo), vec![lp("drums")], "the new engage's loop");
+    assert_eq!(h.cues(ann), vec![lp("drums")], "no stop, the new loop");
+}
+
+/// `?npc reset` of the fiddler, enraged, with Ann in the yard: the new
+/// encounter engages in the same step with Ann, but has no loop until its
+/// enrage, so the old encounter's `stop` goes to her; the enrage loop
+/// must not play on into the fresh fight (#686).
+#[test]
+fn a_reset_that_engages_again_with_no_loop_yet_sends_stop() {
+    let mut h = H::new("Spawn1 = fiddler 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![], "no engage track");
+    h.run(150);
+    assert_eq!(h.cues(ann), vec![lp("reel")], "the enrage");
+    h.next_second();
+    h.say(ann, "?npc reset 0");
+    h.run(20);
+    assert_eq!(h.cues(ann), vec![stop()], "the fresh fight has no loop yet");
 }

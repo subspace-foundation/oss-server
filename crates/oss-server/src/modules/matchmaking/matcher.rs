@@ -1,13 +1,68 @@
+// The choice of entries in `RatingMatcher` (the preference order, patience
+// and the levels of `Picking`) uses ideas and code from Match Engine by
+// Reclamation Labs (https://github.com/reclamation-labs/match-engine),
+// under the MIT License:
+//
+// MIT License
+//
+// Copyright (c) 2026 Reclamation Labs LLC
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 //! How teams are picked, and the ratings they are picked by.
 //!
-//! [`RatingMatcher`], installed when the module loads, takes the
-//! longest-waiting entries (solo players and groups) that fill every team,
-//! then splits them into teams so the gap between the strongest and weakest
-//! team's average rating is as small as it can be, keeping each group on
-//! one team. It makes the match only if that gap is within the allowed gap,
-//! which widens with the oldest entry's wait. Its estimate of the wait is
-//! the average of the last [`RECENT_WAITS`] waits in the queue, and none
-//! until there is one. [`FirstCome`] ignores ratings.
+//! [`RatingMatcher`], installed when the module loads, chooses from every
+//! entry waiting (solo players and groups) a set that fills every team, and
+//! splits it into teams so the gap between the strongest and weakest team's
+//! average rating is as small as it can be, keeping each group on one team.
+//! A match is made only if that gap is within the allowed gap, which widens
+//! with the wait of the match's longest-waiting entry. Of the matches within
+//! their allowed gap it prefers, in order:
+//!
+//! 1. those that use more of the queue (with teams of a fixed size, every
+//!    match uses as many players, so this never decides);
+//! 2. the longest wait: the match whose longest-waiting entry waited
+//!    longest;
+//! 3. the smallest gap; and of matches as good, the one with the
+//!    longer-waiting entries.
+//!
+//! **Patience:** an entry that has waited `PatienceSeconds` is out of
+//! patience, and its wait outranks every other preference: the match picked
+//! holds the entries out of patience that it can, the longest-waiting
+//! first, so nobody at the front is passed over for ever. An entry behind
+//! one that can't be matched, or a group that doesn't fit, no longer waits
+//! for it.
+//!
+//! The module picks once a second, and each pick searches at most
+//! [`QUEUE_STEPS`] steps (and [`TICK_STEPS`] across every queue), going on
+//! where the last one stopped. A search works on a snapshot of the queue:
+//! a player who joins waits for it to finish (at most [`SNAPSHOT_STEPS`],
+//! about 10 seconds, when it has taken that long), and one who leaves is
+//! forgotten by it, which goes on. It goes through the matches by their
+//! longest-waiting entry, and a level it can't finish within its share of
+//! [`PICK_STEPS`] (the first about 2.5 seconds, each after it half what is
+//! left of about 5) is left for the next, so one hopeless entry costs a
+//! few seconds, not the queue. A search keeps the rule it started with: an
+//! entry that runs out of patience during one counts from the next search.
+//! Its estimate of the wait is the average of the last [`RECENT_WAITS`]
+//! waits in the queue, and none until there is one. [`FirstCome`] ignores
+//! ratings.
 //!
 //! [`StoredRatings`], installed with it, are OpenSkill ratings
 //! (`oss_mm::rating`), updated when a rated match ends and kept in the
@@ -41,14 +96,15 @@
 //! |---|---|---|
 //! | `Database` | `data/matchmaking.db` | The store, relative to the zone. |
 //! | `RatingGap` | `100` | The largest gap in average displayed rating between teams, at first. |
-//! | `RatingGapPerSecond` | `2` | How much the allowed gap widens for each second the oldest entry has waited. |
+//! | `RatingGapPerSecond` | `2` | How much the allowed gap widens for each second a match's longest-waiting entry has waited. |
+//! | `PatienceSeconds` | `120` | Seconds after which an entry is out of patience (0 to 3600; 0 puts every entry's wait first). |
 //! | `MonthlySeasons` | (none) | Rating groups that start a new season each month. |
 //!
 //! Staff commands (with the `matchmaking_admin` capability):
 //! `?mm rating <name> [group]` shows a player's rating; `?mm season new
 //! <group>` starts a new season.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use oss_mm::rating::{self, Model, PLACEMENT_MATCHES, Rating, Seasons};
@@ -70,6 +126,12 @@ pub const RECENT_WAITS: usize = 10;
 /// [`split`] searches at most this many steps; past that, the best found
 /// so far is used.
 const SEARCH_STEPS: usize = 100_000;
+
+/// Seconds an entry waits before it is out of patience, by default.
+pub const PATIENCE_SECONDS: u64 = 120;
+
+/// The most `PatienceSeconds` may be.
+pub const MAX_PATIENCE_SECONDS: u64 = 3600;
 
 /// The steps [`RatingMatcher`] may search in one tick, across every pick
 /// of every queue: about a millisecond.
@@ -99,41 +161,73 @@ pub(crate) const HOLD_WINDOW: u64 = 24 * 3600;
 
 // ---- the matchers ----------------------------------------------------------
 
-/// Picks the longest-waiting entries that fill every team, split to
-/// minimise the rating gap, within a gap that widens with waiting.
+/// Picks, from every entry waiting, the match the preference order puts
+/// first, split to minimise the rating gap, within a gap that widens with
+/// waiting (see the module docs).
 pub struct RatingMatcher {
     /// The largest gap in average displayed rating between the strongest
     /// and weakest team, before anyone has waited.
     pub gap: f64,
-    /// How much the allowed gap widens each second the oldest entry waits.
+    /// How much the allowed gap widens each second the match's longest-waiting
+    /// entry has waited.
     pub gap_per_second: f64,
+    /// Seconds after which an entry is out of patience: it goes in the next
+    /// match that can include it, ahead of every other preference.
+    pub patience_secs: u64,
     waits: Mutex<HashMap<String, VecDeque<u32>>>,
     /// The tick, and the search steps each queue (lowercase) used in it.
     used: Mutex<(Ticks, HashMap<String, usize>)>,
-    /// Each queue's (lowercase) search of its leading candidates, carried
-    /// over from tick to tick until those candidates change or match.
+    /// Each queue's (lowercase) search of its entries, carried over from
+    /// tick to tick until those entries change or match.
     paused: Mutex<HashMap<String, Paused>>,
 }
 
 /// A queue's search, kept between ticks.
 struct Paused {
-    /// The candidates it splits, exactly: each entry's start, players and
-    /// rating sum. A search is resumed only for the same candidates, so it
-    /// never pairs an entry that has left.
+    /// The entries it chooses from, exactly, longest-waiting first: each
+    /// entry's start, players and rating sum: a snapshot of the queue. A
+    /// search goes on only while every entry of its snapshot is still
+    /// waiting with the same rating, so it never picks an entry that has
+    /// left; one that joins waits for the next search.
     of: Vec<(Ticks, Vec<PlayerId>, u64)>,
-    search: Search,
+    /// The teams and their size it fills.
+    shape: (usize, usize),
+    search: Picking,
+}
+
+impl Paused {
+    fn new(
+        of: Vec<(Ticks, Vec<PlayerId>, u64)>,
+        shape: (usize, usize),
+        entries: Vec<(usize, f64)>,
+        rule: Rule,
+    ) -> Self {
+        Self {
+            of,
+            shape,
+            search: Picking::new(entries, shape.0, shape.1, rule),
+        }
+    }
 }
 
 impl RatingMatcher {
-    /// A matcher with these gaps.
+    /// A matcher with these gaps, and [`PATIENCE_SECONDS`] of patience.
     pub fn new(gap: f64, gap_per_second: f64) -> Self {
         Self {
             gap,
             gap_per_second,
+            patience_secs: PATIENCE_SECONDS,
             waits: Mutex::default(),
             used: Mutex::new((Ticks(u64::MAX), HashMap::new())),
             paused: Mutex::default(),
         }
+    }
+
+    /// The same matcher with `secs` of patience, at most
+    /// [`MAX_PATIENCE_SECONDS`].
+    pub fn with_patience(mut self, secs: u64) -> Self {
+        self.patience_secs = secs.min(MAX_PATIENCE_SECONDS);
+        self
     }
 
     /// Search steps used in tick `now` so far, by every queue.
@@ -145,6 +239,48 @@ impl RatingMatcher {
             0
         }
     }
+
+    /// The rule for entries that have waited these seconds, longest first.
+    fn rule(&self, waits: impl Iterator<Item = u64>) -> Rule {
+        let mut allowed = Vec::new();
+        let mut patient = 0;
+        for w in waits {
+            if w >= self.patience_secs && patient == allowed.len() {
+                patient += 1;
+            }
+            allowed.push(self.gap + self.gap_per_second * w as f64);
+        }
+        Rule { allowed, patient }
+    }
+
+    /// The match this matcher picks from `entries`, given longest-waiting
+    /// first, searching to the end whatever the steps: the entries
+    /// (positions in `entries`), each one's team, and the gap. The `bool`
+    /// says whether the search finished every level it looked at, so the
+    /// answer is the best there is (`false` only for a search so large that
+    /// a level's share of [`PICK_STEPS`] ran out).
+    pub fn choose(&self, entries: &[Entry], teams: usize, size: usize) -> (Option<Choice>, bool) {
+        if teams == 0 || size == 0 {
+            return (None, true);
+        }
+        let pool: Vec<usize> = (0..entries.len())
+            .filter(|&i| (1..=size).contains(&entries[i].players))
+            .collect();
+        let rule = self.rule(pool.iter().map(|&i| entries[i].wait_secs));
+        let es = pool
+            .iter()
+            .map(|&i| (entries[i].players, entries[i].sum))
+            .collect();
+        let mut search = Picking::new(es, teams, size, rule);
+        let mut budget = usize::MAX;
+        search.run(&mut budget);
+        let choice = search.found().map(|f| Choice {
+            entries: f.chosen.iter().map(|&p| pool[p]).collect(),
+            teams: f.assign.clone(),
+            gap: f.gap,
+        });
+        (choice, !search.unproven)
+    }
 }
 
 impl Default for RatingMatcher {
@@ -155,6 +291,28 @@ impl Default for RatingMatcher {
 
 fn wait_secs(now: Ticks, since: Ticks) -> u64 {
     now.0.saturating_sub(since.0) / TICKS_PER_SECOND
+}
+
+/// One entry as [`RatingMatcher::choose`] sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Entry {
+    /// Its players.
+    pub players: usize,
+    /// The sum of their ratings.
+    pub sum: f64,
+    /// The seconds it has waited.
+    pub wait_secs: u64,
+}
+
+/// A match [`RatingMatcher::choose`] picked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    /// The entries, as positions in its input, longest-waiting first.
+    pub entries: Vec<usize>,
+    /// Each entry's team, in the same order.
+    pub teams: Vec<usize>,
+    /// The gap between the highest and lowest team average.
+    pub gap: f64,
 }
 
 impl Matcher for RatingMatcher {
@@ -170,20 +328,31 @@ impl Matcher for RatingMatcher {
         if teams == 0 || size == 0 {
             return None;
         }
-        let need = teams * size;
-        let mut order: Vec<usize> = (0..waiting.len()).collect();
-        order.sort_by_key(|&i| waiting[i].since);
-        let entry = |i: usize| {
-            let sum: f64 = (0..waiting[i].players.len())
+        // every entry that fits a team, longest-waiting first
+        let mut pool: Vec<usize> = (0..waiting.len())
+            .filter(|&i| (1..=size).contains(&waiting[i].players.len()))
+            .collect();
+        pool.sort_by_key(|&i| waiting[i].since);
+        let sum = |i: usize| -> f64 {
+            (0..waiting[i].players.len())
                 .map(|k| {
                     ratings
                         .get(i)
                         .and_then(|r| r.get(k).copied().flatten())
                         .map_or(UNRATED, f64::from)
                 })
-                .sum();
-            (waiting[i].players.len(), sum)
+                .sum()
         };
+        let es: Vec<(usize, f64)> = pool
+            .iter()
+            .map(|&i| (waiting[i].players.len(), sum(i)))
+            .collect();
+        let of: Vec<(Ticks, Vec<PlayerId>, u64)> = pool
+            .iter()
+            .zip(&es)
+            .map(|(&i, e)| (waiting[i].since, waiting[i].players.clone(), e.1.to_bits()))
+            .collect();
+        let rule = self.rule(pool.iter().map(|&i| wait_secs(now, waiting[i].since)));
         // this queue's share of this tick's search budget, shared by its
         // picks in it, and never past the whole budget
         let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
@@ -198,60 +367,73 @@ impl Matcher for RatingMatcher {
             .min(TICK_STEPS.saturating_sub(total));
         let start = budget;
         let mut paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
-        let mut carried = paused.remove(&key);
-        let result = (|| {
-            // the longest-waiting entries that fill every team exactly
-            let mut cands: Vec<usize> = Vec::new();
-            let mut total = 0;
-            for &i in &order {
-                let n = waiting[i].players.len();
-                if n == 0 || n > size || total + n > need {
-                    continue;
-                }
-                cands.push(i);
-                total += n;
-                if total == need {
-                    let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
-                    let of: Vec<(Ticks, Vec<PlayerId>, u64)> = cands
-                        .iter()
-                        .zip(&es)
-                        .map(|(&i, e)| {
-                            (waiting[i].since, waiting[i].players.clone(), e.1.to_bits())
-                        })
-                        .collect();
-                    // the same candidates as last tick: go on from there
-                    let mut search = match carried.take() {
-                        Some(p) if p.of == of => p.search,
-                        _ => Search::new(es, teams, size),
-                    };
-                    let exhausted = search.run(&mut budget);
-                    if search.best.is_some() || exhausted {
-                        let best = search.best.clone();
-                        paused.insert(key.clone(), Paused { of, search });
-                        // out of steps before any split: try again next tick
-                        return best.map(|b| (cands, b));
+        // the same entries as last tick: go on from there, unless that
+        // search found nothing and the longer waits since could change it
+        let patience = self.patience_secs;
+        let mut grown = false;
+        let mut p = match paused.remove(&key) {
+            Some(mut p) if p.shape == (teams, size) => {
+                // an entry of the search's snapshot that has left (or whose
+                // rating changed) is forgotten by the search, which goes on
+                let here: HashSet<&(Ticks, Vec<PlayerId>, u64)> = of.iter().collect();
+                for k in 0..p.of.len() {
+                    if !p.search.gone[k] && !here.contains(&p.of[k]) {
+                        p.search.forget(k);
                     }
-                    // these sizes can't fill the teams: try the next entry
-                    cands.pop();
-                    total -= n;
+                }
+                let live = p.search.gone.iter().filter(|g| !**g).count();
+                grown = of.len() > live;
+                // it goes on unless it is done (a search with the newcomers,
+                // or again if the longer waits could change its answer), or
+                // has kept newcomers or entries out of patience waiting long
+                // enough
+                let patient_now =
+                    p.of.iter()
+                        .take_while(|e| wait_secs(now, e.0) >= patience)
+                        .count();
+                let redo = live == 0
+                    || if p.search.done() {
+                        grown || live < p.of.len() || p.search.reopens(&rule)
+                    } else {
+                        p.search.spent >= SNAPSHOT_STEPS
+                            && (grown || patient_now > p.search.rule.patient)
+                    };
+                if redo {
+                    grown = false;
+                    Paused::new(of.clone(), (teams, size), es.clone(), rule.clone())
+                } else {
+                    p
                 }
             }
-            None
-        })();
+            _ => Paused::new(of.clone(), (teams, size), es.clone(), rule.clone()),
+        };
+        p.search.run(&mut budget);
+        // a snapshot done without a match gives way to the queue as it is
+        if p.search.done() && p.search.found().is_none() && grown {
+            p = Paused::new(of.clone(), (teams, size), es, rule);
+            p.search.run(&mut budget);
+        }
         *used.1.entry(key.clone()).or_default() += start - budget;
         drop(used);
-        let (cands, (assign, gap)) = result?;
-        let oldest = cands.iter().map(|&i| waiting[i].since).min()?;
-        let allowed = self.gap + self.gap_per_second * wait_secs(now, oldest) as f64;
-        if gap > allowed + 1e-9 {
+        let Some(found) = p.search.found() else {
+            paused.insert(key, p);
             return None;
-        }
-        // matched: these candidates are leaving the queue
-        paused.remove(&key);
+        };
+        // matched: these entries are leaving the queue (the snapshot's
+        // entries are all still waiting, as checked above)
+        let index: HashMap<&(Ticks, Vec<PlayerId>, u64), usize> =
+            of.iter().zip(&pool).map(|(e, &i)| (e, i)).collect();
+        let picked: Option<Vec<usize>> = found
+            .chosen
+            .iter()
+            .map(|&k| index.get(&p.of[k]).copied())
+            .collect();
+        let picked = picked?;
+        let assign = found.assign.clone();
         drop(paused);
         let mut waits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
-        let recent = waits.entry(queue.to_ascii_lowercase()).or_default();
-        for &i in &cands {
+        let recent = waits.entry(key).or_default();
+        for &i in &picked {
             recent.push_back(wait_secs(now, waiting[i].since).min(u64::from(u32::MAX)) as u32);
             while recent.len() > RECENT_WAITS {
                 recent.pop_front();
@@ -259,7 +441,7 @@ impl Matcher for RatingMatcher {
         }
         let mut out = vec![Vec::new(); teams];
         for (k, &t) in assign.iter().enumerate() {
-            out[t].push(cands[k]);
+            out[t].push(picked[k]);
         }
         Some(out)
     }
@@ -428,6 +610,559 @@ impl Search {
         if self.stack.is_empty() {
             self.finished = true;
         }
+    }
+}
+
+// ---- choosing the entries ------------------------------------------------------
+//
+// The preference order and the levels below port the idea of Match Engine's
+// complete search (`search.rs`: matches walked by their longest-waiting unit,
+// with the units out of patience first), by Reclamation Labs, MIT licence;
+// see the notice at the top of this file.
+
+/// The steps a pick's search may spend on its levels before it settles for
+/// the best match it has found: a level (the matches of one longest-waiting
+/// entry) may spend half of what is left of this, and the last level that
+/// can fill the teams all of it. A queue gets [`QUEUE_STEPS`] a second (the
+/// module picks once a second), so this is 5 seconds of its searching, and
+/// the first level's share 2.5 seconds.
+pub const PICK_STEPS: usize = 5 * QUEUE_STEPS;
+
+/// A level's share of [`PICK_STEPS`] is never less than this (a tenth of a
+/// second's steps).
+const MIN_LEVEL_STEPS: usize = QUEUE_STEPS / 10;
+
+/// After this many steps (10 seconds of a queue's searching) a search in
+/// progress gives way to one of the queue as it is now, if entries have
+/// joined or run out of patience since it started; until then they wait
+/// for it to finish.
+pub const SNAPSHOT_STEPS: usize = 2 * PICK_STEPS;
+
+/// In a level with more than one set of entries to split, each split may
+/// take this share of the level's steps; past that its best so far counts.
+const SPLITS_A_LEVEL: usize = 8;
+
+/// What a match is judged by, fixed when its search starts: how wide a gap
+/// each entry allows as the longest-waiting entry of a match, and who is out
+/// of patience.
+#[derive(Debug, Clone, PartialEq)]
+struct Rule {
+    /// The allowed gap for a match whose longest-waiting entry is at each
+    /// position (longest-waiting first).
+    allowed: Vec<f64>,
+    /// How many of the longest-waiting entries are out of patience.
+    patient: usize,
+}
+
+/// The best match of a level so far.
+#[derive(Debug, Clone)]
+struct Found {
+    /// Its entries' positions, longest-waiting first.
+    chosen: Vec<usize>,
+    /// Each entry's team.
+    assign: Vec<usize>,
+    gap: f64,
+    /// Which of the entries out of patience after the level's first it
+    /// holds, in order.
+    patience: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    /// The next level: matches whose longest-waiting entry is the next one.
+    Level,
+    /// Choosing the next set of entries in the level.
+    Down,
+    /// Taking back the last entry chosen, to try the sets without it.
+    Back,
+    /// Splitting a set of entries that fills the teams.
+    Split,
+    Done,
+}
+
+/// The search for a queue's match, which can stop when its steps run out and
+/// go on later from where it stopped.
+///
+/// The preference order puts first the matches whose longest-waiting entry
+/// waited longest, so the search goes through levels: level `f` holds the
+/// matches whose longest-waiting entry is entry `f` (entries in the order
+/// they started waiting). The first level with a match within its allowed
+/// gap holds the match picked. In a level it goes through the sets of later
+/// entries that fill the teams with entry `f`, those with the longer-waiting
+/// entries first, and splits each with [`Search`]. It keeps the set whose
+/// entries out of patience come first (while entry `f` is one), then the
+/// smallest gap, then the first found. A level that can't finish within its
+/// share of [`PICK_STEPS`] is left for the next, with what it found if it
+/// found anything.
+struct Picking {
+    /// Each entry's players and rating sum, longest-waiting first.
+    entries: Vec<(usize, f64)>,
+    teams: usize,
+    size: usize,
+    need: usize,
+    rule: Rule,
+    phase: Phase,
+    level: usize,
+    /// Whether each entry may be in a match of this level: an entry whose
+    /// rating alone puts every match with it past the allowed gap may not.
+    /// (In a level whose entries only just fill the teams, every entry may.)
+    eligible: Vec<bool>,
+    /// The players of the eligible entries from each position on.
+    left: Vec<usize>,
+    /// The players of all entries from each position on.
+    all_left: Vec<usize>,
+    /// The entries after the level's first, each taken or left out, in order.
+    stack: Vec<(usize, bool)>,
+    players: usize,
+    next: usize,
+    split: Option<Search>,
+    best: Option<Found>,
+    /// Every match of this level within its allowed gap, in the order found,
+    /// so a best that loses an entry gives way to the best of the rest.
+    found: Vec<Found>,
+    spent: usize,
+    level_from: usize,
+    level_steps: usize,
+    /// The steps the split of one set may take, and those it has taken.
+    split_steps: usize,
+    split_spent: usize,
+    /// No later level can fill the teams.
+    last: bool,
+    /// The level's share is spent and it has found nothing: the first match
+    /// it finds now is picked.
+    settle: bool,
+    /// Per level: the smallest gap that was past the allowed gap (or the
+    /// least gap an ineligible entry could make). A level left unfinished
+    /// has minus infinity.
+    reopen: Vec<f64>,
+    /// A level was left unfinished.
+    unproven: bool,
+    /// Entries of the snapshot that have left since, never picked.
+    gone: Vec<bool>,
+}
+
+impl Picking {
+    fn new(entries: Vec<(usize, f64)>, teams: usize, size: usize, rule: Rule) -> Self {
+        let mut all_left = vec![0; entries.len() + 1];
+        for k in (0..entries.len()).rev() {
+            all_left[k] = all_left[k + 1] + entries[k].0;
+        }
+        Self {
+            teams,
+            size,
+            need: teams * size,
+            phase: Phase::Level,
+            level: 0,
+            eligible: vec![false; entries.len()],
+            left: vec![0; entries.len() + 1],
+            all_left,
+            stack: Vec::new(),
+            players: 0,
+            next: 0,
+            split: None,
+            best: None,
+            found: Vec::new(),
+            spent: 0,
+            level_from: 0,
+            level_steps: 0,
+            split_steps: 0,
+            split_spent: 0,
+            last: false,
+            settle: false,
+            reopen: vec![f64::INFINITY; entries.len()],
+            unproven: false,
+            gone: vec![false; entries.len()],
+            entries,
+            rule,
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.phase == Phase::Done
+    }
+
+    /// The match picked, once the search is done.
+    fn found(&self) -> Option<&Found> {
+        if self.done() {
+            self.best.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Whether a search that found nothing should start again under `rule`:
+    /// it changed, and some level now allows a gap it turned down.
+    fn reopens(&self, rule: &Rule) -> bool {
+        *rule != self.rule
+            && rule
+                .allowed
+                .iter()
+                .zip(&self.reopen)
+                .any(|(&a, &r)| a + 1e-9 >= r)
+    }
+
+    /// Entry `k` has left the queue (or its rating changed): it is never
+    /// picked, and the search goes on where it was. A best match or a split
+    /// holding it is dropped, and the sets holding it are passed over.
+    fn forget(&mut self, k: usize) {
+        if self.gone[k] {
+            return;
+        }
+        self.gone[k] = true;
+        self.eligible[k] = false;
+        let n = self.entries[k].0;
+        for left in self.all_left.iter_mut().take(k + 1) {
+            *left -= n;
+        }
+        let m = self.entries.len();
+        for j in (self.level.min(m)..m).rev() {
+            self.left[j] = self.left[j + 1]
+                + if self.eligible[j] {
+                    self.entries[j].0
+                } else {
+                    0
+                };
+        }
+        self.found.retain(|m| !m.chosen.contains(&k));
+        if self.best.as_ref().is_some_and(|b| b.chosen.contains(&k)) {
+            self.best = None;
+            for m in &self.found {
+                if Self::better(m, self.best.as_ref()) {
+                    self.best = Some(m.clone());
+                }
+            }
+        }
+        if matches!(self.phase, Phase::Level | Phase::Done) || k < self.level {
+            return;
+        }
+        if k == self.level {
+            // every set of this level holds it: the level is over
+            self.split = None;
+            self.stack.clear();
+            self.phase = Phase::Back;
+        } else if self.stack.iter().any(|&(j, t)| j == k && t) {
+            // the set being built holds it: on to the sets without it
+            self.split = None;
+            while let Some((j, t)) = self.stack.pop() {
+                if t {
+                    self.players -= self.entries[j].0;
+                }
+                if j == k {
+                    break;
+                }
+            }
+            self.stack.push((k, false));
+            self.next = k + 1;
+            self.phase = Phase::Down;
+        }
+    }
+
+    /// The least gap any match holding entry `k` can have, from the other
+    /// entries' averages `lo..=hi`.
+    fn bound(&self, k: usize, lo: f64, hi: f64) -> f64 {
+        let (n, sum) = self.entries[k];
+        let size = self.size as f64;
+        let rest = (self.size - n) as f64;
+        // its team against a team of the strongest others, and of the weakest
+        let over = sum + rest * lo - size * hi;
+        let under = size * lo - sum - rest * hi;
+        over.max(under).max(0.0) / size
+    }
+
+    /// Sets up level `self.level`; false when no level is left.
+    fn start_level(&mut self) -> bool {
+        let f = self.level;
+        let m = self.entries.len();
+        if f >= m || self.all_left[f] < self.need {
+            return false;
+        }
+        self.reopen[f] = f64::INFINITY;
+        let allowed = self.rule.allowed[f];
+        // the two highest and lowest averages from f on, so each entry's
+        // bound leaves itself out
+        let avg = |k: usize| self.entries[k].1 / self.entries[k].0 as f64;
+        let (mut hi, mut lo) = ([f64::MIN; 2], [f64::MAX; 2]);
+        for k in f..m {
+            let a = avg(k);
+            if a > hi[0] {
+                hi = [a, hi[0]];
+            } else if a > hi[1] {
+                hi[1] = a;
+            }
+            if a < lo[0] {
+                lo = [a, lo[0]];
+            } else if a < lo[1] {
+                lo[1] = a;
+            }
+        }
+        for k in f..m {
+            let a = avg(k);
+            let h = if a == hi[0] { hi[1] } else { hi[0] };
+            let l = if a == lo[0] { lo[1] } else { lo[0] };
+            // a level with one set to split gets its exact gap from the split
+            let bound = if self.teams < 2 || h == f64::MIN || self.all_left[f] == self.need {
+                0.0
+            } else {
+                self.bound(k, l, h)
+            };
+            self.eligible[k] = !self.gone[k] && bound <= allowed + 1e-6;
+            if !self.gone[k] && !self.eligible[k] {
+                self.reopen[f] = self.reopen[f].min(bound);
+            }
+        }
+        self.left[m] = 0;
+        for k in (f..m).rev() {
+            self.left[k] = self.left[k + 1]
+                + if self.eligible[k] {
+                    self.entries[k].0
+                } else {
+                    0
+                };
+        }
+        self.stack.clear();
+        self.split = None;
+        self.found.clear();
+        self.players = self.entries[f].0;
+        self.next = f + 1;
+        self.last = self.all_left[f + 1] < self.need;
+        let rest = PICK_STEPS.saturating_sub(self.spent);
+        self.level_steps = if self.last { rest } else { rest / 2 }.max(MIN_LEVEL_STEPS);
+        self.level_from = self.spent;
+        // one set: its split may take the share; more: each split an eighth,
+        // so a level tries more than its first set
+        self.split_steps = if self.all_left[f] == self.need {
+            usize::MAX
+        } else {
+            self.level_steps / SPLITS_A_LEVEL
+        };
+        self.settle = false;
+        true
+    }
+
+    /// The level is over: the search is done if it found a match, else it
+    /// goes on to the next level.
+    fn end_level(&mut self) {
+        if self.best.is_some() {
+            self.phase = Phase::Done;
+        } else {
+            self.level += 1;
+            self.phase = Phase::Level;
+        }
+    }
+
+    /// The level's share is spent: pick what it found, or leave it for the
+    /// next level, or (the last level) settle for the first match found,
+    /// going on to the next set after a split (`in_split`).
+    fn out_of_steps(&mut self, in_split: bool) {
+        if self.best.is_some() {
+            self.phase = Phase::Done;
+        } else if !self.last {
+            self.unproven = true;
+            self.reopen[self.level] = f64::NEG_INFINITY;
+            self.level += 1;
+            self.phase = Phase::Level;
+        } else {
+            self.unproven = true;
+            self.reopen[self.level] = f64::NEG_INFINITY;
+            self.settle = true;
+            self.level_steps = usize::MAX;
+            if in_split {
+                self.phase = Phase::Back;
+            }
+        }
+    }
+
+    fn share_spent(&self) -> bool {
+        self.spent - self.level_from >= self.level_steps
+    }
+
+    /// Searches on, spending at most `budget` steps. Whether it stopped
+    /// for want of steps (`false` when it is done).
+    fn run(&mut self, budget: &mut usize) -> bool {
+        loop {
+            match self.phase {
+                Phase::Done => return false,
+                Phase::Level => {
+                    let m = self.entries.len();
+                    // a level's set-up looks at each entry from it on: a
+                    // step for every four, at most 64
+                    let cost = (1 + m.saturating_sub(self.level) / 4).min(64);
+                    if *budget < cost {
+                        return true;
+                    }
+                    *budget -= cost;
+                    self.spent += cost;
+                    if !self.start_level() {
+                        self.phase = Phase::Done;
+                    } else if !self.eligible[self.level] {
+                        self.level += 1;
+                    } else if self.players == self.need {
+                        self.phase = Phase::Split;
+                    } else {
+                        self.phase = Phase::Down;
+                    }
+                }
+                Phase::Down => {
+                    if self.share_spent() {
+                        self.out_of_steps(false);
+                        continue;
+                    }
+                    if *budget == 0 {
+                        return true;
+                    }
+                    *budget -= 1;
+                    self.spent += 1;
+                    let k = self.next;
+                    if k >= self.entries.len() || self.players + self.left[k] < self.need {
+                        self.phase = Phase::Back;
+                        continue;
+                    }
+                    let n = self.entries[k].0;
+                    let take = self.eligible[k] && self.players + n <= self.need;
+                    self.stack.push((k, take));
+                    self.next = k + 1;
+                    if take {
+                        self.players += n;
+                        if self.players == self.need {
+                            self.phase = Phase::Split;
+                        }
+                    }
+                }
+                Phase::Back => {
+                    self.phase = Phase::Down;
+                    loop {
+                        match self.stack.pop() {
+                            Some((k, true)) => {
+                                self.players -= self.entries[k].0;
+                                self.stack.push((k, false));
+                                self.next = k + 1;
+                                break;
+                            }
+                            Some((_, false)) => {}
+                            None => {
+                                self.end_level();
+                                break;
+                            }
+                        }
+                    }
+                }
+                Phase::Split => {
+                    if self.share_spent() {
+                        let f = self.level;
+                        let within = |s: &Search| {
+                            s.best
+                                .as_ref()
+                                .is_some_and(|b| b.1 <= self.rule.allowed[f] + 1e-9)
+                        };
+                        if self.last
+                            && self.best.is_none()
+                            && !self.split.as_ref().is_some_and(within)
+                        {
+                            // the last level settles: this split goes on
+                            self.out_of_steps(false);
+                        } else {
+                            self.evaluate();
+                            self.out_of_steps(true);
+                        }
+                        continue;
+                    }
+                    if self.split.is_none() {
+                        let patience = self.patience();
+                        if let Some(b) = &self.best {
+                            // sets come with those out of patience first:
+                            // none later can hold more of them, nor beat a
+                            // gap of 0 with as many
+                            if patience < b.patience || (patience == b.patience && b.gap == 0.0) {
+                                self.end_level();
+                                continue;
+                            }
+                        }
+                        let chosen = self.chosen();
+                        let es = chosen.iter().map(|&k| self.entries[k]).collect();
+                        self.split = Some(Search::new(es, self.teams, self.size));
+                        self.split_spent = 0;
+                    }
+                    let share = self.level_steps - (self.spent - self.level_from);
+                    let mine = self.split_steps.saturating_sub(self.split_spent);
+                    let mut steps = (*budget).min(share).min(mine);
+                    let before = steps;
+                    let Some(split) = self.split.as_mut() else {
+                        continue;
+                    };
+                    let stopped = split.run(&mut steps);
+                    let used = before - steps;
+                    *budget -= used;
+                    self.spent += used;
+                    self.split_spent += used;
+                    if stopped {
+                        if self.share_spent() {
+                            continue;
+                        }
+                        if self.split_spent < self.split_steps {
+                            return true;
+                        }
+                        // this split's steps are spent: its best so far
+                    }
+                    self.evaluate();
+                    if self.settle && self.best.is_some() {
+                        self.phase = Phase::Done;
+                    } else {
+                        self.phase = Phase::Back;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the split's best (so far, if it didn't finish) as a match of
+    /// the level, if it is within the allowed gap and better than the best.
+    fn evaluate(&mut self) {
+        let Some(split) = self.split.take() else {
+            return;
+        };
+        let f = self.level;
+        if !split.finished {
+            self.unproven = true;
+            self.reopen[f] = f64::NEG_INFINITY;
+        }
+        let Some((assign, gap)) = split.best else {
+            return;
+        };
+        if gap > self.rule.allowed[f] + 1e-9 {
+            self.reopen[f] = self.reopen[f].min(gap);
+            return;
+        }
+        let m = Found {
+            chosen: self.chosen(),
+            assign,
+            gap,
+            patience: self.patience(),
+        };
+        if Self::better(&m, self.best.as_ref()) {
+            self.best = Some(m.clone());
+        }
+        self.found.push(m);
+    }
+
+    /// Whether `m` beats `best`: it holds more entries out of patience, or
+    /// as many with a smaller gap (of matches as good, the first found).
+    fn better(m: &Found, best: Option<&Found>) -> bool {
+        best.is_none_or(|b| m.patience > b.patience || (m.patience == b.patience && m.gap < b.gap))
+    }
+
+    /// Which entries out of patience after the level's first the set taken
+    /// holds, in order.
+    fn patience(&self) -> Vec<bool> {
+        (self.level + 1..self.rule.patient.max(self.level + 1))
+            .map(|p| self.stack.iter().any(|&(k, t)| t && k == p))
+            .collect()
+    }
+
+    /// The level's first entry and the entries taken after it.
+    fn chosen(&self) -> Vec<usize> {
+        std::iter::once(self.level)
+            .chain(self.stack.iter().filter(|&&(_, t)| t).map(|&(k, _)| k))
+            .collect()
     }
 }
 
@@ -1142,6 +1877,9 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
     let g = zone.cfg.global();
     let gap = g.get_int("Matchmaking", "RatingGap", 100).max(0);
     let per_second = g.get_int("Matchmaking", "RatingGapPerSecond", 2).max(0);
+    let patience = g
+        .get_int("Matchmaking", "PatienceSeconds", PATIENCE_SECONDS as i32)
+        .clamp(0, MAX_PATIENCE_SECONDS as i32) as u64;
     let monthly: Vec<String> = g
         .get("Matchmaking", "MonthlySeasons")
         .unwrap_or("")
@@ -1151,7 +1889,7 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         .collect();
     super::set_matcher(
         zone,
-        Arc::new(RatingMatcher::new(f64::from(gap), f64::from(per_second))),
+        Arc::new(RatingMatcher::new(f64::from(gap), f64::from(per_second)).with_patience(patience)),
     );
     // an earlier load's book, if `uninstall` didn't end it: its writes
     // are handed over first, so the snapshot below sees every one
@@ -1256,5 +1994,142 @@ mod tests {
         }
         assert!(slices > 1);
         assert_eq!(s.best, Some(whole));
+    }
+
+    /// A search that forgets an entry part-way (it left the queue) ends
+    /// where a search of the queue without it ends, under the same rule.
+    #[test]
+    fn forgetting_an_entry_mid_search_is_searching_without_it() {
+        let mut seed: u64 = 0x1ea7e;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed >> 33
+        };
+        let mut compared = 0;
+        for case in 0..600 {
+            let (teams, size) = [(2, 1), (2, 2), (2, 3), (3, 2)][case % 4];
+            let n = 3 + next() as usize % 8;
+            let entries: Vec<(usize, f64)> = (0..n)
+                .map(|_| {
+                    let p = if size > 1 && next() % 4 == 0 { 2 } else { 1 };
+                    (p, (0..p).map(|_| (200 + next() % 1200) as f64).sum())
+                })
+                .collect();
+            let allowed: Vec<f64> = (0..n).map(|i| 150.0 - i as f64 * 10.0).collect();
+            let patient = next() as usize % (n + 1);
+            let rule = Rule { allowed, patient };
+            let gone = next() as usize % n;
+            let slices = next() % 40;
+            let mut s = Picking::new(entries.clone(), teams, size, rule.clone());
+            for _ in 0..slices {
+                let mut b = 3;
+                s.run(&mut b);
+            }
+            if s.done() && s.found().is_some() {
+                continue;
+            }
+            s.forget(gone);
+            s.run(&mut usize::MAX.clone());
+            let kept: Vec<usize> = (0..n).filter(|&k| k != gone).collect();
+            let mut fresh = Picking::new(
+                kept.iter().map(|&k| entries[k]).collect(),
+                teams,
+                size,
+                Rule {
+                    allowed: kept.iter().map(|&k| rule.allowed[k]).collect(),
+                    patient: kept.iter().filter(|&&k| k < patient).count(),
+                },
+            );
+            fresh.run(&mut usize::MAX.clone());
+            assert!(!s.unproven && !fresh.unproven);
+            let got = s.found().map(|f| (f.chosen.clone(), f.gap));
+            let want = fresh
+                .found()
+                .map(|f| (f.chosen.iter().map(|&j| kept[j]).collect::<Vec<_>>(), f.gap));
+            assert_eq!(
+                got, want,
+                "case {case}: {entries:?} {teams}x{size}, gone {gone}"
+            );
+            compared += 1;
+        }
+        assert!(compared > 300, "{compared}");
+    }
+
+    /// A queue whose search takes several picks: the odd player first (no
+    /// even 3v3 holds them) and 30 even ones behind, for 3v3 at gap 0.
+    fn a_long_search_queue(since: u64) -> (Vec<Waiting>, Vec<Vec<Option<u16>>>) {
+        let waiting: Vec<Waiting> = (0..31u16)
+            .map(|i| Waiting {
+                players: vec![PlayerId(100 + i)],
+                since: Ticks(since + u64::from(i)),
+            })
+            .collect();
+        let ratings = (0..31u16)
+            .map(|i| vec![Some(if i == 0 { 1001 } else { 2 * (300 + 17 * i) })])
+            .collect();
+        (waiting, ratings)
+    }
+
+    /// Makes the queue's search in progress count as having spent `steps`,
+    /// as if it had run that long, without ending the level it is in.
+    fn spend(m: &RatingMatcher, queue: &str, steps: usize) {
+        let mut paused = m.paused.lock().unwrap();
+        let s = &mut paused.get_mut(queue).unwrap().search;
+        let more = steps - s.spent;
+        s.spent += more;
+        s.level_from += more;
+    }
+
+    /// A player who joins waits for the search in progress, until it has run
+    /// SNAPSHOT_STEPS: then it gives way to a search with them.
+    #[test]
+    fn a_long_search_gives_way_to_newcomers_after_its_snapshot_steps() {
+        let second = crate::time::TICKS_PER_SECOND;
+        for (spent, gives_way) in [(SNAPSHOT_STEPS - 1, false), (SNAPSHOT_STEPS, true)] {
+            let m = RatingMatcher::new(0.0, 0.0);
+            let (mut waiting, mut ratings) = a_long_search_queue(0);
+            let now = Ticks(10 * second);
+            assert_eq!(m.pick(now, "q", 2, 3, &waiting, &ratings), None);
+            spend(&m, "q", spent);
+            waiting.push(Waiting {
+                players: vec![PlayerId(999)],
+                since: Ticks(now.0),
+            });
+            ratings.push(vec![Some(700)]);
+            assert_eq!(
+                m.pick(Ticks(now.0 + second), "q", 2, 3, &waiting, &ratings),
+                None,
+                "neither search is done yet"
+            );
+            let of = paused_players(&m, "q").unwrap();
+            assert_eq!(of.contains(&PlayerId(999)), gives_way, "spent {spent}");
+            assert_eq!(of.len(), if gives_way { 32 } else { 31 });
+        }
+    }
+
+    /// An entry that runs out of patience during a search counts from the
+    /// next one: the search in progress gives way after SNAPSHOT_STEPS.
+    #[test]
+    fn a_long_search_gives_way_to_entries_out_of_patience_after_its_snapshot_steps() {
+        let second = crate::time::TICKS_PER_SECOND;
+        for (spent, gives_way) in [(SNAPSHOT_STEPS - 1, false), (SNAPSHOT_STEPS, true)] {
+            let m = RatingMatcher::new(0.0, 0.0).with_patience(60);
+            let (waiting, ratings) = a_long_search_queue(0);
+            assert_eq!(
+                m.pick(Ticks(30 * second), "q", 2, 3, &waiting, &ratings),
+                None
+            );
+            assert_eq!(m.paused.lock().unwrap()["q"].search.rule.patient, 0);
+            spend(&m, "q", spent);
+            // a minute later everyone is out of patience
+            assert_eq!(
+                m.pick(Ticks(90 * second), "q", 2, 3, &waiting, &ratings),
+                None
+            );
+            let patient = m.paused.lock().unwrap()["q"].search.rule.patient;
+            assert_eq!(patient > 0, gives_way, "spent {spent}: {patient}");
+        }
     }
 }

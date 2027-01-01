@@ -7,12 +7,54 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Owner scripts run** (oss-server#312, zone-link 0.27.0 "Owner
+  scripts"). A zone that loads `lua` runs an arena's enabled owner scripts
+  while owner scripts are on, its record is active (or it is a zone arena)
+  and the arena is running, each in its own sandbox, reading no locked
+  setting. Script writes take effect at once; suspending the arena or
+  turning owner scripts off stops them without a restart. An arena's
+  scripts share one store and one budget a second, hold 2 MiB each (at
+  most eight run), and fail alone after 3 overruns in a minute; a zone
+  that loses 10 ticks in a second stops the costliest arena's owner
+  scripts first (oss-server#675). An owner script adds no points in an
+  arena whose score group another arena also has, running or not
+  (oss-server#682). Staff stop every owner script, or one arena's, with
+  `?ownerscripts off [arena]` until `?ownerscripts on [arena]` or a
+  restart, and list them with `?ownerscripts`; `?luastatus` lists an
+  arena's. The bundled zone gives `cmd_ownerscripts` to `smod` and
+  above; the zone-wide forms need a zone-wide group, and an arena's own
+  staff stop only the arena they are in, never lifting a zone-wide
+  staff's stop.
+  `OwnerScripts` stays `off` by default; to keep owner scripts off for
+  good, leave it `off`. See docs/arenaown.md#running and
+  docs/arenaown.md#stopping-them.
+
+- **NPCs play their `[music]`** (oss-server#674, npc 0.40.0). An NPC's
+  encounter now plays its `engage`, `phase`, `enrage` and `victory` tracks
+  as music cues to the players in the fight who hold its pack and were
+  granted `pack_cues`: a loop on the engage, each phase and the soft
+  enrage, the victory once on the defeat, and a stop on a reset, or on a
+  defeat with no victory track. Dying keeps the music; leaving the arena
+  or spectating stops it until the player is back in a ship. Each player
+  gets at most two music cues a second for a pack; a later one waits and
+  replaces any still waiting.
+
+- **Lua modules can hurt NPCs and roll loot tables** (oss-server#649,
+  lua-server-api 0.18.0). `h:damage(amount, pid)` hurts a module's NPC, as
+  that player's hit with a `pid` (which needs `rewards`); it is not made if
+  that player left, or another took their id, before the next tick.
+  `npc.roll_loot(table, { pid })` rolls one of the arena's NPC packs' loot
+  tables for a player and answers the rows at once, also from a handler
+  run during the NPC step. What is won is paid at the next tick, as a
+  kill's loot is (loot window or chat line), each roll on its own, and not
+  to a player who left meanwhile.
+
 - **A quest's `music` action plays its track** (oss-server#663, pack-cues
   0.1.0, npc 0.37.2). The zone now grants `pack_cues` to a client that
   offers it, and a quest's `music` action is sent as a `CUE` (play, music)
   on the `pack_idx` of the pack whose quest it is, to the players its `to`
   names who hold that pack and were granted `pack_cues`, at most two a
-  second to a player for one pack. Other clients hear nothing, as before. An NPC's own `[music]` tracks are not played yet.
+  second to a player for one pack. Other clients hear nothing, as before.
 
 - **Feature installs keep the pack's signature beside the archive**
   (oss-server#577). A bundle that carries its pack's signature, when it
@@ -30,6 +72,11 @@ notes on GitHub cover what is listed under its version here.
   by hand.
 
 ### Changed
+
+- NPCs: a spectator reaches the NPC world on ship 9 with `alive` as their
+  death state says, instead of as dead, following npc 0.35.0. A spectator
+  is still out of the world (no NPC targets them, and their hits do
+  nothing) (oss-server#654).
 
 - **Built against oss-core f6248ef: a second NPC pack's quest grants its
   own banner by a bare key** (oss-server#671 and oss-server#673, npc 0.38.0
@@ -57,8 +104,8 @@ notes on GitHub cover what is listed under its version here.
     first pack's rewards (subspace-extensions#497), until oss-core f6248ef
     above;
   - spectators (ship 9) are out of the NPC world (npc 0.35.0);
-  - the damage host call and host loot rolls (npc 0.37.0), which no module
-    can make yet (oss-server#649);
+  - the damage host call and host loot rolls (npc 0.37.0), which Lua
+    modules make since oss-server#649 above;
   - the `CUE` message and the `pack_cues` capability (extension-packet
     0.20.0), which the server didn't grant until oss-server#663 above.
 
@@ -133,8 +180,7 @@ notes on GitHub cover what is listed under its version here.
   without room waits in the spawn queue like a pack's spawner, and
   `?npcstatus` lists it as a module spawner (oss-server#643).
 
-  `npc.roll_loot` and `h:damage` are still absent (oss-server#649). This
-  server still reports API 0.9.0.
+  This server still reports API 0.9.0.
 - **NPC packs: an arena's map-bound settings reach the NPCs** (oss-server#385,
   npc spec "Setting references"). A place field that refers to a pack's
   `region`, `point` or `path` setting (`{ setting = "Route" }`) now takes the
