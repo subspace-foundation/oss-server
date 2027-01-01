@@ -164,6 +164,27 @@ id = "d"
 phase = ["one", "two", "three", "four"]
 "#;
 
+/// Another encounter of the pack, in another place, late joiners welcome.
+const DUET: &str = r#"format = 1
+id = "duet"
+name = "Duet"
+attitude = "hostile"
+[stats]
+hp = 10000
+ship = 4
+radius = 30
+[behaviour]
+initial = "i"
+aggro_radius = 0
+states = [ { id = "i", kind = "idle" } ]
+[encounter]
+trigger = "court"
+reset_after = 2
+late_join = "open"
+[music]
+engage = "duet"
+"#;
+
 /// A quest of the pack whose music goes to the whole arena.
 const ANTHEM: &str = r#"format = 1
 id = "anthem"
@@ -175,10 +196,12 @@ id = "s"
 on_enter = [ { do = "music", id = "anthem", to = "arena" }, { do = "complete" } ]
 "#;
 
-const PLACES: &str = "[circle]\nyard = { x = 8192, y = 8192, r = 500 }\n";
+const PLACES: &str = "[circle]\nyard = { x = 8192, y = 8192, r = 500 }\n\
+                      court = { x = 3000, y = 3000, r = 500 }\n";
 
 const IN_YARD: (i16, i16) = (8192, 8400);
 const FAR: (i16, i16) = (12000, 12000);
+const IN_COURT: (i16, i16) = (3000, 3200);
 
 fn archive() -> Vec<u8> {
     pack_archive::build_archive(PACK, "1.0.0", "", &[])
@@ -223,11 +246,16 @@ fn zone(spawns: &str) -> TempDir {
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_go = 1\n".to_vec(),
+            b"[default]\ncmd_go = 1\ncmd_npc = 1\nmanagenpcs\n".to_vec(),
         ),
         (
             "arenas/(default)/arena.conf".into(),
             format!("[General]\nMap = yard.lvl\n[Npc]\nPacks = packs/{PACK}\n{spawns}").into(),
+        ),
+        // an arena with no NPC world
+        (
+            "arenas/elsewhere/arena.conf".into(),
+            b"[General]\nMap = yard.lvl\n".to_vec(),
         ),
         (
             "maps/yard.lvl".into(),
@@ -246,6 +274,7 @@ fn zone(spawns: &str) -> TempDir {
         ("herald", HERALD),
         ("warden", WARDEN),
         ("quartet", QUARTET),
+        ("duet", DUET),
     ] {
         files.push((
             format!("packs/{PACK}/server/npcs/{id}.npc.toml"),
@@ -460,10 +489,15 @@ impl H {
 
     /// A shot of `p`'s landing on NPC 0, as the weapon tap reports it.
     fn hit(&mut self, p: PlayerId, damage: i64) {
+        self.hit_npc(0, p, damage);
+    }
+
+    /// A shot of `p`'s landing on NPC `n`.
+    fn hit_npc(&mut self, n: usize, p: PlayerId, damage: i64) {
         let a = self.arena();
         npc::with(&self.zone, |w| {
             w.arenas.get_mut(&a).expect("a world").world.hit(
-                0,
+                n,
                 i64::from(p.0),
                 None,
                 "bullet",
@@ -471,6 +505,27 @@ impl H {
             )
         })
         .expect("loaded");
+    }
+
+    /// `p` says `text` (a command, say).
+    fn say(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(oss_proto::s2c::ChatBody {
+            kind: oss_proto::common::chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(2);
+    }
+
+    /// `p` leaves the zone.
+    fn leave_zone(&mut self, p: PlayerId) {
+        core_mod::kick(&mut self.zone, p);
+        self.at.retain(|(q, _)| *q != p);
+        self.tick(20);
     }
 
     /// Starts the pack's `anthem` quest for `p`.
@@ -658,6 +713,7 @@ fn death_keeps_the_music_spectating_or_leaving_stops_it_and_coming_back_restores
     h.run(600);
     assert_eq!(h.cues(bo), vec![], "a death keeps the music");
 
+    h.next_second();
     h.ship(bo, 8);
     h.run(5);
     assert_eq!(h.cues(bo), vec![stop()], "spectating");
@@ -666,12 +722,13 @@ fn death_keeps_the_music_spectating_or_leaving_stops_it_and_coming_back_restores
     h.run(5);
     assert_eq!(h.cues(bo), vec![lp("drums")], "back in a ship");
 
-    h.next_second();
-    // another arena running the pack: out of its yard, so its own drummer
-    // doesn't engage him
-    h.keep(bo, FAR);
+    // the same second: the pace is full, so leaving's stop waits, and is
+    // sent in an arena with no NPC world
     h.go(bo, "elsewhere");
     h.run(5);
+    assert_eq!(h.cues(bo), vec![], "waits for the pace");
+    h.next_second();
+    h.run(1);
     assert_eq!(h.cues(bo), vec![stop()], "leaving the arena");
     h.next_second();
     h.go(bo, "");
@@ -773,4 +830,152 @@ fn a_quest_s_music_ends_listening_and_spectating_drops_a_waiting_loop_unheard() 
         "the waiting loop dropped; no listener, no stop"
     );
     assert_eq!(h.cues(ann), vec![play("anthem"), play("anthem"), lp("two")]);
+}
+
+/// A player who left the zone is forgotten: one given their id later, in
+/// the arena in a ship, is no one's audience.
+#[test]
+fn a_player_given_a_leaver_s_id_is_sent_nothing() {
+    let mut h = H::new("Spawn1 = drummer 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_YARD);
+    h.run(50);
+    h.hit(bo, 10);
+    h.run(5);
+    assert_eq!(h.cues(bo), vec![lp("drums")]);
+    h.leave_zone(bo);
+    assert_eq!(h.cues(bo), vec![stop()], "leaving, a listener");
+    let di = h.join("Di", FULL, IN_YARD);
+    assert_eq!(di, bo, "the freed id is given again");
+    h.run(50);
+    assert_eq!(h.cues(di), vec![], "not the engage's, no hit");
+    h.hit(ann, 10000);
+    h.run(20);
+    assert_eq!(h.cues(di), vec![], "nor the defeat's stop");
+}
+
+#[test]
+fn a_despawn_stops_its_listeners_and_ends_the_encounter() {
+    let mut h = H::new("Spawn1 = drummer 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("drums")]);
+    h.next_second();
+    h.say(ann, "?npc despawn 0");
+    h.run(5);
+    assert_eq!(h.cues(ann), vec![stop()]);
+    // nothing left to restore
+    h.ship(ann, 8);
+    h.ship(ann, 0);
+    h.keep(ann, IN_YARD);
+    h.run(20);
+    assert_eq!(h.cues(ann), vec![]);
+}
+
+#[test]
+fn a_dropped_world_drops_a_waiting_loop_and_its_stop_still_goes() {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    h.cues(ann);
+    h.next_second();
+    for _ in 0..3 {
+        h.hit(ann, 2000);
+        h.run(2);
+    }
+    assert_eq!(h.cues(ann), vec![lp("two"), lp("three")], "four waits");
+    let a = h.arena();
+    let mut npcs = npc::take(&h.zone).expect("loaded");
+    let mut st = npcs.arenas.remove(&a).expect("a world");
+    npc::world::end_all(&mut h.zone, &mut st);
+    npc::put(&mut h.zone, npcs);
+    h.next_second();
+    h.run(1);
+    let got = h.cues(ann);
+    assert_eq!(got.first(), Some(&stop()), "{got:?}");
+    assert!(!got.contains(&lp("four")), "{got:?}");
+}
+
+/// Encounter A (the quartet) ends while a newer loop of the pack, from
+/// encounter B (the duet), is due (`same_tick`) or waiting for Ann: A's
+/// `stop` is skipped, and B's loop is heard.
+fn an_older_encounter_s_stop_gives_way(same_tick: bool) {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    assert_eq!(h.cues(bo), vec![lp("duet")]);
+    h.next_second();
+    for _ in 0..2 {
+        h.hit(ann, 2000);
+        h.run(2);
+    }
+    assert_eq!(
+        h.cues(ann),
+        vec![lp("two"), lp("three")],
+        "the pace is full"
+    );
+    // Ann joins B: its loop is newer than A's
+    h.hit_npc(1, ann, 10);
+    if !same_tick {
+        h.run(2);
+    }
+    h.hit(ann, 10000);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![], "B's loop waits");
+    h.next_second();
+    h.run(1);
+    assert_eq!(h.cues(ann), vec![lp("duet")], "not A's stop");
+}
+
+#[test]
+fn an_older_encounter_s_stop_gives_way_to_a_newer_loop_due() {
+    an_older_encounter_s_stop_gives_way(true);
+}
+
+#[test]
+fn an_older_encounter_s_stop_gives_way_to_a_newer_loop_waiting() {
+    an_older_encounter_s_stop_gives_way(false);
+}
+
+/// Only a listener when they went is sent the loop back: not one whose
+/// loop a quest's music replaced, and of two encounters of the pack, only
+/// the one they last heard.
+#[test]
+fn coming_back_restores_only_the_loop_they_were_hearing() {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    let cy = h.join("Cy", FULL, IN_YARD);
+    h.run(50);
+    h.hit(cy, 10);
+    h.run(5);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    assert_eq!(h.cues(cy), vec![lp("one")]);
+    h.cues(bo);
+    // a quest's music (to the whole arena) replaces their loops
+    h.next_second();
+    h.anthem(cy);
+    assert_eq!(h.cues(cy), vec![play("anthem")]);
+    assert_eq!(h.cues(ann), vec![play("anthem")]);
+    h.cues(bo);
+    // Ann joins B too: its loop is hers now
+    h.hit_npc(1, ann, 10);
+    h.run(5);
+    assert_eq!(h.cues(ann), vec![lp("duet")]);
+
+    h.next_second();
+    h.ship(ann, 8);
+    h.ship(cy, 8);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![stop()], "B's listener");
+    assert_eq!(h.cues(cy), vec![], "no one's listener");
+    h.ship(ann, 0);
+    h.ship(cy, 0);
+    h.keep(ann, IN_YARD);
+    h.keep(cy, IN_YARD);
+    h.run(5);
+    assert_eq!(h.cues(ann), vec![lp("duet")], "B's loop alone");
+    assert_eq!(h.cues(cy), vec![], "nothing back");
 }

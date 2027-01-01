@@ -1190,6 +1190,7 @@ pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
     quest::npc_gone(zone, arena, st, n);
     st.world.despawn(n);
     hud::gone(zone, st, n);
+    music::gone(zone, st, n);
     encounter::lift(zone, st, n);
     st.at.remove(&n);
     st.quest_spawns.remove(&n);
@@ -1202,6 +1203,7 @@ pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
 /// Ends every fake player of the arena's NPCs.
 pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     hud::gone_all(zone, st);
+    music::gone_all(zone, st);
     encounter::lift_all(zone, st);
     for (_, f) in std::mem::take(&mut st.fakes) {
         dialogue::npc_gone(zone, f.body);
