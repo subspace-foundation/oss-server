@@ -24,7 +24,7 @@ use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::store;
-use oss_server::modules::{arenaman, grants, npc, packrewards, persist};
+use oss_server::modules::{arenaman, grants, npc, pack_archive, packrewards, persist};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -357,9 +357,13 @@ impl H {
 
     /// [`H::new`], with the second pack's `feature.toml`.
     fn with(beta_feature: Option<&str>) -> Self {
-        let dir = zone(beta_feature);
+        Self::open(zone(beta_feature), modules())
+    }
+
+    /// A zone from `dir`, with `modules`.
+    fn open(dir: TempDir, modules: Vec<&'static str>) -> Self {
         let zone = ServerBuilder::new(&dir.0)
-            .modules(modules())
+            .modules(modules)
             .build_zone()
             .expect("zone");
         let mut h = Self {
@@ -929,4 +933,206 @@ fn quest_state_for_another_pack_stays_with_the_first_while_that_pack_s_record_is
     let alpha = h.stored("dock-pilot", ALPHA);
     assert_eq!(alpha["quests"]["pass"], "done", "{alpha}");
     assert_eq!(alpha["run"]["last_end"]["pass"], 1_700_000_000, "{alpha}");
+}
+
+/// The second pack's quest that grants a banner by its bare key, `laurel`.
+const PENNANT: &str = r#"format = 1
+id = "pennant"
+name = "Pennant"
+repeat = "always"
+start = { on = "signal", name = "pennant" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "grant_banner", banner = "laurel" } ]
+"#;
+
+/// The second pack's quest that grants a banner by a bare key, `thistle`,
+/// that no banner pack has.
+const THISTLE: &str = r#"format = 1
+id = "thistle"
+name = "Thistle"
+repeat = "always"
+start = { on = "signal", name = "thistle" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "grant_banner", banner = "thistle" } ]
+"#;
+
+/// The title and look the packs' quests grant, as an NPC pack's
+/// `server/rewards.toml` lists them.
+const NPC_REWARDS: &str = r#"
+[[titles]]
+id = "champion"
+text = "Champion"
+[[looks]]
+id = "gilded"
+name = "Gilded"
+sheet = "assets/gilded.png"
+ships = [1]
+"#;
+
+/// Two banner packs, each with a banner of the key `laurel`.
+const BANNER_PACKS: [&str; 2] = ["alpha.banners", "beta.banners"];
+
+/// A 24 by 8 banner strip of two frames.
+const BANNER_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 24, 0, 0, 0, 8, 8, 3, 0,
+    0, 0, 212, 127, 207, 81, 0, 0, 0, 9, 80, 76, 84, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 131, 99, 233,
+    192, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 96, 68, 2, 76, 72, 128, 97, 104, 73, 0, 0, 111,
+    8, 1, 33, 95, 237, 235, 225, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+impl H {
+    /// A zone with both banner packs installed, the second NPC pack's
+    /// `server/rewards.toml` listing `uses` in its `uses_banners` (and the
+    /// title and look of [`NPC_REWARDS`], which the merged pack's quests
+    /// name), and its
+    /// quests `pennant` and `thistle`. The first NPC pack has no
+    /// `rewards.toml`, so the merged pack's `uses_banners` are the second
+    /// pack's.
+    fn with_banner_packs(uses: &[&str]) -> Self {
+        let dir = zone(None);
+        let conf = dir.0.join("conf/global.conf");
+        let mut global = std::fs::read_to_string(&conf).expect("global.conf");
+        let optional: Vec<String> = BANNER_PACKS.iter().map(|p| format!("{p} 1.0.0")).collect();
+        global.push_str(&format!(
+            "[Packs]\nOptional = {}\n[Banners]\nPacks = {}\n",
+            optional.join(", "),
+            BANNER_PACKS.join(" ")
+        ));
+        std::fs::write(&conf, global).expect("global.conf");
+        for pack in BANNER_PACKS {
+            let zip = pack_archive::build_archive(
+                pack,
+                "1.0.0",
+                "cosmetic = true\n[[banner]]\nid = 1\nkey = \"laurel\"\nname = \"Laurel\"\n\
+                 frames = \"assets/laurel.png\"\nhold = 12\n",
+                &[("assets/laurel.png", BANNER_PNG)],
+            );
+            std::fs::write(dir.0.join(format!("packs/{pack}-1.0.0.zip")), zip).expect("zip");
+        }
+        let used: Vec<String> = uses.iter().map(|p| format!("\"{p}\"")).collect();
+        for (path, text) in [
+            (
+                "server/rewards.toml".to_owned(),
+                format!("uses_banners = [{}]\n{NPC_REWARDS}", used.join(", ")),
+            ),
+            (
+                "server/quests/pennant.quest.toml".to_owned(),
+                PENNANT.into(),
+            ),
+            (
+                "server/quests/thistle.quest.toml".to_owned(),
+                THISTLE.into(),
+            ),
+        ] {
+            std::fs::write(dir.0.join(format!("packs/{BETA}/{path}")), text).expect("write");
+        }
+        // grants before banners and titles, as a zone loads it: a grant
+        // kind needs it
+        let mut m = modules();
+        m.retain(|&x| x != "grants");
+        let at = m.iter().position(|&x| x == "persist").expect("persist");
+        m.insert(at + 1, "grants");
+        Self::open(dir, m)
+    }
+
+    /// The zone's id of banner pack `pack`'s `laurel`.
+    fn laurel(&self, pack: &str) -> u32 {
+        grants::find(&self.zone, "banner", &format!("{pack}/laurel")).expect("installed")
+    }
+
+    /// What the quest engine of `p`'s arena was last given of their ledger.
+    fn sent(&self, p: PlayerId) -> serde_json::Value {
+        npc::quest::sent_ledger(&self.zone, self.arena_of(p), p).expect("in the engine")
+    }
+
+    /// The banners the quest engine of `p`'s arena was last given of them.
+    fn sent_banners(&self, p: PlayerId) -> Vec<String> {
+        let mut out: Vec<String> = self.sent(p)["banners"]
+            .as_array()
+            .expect("banners")
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The banner `p` wears, as the banners module keeps it: 0 their own,
+    /// else a banner pack banner's id; `None` before any choice.
+    fn worn(&self, p: PlayerId) -> Option<i64> {
+        let name = self.zone.players.get(p).expect("there").name.clone();
+        persist::with_db(&self.zone, |db| {
+            db.query_row(
+                "SELECT choice FROM banner_choices WHERE name = ?1",
+                [&name],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+        })
+        .expect("persist")
+    }
+}
+
+#[test]
+fn a_quest_of_the_second_pack_grants_a_bare_banner_key_from_that_pack_s_banner_packs() {
+    let mut h = H::with_banner_packs(&["beta.banners"]);
+    let (alpha, beta) = (h.laurel("alpha.banners"), h.laurel("beta.banners"));
+    assert_ne!(alpha, beta);
+    let p = h.join("dock-pilot", "duo");
+    // the engine names it beta.npcs:laurel; the second pack uses only
+    // beta.banners, which has it
+    h.start_quest(p, "pennant");
+    assert_eq!(grants::held(&h.zone, p, "banner"), vec![beta]);
+    // worn, being the first, in the zone; the engine wore it too, and is
+    // not told otherwise
+    assert_eq!(h.worn(p), Some(i64::from(beta)));
+    // the engine is given it by its reference, and as the second pack's
+    // quests name it, so it is not granted again
+    h.tick(150);
+    assert_eq!(
+        h.sent_banners(p),
+        ["beta.banners/laurel", "beta.npcs:laurel"]
+    );
+    assert_eq!(h.sent(p).get("wearing"), None);
+}
+
+#[test]
+fn a_bare_banner_key_several_or_none_of_the_pack_s_banner_packs_have_is_not_granted() {
+    // both banner packs the second pack uses have `laurel`: it names no
+    // banner (npc 0.39.0)
+    let mut h = H::with_banner_packs(&["alpha.banners", "beta.banners"]);
+    let p = h.join("dock-pilot", "duo");
+    h.start_quest(p, "pennant");
+    assert!(grants::held(&h.zone, p, "banner").is_empty());
+    assert_eq!(h.worn(p), None, "the choice changed");
+    // the engine wore it at once, being the first: it is taken off there
+    // too, and the engine holds no banner
+    h.tick(150);
+    assert_eq!(h.sent(p)["wearing"], "still");
+    assert!(h.sent_banners(p).is_empty());
+    // neither has `thistle`: no banner either, and not the pack's own
+    // reward of that key, as npc 0.38.0 fell back to
+    packrewards::register_pack_rewards(
+        &mut h.zone,
+        BETA,
+        "[[banners]]\nid = \"thistle\"\nname = \"Thistle\"\n",
+    )
+    .expect("registered");
+    assert!(packrewards::id(&h.zone, BETA, "banner", "thistle").is_some());
+    let q = h.join("kelp-pilot", "duo");
+    h.start_quest(q, "thistle");
+    assert!(grants::held(&h.zone, q, "banner").is_empty());
+    assert_eq!(h.worn(q), None, "the choice changed");
+    h.tick(150);
+    assert_eq!(h.sent(q)["wearing"], "still");
+    assert!(h.sent_banners(q).is_empty());
+    // what the engine was given of `wearing` stays across later ticks
+    h.tick(150);
+    assert_eq!(h.sent(p)["wearing"], "still");
 }
