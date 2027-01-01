@@ -227,7 +227,8 @@
 //!   (`<banner pack>/<key>`) and is found as the banner kind names it; a
 //!   bare key is the quest pack's own reward. Another pack's quest names a
 //!   bare key `<pack_id>:<key>` (npc 0.38.0), resolved among that pack's
-//!   own `uses_banners`. One the zone doesn't know is logged at debug. The
+//!   own `uses_banners`; a key none or several of them have is not granted
+//!   (npc 0.39.0). One the zone doesn't know is logged at debug. The
 //!   engine is given the titles, looks and banners the player holds,
 //!   banner packs' by reference (and as `<pack_id>:<key>` for each other
 //!   pack that resolves its key to it). A `record` keeps the member's time to
@@ -608,7 +609,7 @@ impl QuestPacks {
     /// that pack's own `uses_banners` (npc.md, "Banner references"): the
     /// zone's banner id when exactly one of those banner packs the zone has
     /// holds the key.
-    fn pack_banner(&self, zone: &Zone, pack: &str, key: &str) -> Option<u32> {
+    fn pack_banner(&self, zone: &Zone, pack: &str, key: &str) -> Banner {
         let mut found: Vec<u32> = self
             .uses_banners
             .get(pack)
@@ -624,10 +625,23 @@ impl QuestPacks {
         found.sort_unstable();
         found.dedup();
         match found[..] {
-            [id] => Some(id),
-            _ => None,
+            [] => Banner::None,
+            [id] => Banner::One(id),
+            _ => Banner::Several,
         }
     }
+}
+
+/// What a pack's bare banner key names among its `uses_banners`
+/// ([`QuestPacks::pack_banner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Banner {
+    /// No banner pack it uses has the key.
+    None,
+    /// The one banner that has it.
+    One(u32),
+    /// More than one banner pack it uses has the key.
+    Several,
 }
 
 /// `uses_banners` of the arena's `server/rewards.toml`, under the pack that
@@ -2296,7 +2310,7 @@ fn banner_names(zone: &Zone, packs: &QuestPacks, id: u32, reference: &str) -> Ve
                 .ids
                 .iter()
                 .skip(1)
-                .filter(|pack| packs.pack_banner(zone, pack, key) == Some(id))
+                .filter(|pack| packs.pack_banner(zone, pack, key) == Banner::One(id))
                 .map(|pack| format!("{pack}:{key}")),
         );
     }
@@ -2556,7 +2570,12 @@ fn update(zone: &Zone, q: &mut ArenaQuests, pid: i64) {
     let Some(m) = q.players.get_mut(&pid) else {
         return;
     };
-    let now = ledger(zone, p, &q.packs);
+    let mut now = ledger(zone, p, &q.packs);
+    // the zone doesn't keep `wearing`: what the engine was last given of it
+    // ([`grant`]) stays as it was
+    if let Some(w) = m.sent.get("wearing") {
+        now["wearing"] = w.clone();
+    }
     let mut changed = serde_json::Map::new();
     for (k, v) in now.as_object().into_iter().flatten() {
         if m.sent.get(k) != Some(v) {
@@ -3343,10 +3362,14 @@ fn earner(zone: &Zone, q: &ArenaQuests, pid: i64) -> Option<PlayerId> {
 /// (`grants::find`); a bare banner key is the quest pack's own reward.
 /// Another pack's bare banner key comes as `<pack_id>:<key>` (npc 0.38.0)
 /// and is resolved among that pack's own `uses_banners`: the one banner
-/// that has it, else that pack's own reward of that key. An item the zone
-/// doesn't know is logged at debug. Either way the engine is then given
-/// the member's grants again (`ledger`): it holds what the zone gave, so a
-/// `title:` condition never passes on a grant the zone didn't make.
+/// that has it. When none of them has it, or several do, it names no
+/// banner and nothing is granted (npc 0.39.0). An item the zone doesn't
+/// know is logged at debug. Either way the engine is then given the
+/// member's grants again (`ledger`): it holds what the zone gave, so a
+/// `title:` condition never passes on a grant the zone didn't make. A
+/// banner the engine wore at once (the row's `worn`) that the zone didn't
+/// give is taken off in the engine too: it wears `still` again, as the
+/// player did before.
 fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
     let (Some(pid), Some(kind), Some(item)) = (
         row["pid"].as_i64(),
@@ -3363,7 +3386,18 @@ fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
         .get(&pid)
         .map(|m| m.name.clone())
         .unwrap_or_default();
-    give(zone, &q.packs, p, &name, kind, item);
+    let given = give(zone, &q.packs, p, &name, kind, item);
+    if !given
+        && kind == "banner"
+        && row["worn"].as_bool() == Some(true)
+        && let Some(m) = q.players.get_mut(&pid)
+    {
+        let wearing = json!({ "wearing": "still" });
+        q.engine.set_player_data(pid, &wearing);
+        if let Some(sent) = m.sent.as_object_mut() {
+            sent.insert("wearing".into(), wearing["wearing"].clone());
+        }
+    }
     // the engine is given what the zone holds, given or not, as for the
     // other rewards: a grant the zone couldn't give is gone from it too
     if let Some((field, _)) = GRANTS.iter().find(|(_, k)| *k == kind)
@@ -3375,25 +3409,43 @@ fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
 }
 
 /// Gives player `p` (`name`) grant `item` of `kind` from a quest of the
-/// arena's `packs`, as [`grant`] describes.
-fn give(zone: &mut Zone, packs: &QuestPacks, p: PlayerId, name: &str, kind: &str, item: &str) {
+/// arena's `packs`, as [`grant`] describes. Whether it was given.
+fn give(
+    zone: &mut Zone,
+    packs: &QuestPacks,
+    p: PlayerId,
+    name: &str,
+    kind: &str,
+    item: &str,
+) -> bool {
     let id = if item.contains('/') {
         // a banner pack's banner, as the kind's own module names it
         grants::find(zone, kind, item)
     } else {
         let (pack, local) = item.split_once(':').unwrap_or((packs.own(), item));
-        // another pack's bare banner key, among that pack's banner packs
-        (kind == "banner" && pack != packs.own())
-            .then(|| packs.pack_banner(zone, pack, local))
-            .flatten()
-            .or_else(|| packrewards::id(zone, pack, kind, local).map(u32::from))
+        if kind == "banner" && pack != packs.own() {
+            // another pack's bare banner key, among that pack's banner packs
+            match packs.pack_banner(zone, pack, local) {
+                Banner::One(id) => Some(id),
+                found => {
+                    tracing::debug!(target: "npc", pid = p.0, kind, item, ?found, "quest grant of a banner key that names no banner: not given");
+                    return false;
+                }
+            }
+        } else {
+            packrewards::id(zone, pack, kind, local).map(u32::from)
+        }
     };
     let Some(id) = id else {
         tracing::debug!(target: "npc", pid = p.0, kind, item, "quest grant of an item the zone doesn't know");
-        return;
+        return false;
     };
-    if let Err(e) = grants::grant(zone, kind, name, id, "npc", "quest reward") {
-        tracing::warn!(target: "npc", pid = p.0, kind, item, ?e, "quest grant not given");
+    match grants::grant(zone, kind, name, id, "npc", "quest reward") {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(target: "npc", pid = p.0, kind, item, ?e, "quest grant not given");
+            false
+        }
     }
 }
 
