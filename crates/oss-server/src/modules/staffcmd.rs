@@ -1092,12 +1092,10 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         message(zone, inv.sender, why);
         return;
     }
-    let caps = zone.iface::<dyn super::capman::Capabilities>();
-    // you need higher_than_<group> to hand out a group, and to touch the target
-    let ok = caps.is_some_and(|c| {
-        c.has_capability(zone, inv.sender, &format!("higher_than_{group}"))
-            && c.higher_than(zone, inv.sender, t)
-    });
+    // you need higher_than_<group> to hand out a group, and to touch the
+    // target, where the target is
+    let ok = has_where(zone, inv.sender, t, &format!("higher_than_{group}"))
+        && outranks_where(zone, inv.sender, t);
     if !ok {
         message(
             zone,
@@ -1142,6 +1140,43 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         t,
         &format!("You have been assigned to group {group} by {by}."),
     );
+}
+
+/// The arena where `sender`'s rights over `t` are judged: `t`'s arena when
+/// it is another than the sender's, where cmdman judges `rprivcmd_<name>`,
+/// else none (where the sender is). A group for one arena gives no rights
+/// over players in another.
+fn judged_in(zone: &Zone, sender: PlayerId, t: PlayerId) -> Option<crate::arena::ArenaId> {
+    let theirs = zone.players.get(t).and_then(|p| p.arena)?;
+    let mine = zone.players.get(sender).and_then(|p| p.arena);
+    (Some(theirs) != mine).then_some(theirs)
+}
+
+/// Whether `sender` has `cap` where their rights over `t` are judged
+/// ([`judged_in`]). False without a capability manager.
+fn has_where(zone: &mut Zone, sender: PlayerId, t: PlayerId, cap: &str) -> bool {
+    let Some(c) = zone.iface::<dyn super::capman::Capabilities>() else {
+        return false;
+    };
+    match judged_in(zone, sender, t) {
+        Some(a) => c.has_capability_in_arena(zone, sender, a, cap),
+        None => c.has_capability(zone, sender, cap),
+    }
+}
+
+/// Whether `sender` outranks `t` where their rights over `t` are judged
+/// ([`judged_in`]): has `higher_than_<g>` there for every group `g` that
+/// counts for `t`. False without a capability manager.
+fn outranks_where(zone: &mut Zone, sender: PlayerId, t: PlayerId) -> bool {
+    let Some(c) = zone.iface::<dyn super::capman::Capabilities>() else {
+        return false;
+    };
+    let Some(a) = judged_in(zone, sender, t) else {
+        return c.higher_than(zone, sender, t);
+    };
+    super::capman::counted_groups_of(zone, t)
+        .into_iter()
+        .all(|(g, _)| c.has_capability_in_arena(zone, sender, a, &format!("higher_than_{g}")))
 }
 
 const SETGROUP_ZONE_ONLY: &str = "You don't have permission to give people that group zone-wide or for the session. \
@@ -1214,10 +1249,7 @@ fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         message(zone, inv.sender, "rmgroup: must use on a player");
         return;
     };
-    let ok = zone
-        .iface::<dyn super::capman::Capabilities>()
-        .is_some_and(|c| c.higher_than(zone, inv.sender, t));
-    if !ok {
+    if !outranks_where(zone, inv.sender, t) {
         message(
             zone,
             inv.sender,
@@ -1953,7 +1985,7 @@ const COMMANDS: &[(&str, Handler, &str)] = &[
     (
         "setgroup",
         c_setgroup,
-        "Targets: player\nArgs: [-a] [-t] <group>\nSets a player's group (-a global, -t temporary). -a and -t, or a player in a temporary group, need the right in your zone-wide group: an arena's staff give groups for their own arena only. Where arenas are owned, arenaowner and arenacomod come from the arenas' records: use ?arenaowner.",
+        "Targets: player\nArgs: [-a] [-t] <group>\nSets a player's group (-a global, -t temporary). -a and -t, or a player in a temporary group or in no arena, need the right in your zone-wide group: an arena's staff give groups for their own arena only. Where arenas are owned, arenaowner and arenacomod come from the arenas' records: use ?arenaowner.",
     ),
     (
         "rmgroup",

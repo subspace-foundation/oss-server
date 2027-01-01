@@ -27,9 +27,11 @@ use oss_server::zone::Zone;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// Zone-wide: an smod and a mod. In `duel` alone: an smod and a mod. Mira
-/// is a mod zone-wide and an smod in `duel`.
+/// is a mod zone-wide and an smod in `duel`. In `other` alone: a mod and an
+/// smod.
 const STAFF: &str = "[(global)]\nzed = smod\nmoddy = mod\nmira = mod\n\
-[duel]\nartie = smod\narnie = mod\nmira = smod\n";
+[duel]\nartie = smod\narnie = mod\nmira = smod\n\
+[other]\nolly = mod\notto = smod\n";
 
 const ZONE_ONLY: &str = "An arena's staff give groups for their own arena only.";
 const RM_ZONE_ONLY: &str = "An arena's staff remove their own arena's groups only.";
@@ -55,6 +57,13 @@ fn write(dir: &Path, p: &str, data: &[u8]) {
 
 impl T {
     fn new() -> T {
+        T::with(false)
+    }
+
+    /// With `remote`, the mod group (and so smod) also has
+    /// `rprivcmd_setgroup` and `rprivcmd_rmgroup`, which the shipped ones
+    /// lack: a zone that lets its staff use them on players in other arenas.
+    fn with(remote: bool) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("staff-scope-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -71,10 +80,11 @@ impl T {
         for e in std::fs::read_dir(conf.join("groupdef.dir")).expect("groupdef.dir") {
             let e = e.expect("entry");
             let name = e.file_name().to_string_lossy().into_owned();
-            w(
-                &format!("conf/groupdef.dir/{name}"),
-                &std::fs::read(e.path()).expect("group"),
-            );
+            let mut data = std::fs::read(e.path()).expect("group");
+            if remote && name == "mod" {
+                data.extend_from_slice(b"\nrprivcmd_setgroup\nrprivcmd_rmgroup\n");
+            }
+            w(&format!("conf/groupdef.dir/{name}"), &data);
         }
         w("conf/staff.conf", STAFF.as_bytes());
         w(
@@ -108,6 +118,12 @@ impl T {
     /// A logged-in, authenticated player in `duel`, their groups worked out
     /// there.
     fn join(&mut self, name: &str) -> PlayerId {
+        self.join_in(name, Some("duel"))
+    }
+
+    /// A logged-in, authenticated player in `arena`, or in none yet, their
+    /// groups worked out there.
+    fn join_in(&mut self, name: &str, arena: Option<&str>) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -135,19 +151,21 @@ impl T {
         for _ in 0..10 {
             self.tick();
         }
-        let mut buf = Vec::new();
-        GoArena {
-            ship: 8,
-            x_res: 1024,
-            y_res: 768,
-            arena_type: c2s::arena_type::NAMED,
-            arena: FixedStr::new(b"duel"),
-            ..Default::default()
-        }
-        .encode(&mut buf);
-        self.zone.handle_packet(p, &buf);
-        for _ in 0..30 {
-            self.tick();
+        if let Some(arena) = arena {
+            let mut buf = Vec::new();
+            GoArena {
+                ship: 8,
+                x_res: 1024,
+                y_res: 768,
+                arena_type: c2s::arena_type::NAMED,
+                arena: FixedStr::new(arena.as_bytes()),
+                ..Default::default()
+            }
+            .encode(&mut buf);
+            self.zone.handle_packet(p, &buf);
+            for _ in 0..30 {
+                self.tick();
+            }
         }
         if let Some(pl) = self.zone.players.get_mut(p) {
             pl.authenticated = true;
@@ -345,4 +363,61 @@ fn a_zone_wide_smod_still_gives_and_takes_away_zone_wide_groups() {
     let said = t.command(zed, moddy, "rmgroup");
     assert!(said.contains("Removed group mod from Moddy"), "{said}");
     assert_eq!(t.group(moddy), "default");
+}
+
+#[test]
+fn a_group_for_a_player_in_no_arena_is_a_session_group_and_needs_a_zone_wide_one() {
+    // with no arena to write, ?setgroup sets a group for the session; the
+    // zone lets smods use it on players elsewhere (rprivcmd_setgroup)
+    let mut t = T::with(true);
+    let artie = t.join("Artie");
+    let zed = t.join("Zed");
+    let nova = t.join_in("Nova", None);
+    let before = t.staff_list();
+    let said = t.command(artie, nova, "setgroup mod");
+    assert!(said.contains(ZONE_ONLY), "{said}");
+    assert_eq!(t.group(nova), "default");
+    let said = t.command(zed, nova, "setgroup mod");
+    assert!(said.contains("Nova assigned to group mod"), "{said}");
+    assert_eq!(t.group(nova), "mod");
+    assert_eq!(t.staff_list(), before, "a session group writes nothing");
+}
+
+#[test]
+fn rights_over_a_player_in_another_arena_are_judged_there() {
+    // the zone lets mods use ?setgroup and ?rmgroup on players in other
+    // arenas (rprivcmd_*). Mira, in duel, is a mod zone-wide and an smod in
+    // duel only: in other they have the command but don't outrank a mod.
+    // Otto is an smod in other only
+    let mut t = T::with(true);
+    let mira = t.join("Mira");
+    let otto = t.join("Otto");
+    let alice = t.join_in("Alice", Some("other"));
+    let olly = t.join_in("Olly", Some("other"));
+    assert_eq!(t.group(olly), "mod");
+    let before = t.staff_list();
+    let said = t.command(mira, alice, "setgroup mod");
+    assert!(
+        said.contains("You don't have permission to give people that group."),
+        "{said}"
+    );
+    assert_eq!(t.group(alice), "default");
+    let said = t.command(mira, olly, "rmgroup");
+    assert!(
+        said.contains("You don't have permission to remove that player's group."),
+        "{said}"
+    );
+    assert_eq!(t.group(olly), "mod");
+    assert_eq!(t.staff_list(), before, "nothing written");
+    // other's own smod may, from duel, where they have no group; the
+    // smod there gives them the command too
+    assert_eq!(t.group(otto), "default");
+    let said = t.command(otto, alice, "setgroup mod");
+    assert!(said.contains("Alice assigned to group mod"), "{said}");
+    assert_eq!(
+        capman::staff_group_of(&mut t.zone, "Alice", "other").as_deref(),
+        Some("mod")
+    );
+    let said = t.command(otto, olly, "rmgroup");
+    assert!(said.contains("Removed group mod from Olly"), "{said}");
 }
