@@ -779,6 +779,12 @@ pub trait OwnerWorld: ArenaWorld {
     fn scripts(&mut self, _arena: &str) -> Result<super::scripts::Scripts, String> {
         Ok(super::scripts::Scripts::default())
     }
+    /// The arena's owner scripts for an op that only reads them: as
+    /// [`OwnerWorld::scripts`], or as the zone holds them, with nothing
+    /// written first.
+    fn scripts_to_read(&mut self, arena: &str) -> Result<super::scripts::Scripts, String> {
+        self.scripts(arena)
+    }
     /// Whether this zone runs owner scripts at all: a zone without the
     /// scripts' runtime keeps them and answers the script ops, and no
     /// script of it is ever `running`.
@@ -1465,7 +1471,21 @@ fn read_scripts(
     world: &mut dyn OwnerWorld,
     name: &str,
 ) -> Result<super::scripts::Scripts, ErrorObj> {
-    world.scripts(name).map_err(|e| {
+    scripts_read_error(world.scripts(name))
+}
+
+/// The arena's scripts for an op that only reads them.
+fn scripts_to_read(
+    world: &mut dyn OwnerWorld,
+    name: &str,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    scripts_read_error(world.scripts_to_read(name))
+}
+
+fn scripts_read_error(
+    r: Result<super::scripts::Scripts, String>,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    r.map_err(|e| {
         err(
             "internal",
             &format!("The arena's scripts couldn't be read: {e}"),
@@ -1511,7 +1531,7 @@ pub fn scripts_json(
     policy: &OwnerPolicy,
     name: &str,
 ) -> Result<Value, ErrorObj> {
-    let s = read_scripts(world, name)?;
+    let s = scripts_to_read(world, name)?;
     let on = policy.scripts_on();
     let runs = scripts_run(world, on, book.owner_record(name), name);
     Ok(json!({
@@ -1534,7 +1554,7 @@ fn script_read(
     match op {
         "list_arena_scripts" => scripts_json(book, world, policy, name),
         "get_arena_script" => {
-            let s = read_scripts(world, name)?;
+            let s = scripts_to_read(world, name)?;
             let script = a.script.as_deref().unwrap_or_default();
             let x = s.get(script).ok_or_else(no_such_script)?;
             let on = policy.scripts_on();
@@ -1547,7 +1567,7 @@ fn script_read(
         }
         _ => {
             // arena_script_log
-            let s = read_scripts(world, name)?;
+            let s = scripts_to_read(world, name)?;
             let lines: Vec<&super::scripts::LogLine> = s
                 .log
                 .iter()

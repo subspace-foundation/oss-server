@@ -247,6 +247,20 @@ pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
     }
 }
 
+/// The owner scripts of the arena `name` for an op that only reads them:
+/// as the zone holds them while they run, newer than their file by what
+/// the running scripts wrote since, or else from the file. Nothing is
+/// written, or waited for, on the game thread.
+pub fn scripts_to_read(zone: &Zone, name: &str) -> Result<Scripts, String> {
+    match arena_dir(zone, name) {
+        Some(d) => match crate::lua::host::owner_scripts_held(zone, &d) {
+            Some(s) => Ok(s),
+            None => load_scripts(&d),
+        },
+        None => Ok(Scripts::default()),
+    }
+}
+
 /// Writes the arena's owner scripts whole, in the folder a write to it
 /// lands in ([`write_scripts_in`]), through the zone's one writer of
 /// scripts files, so it never meets a write of the running scripts' log
@@ -834,6 +848,9 @@ impl OwnerWorld for Live<'_> {
     }
     fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
         scripts_of(self.w.zone, arena)
+    }
+    fn scripts_to_read(&mut self, arena: &str) -> Result<Scripts, String> {
+        scripts_to_read(self.w.zone, arena)
     }
     fn runs_scripts(&mut self) -> bool {
         crate::lua::host::runs_owner_scripts(self.w.zone)

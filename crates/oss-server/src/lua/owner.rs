@@ -32,6 +32,14 @@ pub const INSTRUCTIONS_PER_SECOND: u64 = 1_000_000;
 /// host time: one script's (the sandbox's).
 pub const WALL_PER_SECOND: Duration = Duration::from_millis(200);
 
+/// What an arena's owner scripts must have cost in the last second, in
+/// instructions or in wall-clock time, for the zone to stop them when it
+/// can't keep up: a tenth of their budget. Scripts that cost less are not
+/// what holds the zone up, and a stall alone never fails them.
+pub const SHED_MIN_INSTRUCTIONS: u64 = INSTRUCTIONS_PER_SECOND / 10;
+/// See [`SHED_MIN_INSTRUCTIONS`].
+pub const SHED_MIN_WALL: Duration = Duration::from_millis(20);
+
 /// How many game ticks the zone may lose in any one second ([`PACE_WINDOW`]
 /// ticks), while owner scripts run, before it stops the owner scripts of
 /// the arena that cost the most (each failed). The zone's tick is 10 ms, so
@@ -181,10 +189,24 @@ impl Second {
     /// `now_ms` or the one before it, what shedding compares arenas by:
     /// nothing for a second longer ago.
     pub fn wall(&self, now_ms: u64) -> Duration {
+        self.cost(now_ms).1
+    }
+
+    /// The instructions and wall-clock time the arena's scripts took in the
+    /// second of `now_ms` or the one before it: nothing for a second
+    /// longer ago.
+    pub fn cost(&self, now_ms: u64) -> (u64, Duration) {
         if (now_ms / 1000).saturating_sub(self.second) > 1 {
-            return Duration::ZERO;
+            return (0, Duration::ZERO);
         }
-        self.wall
+        (self.instructions, self.wall)
+    }
+
+    /// Whether the arena's scripts cost enough in the second of `now_ms`
+    /// or the one before it to be stopped when the zone can't keep up.
+    pub fn sheddable(&self, now_ms: u64) -> bool {
+        let (i, w) = self.cost(now_ms);
+        i >= SHED_MIN_INSTRUCTIONS || w >= SHED_MIN_WALL
     }
 }
 
@@ -420,6 +442,24 @@ pub fn write_now(
     result
 }
 
+/// Whether a write of `dir`'s `scripts.json` waits or is under way.
+pub fn pending(dir: &Path) -> bool {
+    let g = lock(writer());
+    g.queue.contains_key(dir) || g.busy.contains(dir)
+}
+
+/// How long the zone waits to write a folder's `scripts.json` in the
+/// background again after `failures` writes of it in a row failed: a
+/// second, doubled for each further failure, up to [`RETRY_MAX_MS`].
+pub fn retry_delay_ms(failures: u32) -> u64 {
+    let doubled = 1000u64 << failures.saturating_sub(1).min(6);
+    doubled.min(RETRY_MAX_MS)
+}
+
+/// The longest wait between background writes of a folder whose writes
+/// keep failing, and how often its failure is logged while they do.
+pub const RETRY_MAX_MS: u64 = 60_000;
+
 /// Why the last write of `dir`'s `scripts.json` failed, once: its owner
 /// scripts are to be written again whole.
 pub fn take_failed(dir: &Path) -> Option<String> {
@@ -602,6 +642,12 @@ mod tests {
         assert!(write_now(&inside, None).is_err());
         assert!(take_failed(&inside).is_some());
         assert_eq!(take_failed(&inside), None, "told once");
+        assert!(!pending(&inside));
+        assert_eq!(
+            (1..=9).map(retry_delay_ms).collect::<Vec<_>>(),
+            [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]
+        );
+        assert_eq!(retry_delay_ms(u32::MAX), RETRY_MAX_MS);
         // with nothing given, waiting or failed, nothing is written
         assert!(write_now(&inside, None).is_ok());
         let _ = std::fs::remove_dir_all(&root);

@@ -223,6 +223,13 @@ struct OwnerFolder {
     store: Rc<RefCell<super::owner::Store>>,
     /// The log or a script's `failed` changed since the file was written.
     dirty: bool,
+    /// A write of the file was given and how it went is not yet known.
+    in_flight: bool,
+    /// The background writes of the file that failed in a row, when the
+    /// next may be made (host ms), and when the failure was last logged.
+    failures: u32,
+    retry_at: u64,
+    told: u64,
 }
 
 impl OwnerFolder {
@@ -234,6 +241,10 @@ impl OwnerFolder {
             shas: BTreeMap::new(),
             store: Rc::new(RefCell::new(super::owner::Store::new(data, 0))),
             dirty: false,
+            in_flight: false,
+            failures: 0,
+            retry_at: 0,
+            told: 0,
         };
         f.set_scripts(scripts);
         f
@@ -665,6 +676,22 @@ fn ball_view(id: usize, b: &Ball) -> BallView {
 /// An arena's module commands: module → name → help and level.
 type ModuleCommands = BTreeMap<String, BTreeMap<String, (String, Option<Level>)>>;
 
+/// The names of `cmds` that the arena's owner scripts hold and none of its
+/// zone modules does.
+fn owner_only(cmds: &ModuleCommands) -> std::collections::BTreeSet<String> {
+    let modules: std::collections::BTreeSet<&String> = cmds
+        .iter()
+        .filter(|(m, _)| owner_script_of(m).is_none())
+        .flat_map(|(_, l)| l.keys())
+        .collect();
+    cmds.iter()
+        .filter(|(m, _)| owner_script_of(m).is_some())
+        .flat_map(|(_, l)| l.keys())
+        .filter(|n| !modules.contains(n))
+        .cloned()
+        .collect()
+}
+
 /// What every module of an arena sees of it, gathered once per dispatch.
 struct ArenaView {
     /// The zone runs matchmaking (0.8.0).
@@ -682,6 +709,9 @@ struct ArenaView {
     grants: HashMap<String, Option<Access>>,
     /// Command names a player in the arena can use.
     commands: std::collections::BTreeSet<String>,
+    /// Those of `commands` only the arena's owner scripts hold: a zone
+    /// module may add them, and its command replaces the script's.
+    owner_only_commands: std::collections::BTreeSet<String>,
     flag_owner: Option<String>,
     regions: Rc<Regions>,
     /// The zone's ledger, if `items` is loaded.
@@ -1091,6 +1121,14 @@ fn view_for(
         .filter(|(_, c)| c.arena.is_none() || c.arena == Some(arena))
         .map(|(n, _)| n.to_owned())
         .collect();
+    let owner_only_commands = key(zone)
+        .and_then(|k| {
+            ZONES.with(|z| {
+                let z = z.try_borrow().ok()?;
+                Some(owner_only(z.get(&k)?.commands.get(&arena)?))
+            })
+        })
+        .unwrap_or_default();
     let mut modules = running_names(zone, arena);
     if let Some(e) = extra.filter(|e| !modules.iter().any(|m| m == e)) {
         modules.push(e.to_owned());
@@ -1137,6 +1175,7 @@ fn view_for(
         balls,
         cfg,
         commands,
+        owner_only_commands,
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
         regions: regions(zone, arena),
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
@@ -1256,10 +1295,11 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
         .filter(|(sec, _, _)| sec == name)
         .map(|(_, k, val)| (k.to_ascii_lowercase(), val.clone()))
         .collect();
+    let script = owner_script_of(name).is_some();
     sh.taken_commands = v
         .commands
         .iter()
-        .filter(|c| !own.contains_key(*c))
+        .filter(|c| !own.contains_key(*c) && (script || !v.owner_only_commands.contains(*c)))
         .cloned()
         .collect();
     sh.flags_taken = v.flag_owner.as_deref().is_some_and(|o| o != name);
@@ -2181,7 +2221,15 @@ fn dispatch_with(
             // count every overrun together
             if let Some(script) = script {
                 let after = r.engine.cost();
-                let overrun = step.result.as_ref().is_err_and(|e| e.class.is_overrun());
+                // a handler that overran is reported among the call's
+                // effects, the call itself going on: each is one overrun
+                let overruns =
+                    usize::from(step.result.as_ref().is_err_and(|e| e.class.is_overrun()))
+                        + step
+                            .effects
+                            .iter()
+                            .filter(|o| matches!(o, Out::HandlerError(c) if c.is_overrun()))
+                            .count();
                 for s in owner_cost(
                     owner_runs,
                     arena,
@@ -2191,7 +2239,7 @@ fn dispatch_with(
                         after.0.saturating_sub(before.0),
                         after.1.saturating_sub(before.1),
                     ),
-                    overrun,
+                    overruns,
                 ) {
                     if !failing.contains(&s) {
                         failing.push(s);
@@ -3115,8 +3163,13 @@ fn settle(zone: &mut Zone, arena: ArenaId) {
     }
     if let (Some(cmds), Some(me)) = (commands, owner(zone)) {
         zone.commands.remove_owner_in_arena(me, arena);
+        let scripts_only = owner_only(&cmds);
         for (module, list) in cmds {
             for (name, (help, level)) in list {
+                // a zone module's command replaces an owner script's
+                if owner_script_of(&module).is_some() && !scripts_only.contains(&name) {
+                    continue;
+                }
                 let (m, n) = (module.clone(), name.clone());
                 let help = (!help.is_empty()).then_some(help.as_str());
                 // a levelled command is listed only to players at its level
@@ -3443,7 +3496,13 @@ fn sync_owner_with(zone: &mut Zone, arena: ArenaId, on: bool, max: u64) {
             .iter()
             .any(|(s, h)| s == script && Some(h) == sha.as_ref())
         {
-            stop(zone, arena, &owner_key(script));
+            // an orderly stop (disabled, removed or edited) runs its
+            // unload; one the host makes (suspended, turned off) doesn't
+            let orderly = may
+                && folder
+                    .as_deref()
+                    .is_none_or(|d| owner_script_failed(zone, d, script) != Some(true));
+            stop_with(zone, arena, &owner_key(script), orderly);
             with_lua(zone, |zl| {
                 if let Some(r) = zl.owner_runs.get_mut(&arena) {
                     r.overruns.forget(script);
@@ -3455,10 +3514,27 @@ fn sync_owner_with(zone: &mut Zone, arena: ArenaId, on: bool, max: u64) {
         let runs = running
             .iter()
             .any(|(s, h)| *s == script && h.as_ref() == Some(&sha));
-        if !runs && let Some(dir) = folder.as_deref() {
+        // one that failed while an earlier one loaded (their budget is
+        // shared) stays stopped
+        if !runs
+            && let Some(dir) = folder.as_deref()
+            && owner_script_failed(zone, dir, &script) == Some(false)
+        {
             start_owner(zone, arena, dir, &script, &sha);
         }
     }
+}
+
+/// Whether owner script `script` of the folder `dir` has failed: `None`
+/// when the folder holds no such script.
+fn owner_script_failed(zone: &Zone, dir: &Path, script: &str) -> Option<bool> {
+    with_lua(zone, |zl| {
+        zl.owner_folders
+            .get(dir)
+            .and_then(|f| f.scripts.scripts.iter().find(|x| x.script == script))
+            .map(|x| x.failed)
+    })
+    .flatten()
 }
 
 /// Loads the owner script `script` of `arena` from `source`, in a sandbox
@@ -3509,7 +3585,12 @@ fn start_owner(zone: &mut Zone, arena: ArenaId, dir: &Path, script: &str, sha: &
     tracing::info!(target: "lua", arena = %arena_name, script, ok = step.result.is_ok(), "owner script started");
     // its load counts against its arena's second as a call does
     let (instructions, wall) = engine.cost();
-    let overrun = step.result.as_ref().is_err_and(|e| e.class.is_overrun());
+    let overruns = usize::from(step.result.as_ref().is_err_and(|e| e.class.is_overrun()))
+        + step
+            .effects
+            .iter()
+            .filter(|o| matches!(o, Out::HandlerError(c) if c.is_overrun()))
+            .count();
     let failing = with_lua(zone, |zl| {
         owner_cost(
             &mut zl.owner_runs,
@@ -3517,7 +3598,7 @@ fn start_owner(zone: &mut Zone, arena: ArenaId, dir: &Path, script: &str, sha: &
             script,
             now,
             (instructions, wall),
-            overrun,
+            overruns,
         )
     })
     .unwrap_or_default();
@@ -3648,12 +3729,12 @@ fn fail_owner(zone: &mut Zone, arena: ArenaId, script: &str, why: &str) {
     })
     .flatten()
     .unwrap_or_default();
-    stop(zone, arena, &owner_key(script));
+    stop_with(zone, arena, &owner_key(script), false);
     // a public arena's failed script stops in the others now too: they
     // share its folder, and so its log line
     for a in sharing {
         if running_keys(zone, a).contains(&owner_key(script)) {
-            stop(zone, a, &owner_key(script));
+            stop_with(zone, a, &owner_key(script), false);
         }
     }
 }
@@ -3668,19 +3749,33 @@ fn owner_cost(
     script: &str,
     now: u64,
     cost: (u64, std::time::Duration),
-    overrun: bool,
+    overruns: usize,
 ) -> Vec<String> {
     let run = runs.entry(arena).or_default();
-    let mut over = run
+    let over = run
         .second
         .count(now, script, cost.0, cost.1)
         .unwrap_or_default();
-    if overrun && !over.iter().any(|s| s == script) {
-        over.push(script.to_owned());
+    let mut failed = Vec::new();
+    // each overrun of the call is one; a call that only took the second
+    // over its budget, one, as is every other script that ran in it
+    let mine = if overruns > 0 {
+        overruns
+    } else {
+        usize::from(over.iter().any(|s| s == script))
+    };
+    let mut fail = |s: &str| {
+        if run.overruns.record(s, now) && !failed.iter().any(|f| f == s) {
+            failed.push(s.to_owned());
+        }
+    };
+    for _ in 0..mine {
+        fail(script);
     }
-    over.into_iter()
-        .filter(|s| run.overruns.record(s, now))
-        .collect()
+    for s in over.iter().filter(|s| *s != script) {
+        fail(s);
+    }
+    failed
 }
 
 /// The zone fell behind: the owner scripts of the running arena whose
@@ -3695,19 +3790,17 @@ fn shed_owner_scripts(zone: &mut Zone) {
         zl.arenas
             .iter()
             .filter(|(_, m)| m.keys().any(|n| owner_script_of(n).is_some()))
-            .map(|(a, _)| {
-                (
-                    *a,
-                    zl.owner_runs
-                        .get(a)
-                        .map(|r| r.second.wall(now))
-                        .unwrap_or_default(),
-                )
+            .filter_map(|(a, _)| {
+                let second = &zl.owner_runs.get(a)?.second;
+                second.sheddable(now).then(|| (*a, second.cost(now)))
             })
-            .max_by_key(|(_, w)| *w)
+            .max_by_key(|(_, (i, w))| (*w, *i))
             .map(|(a, _)| a)
     });
-    let Some(arena) = costliest else { return };
+    let Some(arena) = costliest else {
+        tracing::debug!(target: "lua", "the zone can't keep up, and no arena's owner scripts cost enough to stop");
+        return;
+    };
     let arena_name = zone
         .arenas
         .get(arena)
@@ -3724,26 +3817,69 @@ fn shed_owner_scripts(zone: &mut Zone) {
 /// The owner scripts of `dir` whole, to write to its `scripts.json`, when
 /// their log, a script's `failed` or their data changed since the file was
 /// last written, or when its last write failed: each is then taken as
-/// written.
-fn owner_snapshot(zone: &Zone, dir: &Path) -> Option<crate::modules::zonelink::scripts::Scripts> {
-    if let Some(e) = super::owner::take_failed(dir) {
-        tracing::error!(target: "lua", folder = %dir.display(), "can't write the arena's owner scripts: {e}");
-        with_lua(zone, |zl| {
-            if let Some(f) = zl.owner_folders.get_mut(dir) {
-                f.dirty = true;
-            }
-        });
-    }
+/// written. A failed write is logged, the first time and then once every
+/// [`super::owner::RETRY_MAX_MS`] while they keep failing, and the
+/// recovery once. With `wait`, a folder whose writes keep failing is
+/// written again only once its retry is due ([`super::owner::retry_delay_ms`]).
+fn owner_snapshot(
+    zone: &Zone,
+    dir: &Path,
+    wait: bool,
+) -> Option<crate::modules::zonelink::scripts::Scripts> {
+    let now = now_ms(zone);
+    let failed = super::owner::take_failed(dir);
+    let pending = super::owner::pending(dir);
     with_lua(zone, |zl| {
-        let f = zl.owner_folders.get_mut(dir)?;
+        let Some(f) = zl.owner_folders.get_mut(dir) else {
+            if let Some(e) = &failed {
+                tracing::error!(target: "lua", folder = %dir.display(), "can't write the arena's owner scripts: {e}");
+            }
+            return None;
+        };
+        if let Some(e) = &failed {
+            f.dirty = true;
+            f.in_flight = false;
+            f.failures = f.failures.saturating_add(1);
+            f.retry_at = now.saturating_add(super::owner::retry_delay_ms(f.failures));
+            if f.failures == 1 || now.saturating_sub(f.told) >= super::owner::RETRY_MAX_MS {
+                f.told = now;
+                tracing::error!(target: "lua", folder = %dir.display(), failures = f.failures, "can't write the arena's owner scripts: {e}");
+            }
+        } else if f.in_flight && !pending {
+            f.in_flight = false;
+            if f.failures > 0 {
+                tracing::info!(target: "lua", folder = %dir.display(), failures = f.failures, "the arena's owner scripts are written again");
+                f.failures = 0;
+                f.retry_at = 0;
+            }
+        }
+        if wait && now < f.retry_at {
+            return None;
+        }
         let mut store = f.store.borrow_mut();
         if !f.dirty && !store.dirty {
             return None;
         }
         f.dirty = false;
         store.dirty = false;
+        f.in_flight = true;
         let mut whole = f.scripts.clone();
         whole.data = store.data().clone();
+        Some(whole)
+    })
+    .flatten()
+}
+
+/// The owner scripts of `dir` as the zone holds them, when it does: their
+/// file with what the running scripts wrote since, kept or not yet.
+pub fn owner_scripts_held(
+    zone: &Zone,
+    dir: &Path,
+) -> Option<crate::modules::zonelink::scripts::Scripts> {
+    with_lua(zone, |zl| {
+        let f = zl.owner_folders.get(dir)?;
+        let mut whole = f.scripts.clone();
+        whole.data = f.store.borrow().data().clone();
         Some(whole)
     })
     .flatten()
@@ -3759,7 +3895,7 @@ pub fn flush_owner_scripts(zone: &Zone, dir: &Path) -> Result<(), String> {
     // here: one that failed (now or before) is seen by the snapshot below,
     // which then takes every change as not yet written
     let _ = super::owner::write_now(dir, None);
-    let whole = owner_snapshot(zone, dir);
+    let whole = owner_snapshot(zone, dir, false);
     let result = super::owner::write_now(dir, whole);
     if let Err(e) = &result {
         tracing::error!(target: "lua", folder = %dir.display(), "can't write the arena's owner scripts: {e}");
@@ -3776,7 +3912,7 @@ pub fn flush_owner_scripts(zone: &Zone, dir: &Path) -> Result<(), String> {
 /// the game thread; a write that fails is told at the next, which writes
 /// them again whole.
 fn flush_owner_later(zone: &Zone, dir: &Path) {
-    if let Some(whole) = owner_snapshot(zone, dir) {
+    if let Some(whole) = owner_snapshot(zone, dir, true) {
         super::owner::write_later(dir.to_path_buf(), whole);
     }
 }
@@ -3798,6 +3934,9 @@ pub fn owner_scripts_written(
             let data = std::mem::take(&mut scripts.data);
             f.set_scripts(scripts);
             f.store.borrow_mut().replace(data);
+            // the file was written whole: nothing waits to be retried
+            f.failures = 0;
+            f.retry_at = 0;
         }
     });
     let arenas =
@@ -4118,6 +4257,13 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
 /// Stops `name` in `arena`: its `module.unload` handlers run, its data is
 /// saved, and it is dropped.
 fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
+    stop_with(zone, arena, name, true);
+}
+
+/// Stops module `name` in `arena`, its `module.unload` run only with
+/// `unload`: an owner script the host stops (failed, shed, its arena
+/// suspended or owner scripts turned off) gets no further call.
+fn stop_with(zone: &mut Zone, arena: ArenaId, name: &str, unload: bool) {
     let Some(k) = key(zone) else { return };
     let now = now_ms(zone);
     let mut v = view_for(zone, arena, None, Some(name));
@@ -4133,19 +4279,21 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
             .and_then(|m| m.remove(name))
     });
     if let Some(mut r) = taken {
-        refresh(name, &r, &v);
-        let step = r.engine.unload(now);
+        if unload {
+            refresh(name, &r, &v);
+            let step = r.engine.unload(now);
+            apply(
+                zone,
+                Done {
+                    arena,
+                    module: name.to_owned(),
+                    pack: r.pack.clone(),
+                    step,
+                },
+            );
+        }
         save_store(&r);
         let used = r.engine.shared().borrow().used_ledger;
-        apply(
-            zone,
-            Done {
-                arena,
-                module: name.to_owned(),
-                pack: r.pack.clone(),
-                step,
-            },
-        );
         let view = r.engine.shared().borrow().npc.clone();
         if let Some(view) = view {
             stop_spawners(zone, arena, name, &view);
