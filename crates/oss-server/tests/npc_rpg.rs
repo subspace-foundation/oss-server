@@ -831,6 +831,44 @@ fn a_leaver_back(hits_again: bool) {
     assert_eq!(h.loot(a).len(), 1, "a is paid");
 }
 
+/// A player who went away without hurting the cache marks nothing: a
+/// player given their id (here, the same slot under another name) hits,
+/// kills and is paid.
+fn the_next_on_an_id_is_paid(spectate: bool) {
+    let mut h = H::new(&["rpg1", "dock1"], None);
+    let a = h.join("lamp-pilot", true, "rpg1");
+    let b = h.join("dock-pilot", true, "rpg1");
+    let n = h.npcs(a, "cache")[0];
+    h.hit(a, n, 20);
+    h.tick(1);
+    if spectate {
+        h.zone.players.get_mut(b).expect("b").ship = Ship(8);
+        h.tick(1);
+        h.zone.players.get_mut(b).expect("b").ship = Ship(0);
+        h.tick(1);
+    } else {
+        h.go(b, "dock1");
+        h.go(b, "rpg1");
+    }
+    // another player now holds b's id
+    h.zone.players.get_mut(b).expect("b").name = "quay-pilot".into();
+    h.got(b);
+    h.hit(b, n, 1000);
+    h.tick(3);
+    assert!(!h.npcs(a, "cache").contains(&n), "died");
+    assert_eq!(h.loot(b).len(), 1, "the next on the id is paid");
+}
+
+#[test]
+fn the_next_on_the_id_of_a_passer_by_is_paid() {
+    the_next_on_an_id_is_paid(false);
+}
+
+#[test]
+fn the_next_on_the_id_of_a_watcher_is_paid() {
+    the_next_on_an_id_is_paid(true);
+}
+
 #[test]
 fn a_leaver_back_without_hitting_gets_no_share() {
     a_leaver_back(false);

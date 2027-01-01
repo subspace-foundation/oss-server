@@ -525,8 +525,7 @@ fn on_kill(zone: &mut Zone, ev: &Kill) {
 fn remove_player(npcs: &mut Npcs, player: PlayerId, name: &str) {
     let pid = i64::from(player.0);
     for st in npcs.arenas.values_mut() {
-        let fed = st.players.remove(&pid);
-        if fed {
+        if st.players.remove(&pid) {
             st.world.run(|eng| eng.remove_player(pid));
         }
         // nothing of theirs is kept, so a pid used again inherits no
@@ -538,10 +537,7 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId, name: &str) {
         // share of its kill: a kill is credited to no one for damage that
         // is out of the tally, and neither they, back without hitting it,
         // nor another given their id, is paid a share (#688)
-        let dealt = st.damage.values().any(|by| by.contains_key(&pid));
-        if fed || dealt {
-            world::went_away(st, pid, name);
-        }
+        world::went_away(st, pid, name);
     }
 }
 
