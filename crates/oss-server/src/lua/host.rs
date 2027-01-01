@@ -4315,6 +4315,11 @@ fn stop_with(zone: &mut Zone, arena: ArenaId, name: &str, unload: bool) {
     with_zone(zone, |zl| {
         zl.drop_hud(arena, name);
     });
+    // its commands go and the flags come back: without its unload, no
+    // apply does this for it
+    if !unload {
+        settle(zone, arena);
+    }
 }
 
 /// The modules running in `arena`, owner scripts left out.

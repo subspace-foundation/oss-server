@@ -145,6 +145,9 @@ pub struct Second {
     wall: Duration,
     ran: BTreeSet<String>,
     over: bool,
+    /// What the second before `second` cost, when the count went on into
+    /// `second` from it.
+    before: (u64, Duration),
 }
 
 impl Second {
@@ -163,8 +166,14 @@ impl Second {
     ) -> Option<Vec<String>> {
         let second = now_ms / 1000;
         if second > self.second {
+            let before = if second == self.second + 1 {
+                (self.instructions, self.wall)
+            } else {
+                (0, Duration::ZERO)
+            };
             *self = Self {
                 second,
+                before,
                 ..Self::default()
             };
         }
@@ -196,10 +205,16 @@ impl Second {
     /// second of `now_ms` or the one before it: nothing for a second
     /// longer ago.
     pub fn cost(&self, now_ms: u64) -> (u64, Duration) {
-        if (now_ms / 1000).saturating_sub(self.second) > 1 {
-            return (0, Duration::ZERO);
+        let now = now_ms / 1000;
+        if now == self.second {
+            // this second, or the one before if it cost more
+            let (i, w) = self.before;
+            (self.instructions.max(i), self.wall.max(w))
+        } else if now == self.second + 1 {
+            (self.instructions, self.wall)
+        } else {
+            (0, Duration::ZERO)
         }
-        (self.instructions, self.wall)
     }
 
     /// Whether the arena's scripts cost enough in the second of `now_ms`
@@ -551,6 +566,25 @@ mod tests {
         assert_eq!(s.wall(2900), Duration::from_millis(301));
         assert_eq!(s.wall(3500), Duration::from_millis(301));
         assert_eq!(s.wall(4000), Duration::ZERO, "long ago");
+    }
+
+    #[test]
+    fn what_the_scripts_cost_covers_this_second_and_the_one_before() {
+        let mut s = Second::default();
+        let _ = s.count(500, "a", SHED_MIN_INSTRUCTIONS, Duration::ZERO);
+        assert!(s.sheddable(900));
+        // a call that ran nothing, in the next second, forgets nothing
+        let _ = s.count(1100, "a", 0, Duration::ZERO);
+        assert_eq!(s.cost(1100), (SHED_MIN_INSTRUCTIONS, Duration::ZERO));
+        assert!(s.sheddable(1100));
+        // the second after that holds only the one before
+        assert!(!s.sheddable(2100));
+        let _ = s.count(2100, "a", 1, Duration::ZERO);
+        assert_eq!(s.cost(2100), (1, Duration::ZERO));
+        // a second skipped forgets it
+        let _ = s.count(4100, "a", 1, Duration::ZERO);
+        assert_eq!(s.cost(4100), (1, Duration::ZERO));
+        assert_eq!(s.cost(6100), (0, Duration::ZERO));
     }
 
     #[test]

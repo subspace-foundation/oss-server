@@ -676,11 +676,26 @@ fn a_script_the_host_stops_gets_no_unload_and_one_stopped_in_order_does() {
         let line = format!("{key}: bye");
         t.log().iter().filter(|l| **l == line).count()
     };
-    t.set("game", &bye("game"));
-    // owner scripts turned off
+    t.set(
+        "game",
+        &format!("command.add('dance', '', function(p) end)\n{}", bye("game")),
+    );
+    // owner scripts turned off: its command goes with it all the same
+    let arena = t
+        .zone
+        .arenas
+        .iter()
+        .find(|a| a.name == "duel")
+        .map(|a| a.id)
+        .expect("duel");
+    assert_eq!(t.zone.commands.lookup("dance", Some(arena)).len(), 1);
     t.set_owner_scripts(OFF);
     t.ticks(oss_server::lua::host::OWNER_CHECK);
     assert!(!t.runs("game"));
+    assert!(
+        t.zone.commands.lookup("dance", Some(arena)).is_empty(),
+        "its command went"
+    );
     assert_eq!(unloads(&mut t, "game"), 0, "turned off: no unload");
     t.set_owner_scripts(ON);
     t.ticks(oss_server::lua::host::OWNER_CHECK);
