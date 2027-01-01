@@ -7,11 +7,19 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Built against oss-core 0ecaa7d: a second NPC pack's quest grants its
+  own banner by a bare key** (oss-server#671, npc 0.38.0). In an arena
+  running several NPC packs, a banner that a second pack's quest grants by
+  a bare key is found among the banner packs that pack's own
+  `rewards.toml` lists in `uses_banners`, not the first pack's. Unless
+  exactly one of them has the key, the pack's own reward of that key is
+  granted, as before.
 - **Built against oss-core d9d551d** (oss-server#653). The new oss-core brings:
   - in an arena running several NPC packs, a title or look that a second
     pack's quest grants is now that pack's reward of the id, not the first
-    pack's (npc 0.36.0). A banner named by a bare key still comes from the
-    first pack's rewards (subspace-extensions#497);
+    pack's (npc 0.36.0). A banner named by a bare key still came from the
+    first pack's rewards (subspace-extensions#497), until oss-core 0ecaa7d
+    above;
   - spectators (ship 9) are out of the NPC world (npc 0.35.0);
   - the damage host call and host loot rolls (npc 0.37.0), which no module
     can make yet (oss-server#649);
