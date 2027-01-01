@@ -44,8 +44,12 @@
 //! Commands, for everyone (no staff capability): `?mm top <group> [page]`
 //! lists the board, [`PAGE_LINES`] lines a page; `?mm rating [name]
 //! [group]` shows a player's rating, rank and record, or how many
-//! placement matches are left. Staff (`matchmaking_admin`) also see the
-//! mean, uncertainty and matches behind the rating.
+//! placement matches are left. Its text is a name, a name and a group
+//! (the last word, when a queue uses it), or a group alone (the asker's
+//! own); names may hold spaces. A ranked player's rating and record are
+//! the board's, from the same moment as the rank. Staff
+//! (`matchmaking_admin`) also see the mean, uncertainty and matches behind
+//! the rating, as of now.
 
 use std::collections::HashMap;
 
@@ -285,27 +289,9 @@ pub(crate) fn top(zone: &mut Zone, sender: PlayerId, args: &str) {
 /// `?mm rating [name] [group]`: everyone sees rating, rank and record;
 /// `staff` also sees the mean, uncertainty and matches.
 pub(crate) fn rating(zone: &mut Zone, sender: PlayerId, args: &str, staff: bool) {
-    let mut words = args.split_whitespace();
-    let name = match words.next() {
-        Some(n) => n.to_owned(),
-        None => zone
-            .players
-            .get(sender)
-            .map(|p| p.name.clone())
-            .unwrap_or_default(),
-    };
-    let groups = match words.next() {
-        Some(g) => match known_group(zone, g) {
-            Some(g) => vec![g],
-            None => {
-                say(
-                    zone,
-                    sender,
-                    &format!("No queue uses the rating group {g}."),
-                );
-                return;
-            }
-        },
+    let (name, group) = who_and_group(zone, sender, args);
+    let groups = match group {
+        Some(g) => vec![g],
         None => rating_groups(zone),
     };
     if groups.is_empty() {
@@ -316,16 +302,24 @@ pub(crate) fn rating(zone: &mut Zone, sender: PlayerId, args: &str, staff: bool)
     let key = name.to_ascii_lowercase();
     let mut lines = Vec::new();
     for g in &groups {
-        let ranked = rank(zone, &name, g);
+        // the rank, rating and record from one board
+        let ranked = {
+            let b = board(zone, g);
+            b.index
+                .get(&key)
+                .map(|&i| (b.lines[i].clone(), b.lines.len()))
+        };
         let b = book(zone);
         let row = b.current(&key, g, now);
         let r = b.decayed(&row, now);
-        let shown = match (rating::display(r, row.games), ranked) {
-            (Some(d), Some((place, of))) => format!(
-                "rating {d}, rank {place} of {of}, {}",
-                record(row.wins, row.losses, row.draws)
+        let shown = match ranked {
+            Some((l, of)) => format!(
+                "rating {}, rank {} of {of}, {}",
+                l.rating,
+                l.place,
+                record(l.wins, l.losses, l.draws)
             ),
-            _ => {
+            None => {
                 let left = PLACEMENT_MATCHES.saturating_sub(row.games);
                 format!(
                     "placement, {} of {PLACEMENT_MATCHES} played; not ranked until {left} more",
@@ -345,6 +339,31 @@ pub(crate) fn rating(zone: &mut Zone, sender: PlayerId, args: &str, staff: bool)
     for l in lines {
         say(zone, sender, &l);
     }
+}
+
+/// Reads `?mm rating`'s text: empty, the asker in every group; a group a
+/// queue uses alone, the asker there; a name then such a group; else all
+/// of it is a name (names may hold spaces).
+fn who_and_group(zone: &mut Zone, sender: PlayerId, args: &str) -> (String, Option<String>) {
+    let text = args.trim();
+    let me = |zone: &Zone| {
+        zone.players
+            .get(sender)
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    };
+    if text.is_empty() {
+        return (me(zone), None);
+    }
+    if let Some(g) = known_group(zone, text) {
+        return (me(zone), Some(g));
+    }
+    if let Some((name, last)) = text.rsplit_once(char::is_whitespace)
+        && let Some(g) = known_group(zone, last)
+    {
+        return (name.trim_end().to_owned(), Some(g));
+    }
+    (text.to_owned(), None)
 }
 
 /// Forgets every board worked out: when the module unloads.

@@ -1213,11 +1213,13 @@ pub(crate) struct Book {
     dropped: u64,
     /// When the last warning about the store being behind was given.
     warned: Option<u64>,
-    /// Ratings by (lower-case name, group), each in the season it was
-    /// last played in.
+    /// Ratings by (lower-case name, lower-case group), each in the season
+    /// it was last played in: one per player and group however queues spell
+    /// the group.
     ratings: HashMap<(String, String), PlayerRating>,
     /// Holds by lower-case name, from the last [`HOLD_WINDOW`] seconds.
     pub(crate) holds: HashMap<String, Vec<Hold>>,
+    /// Manual season counts by lower-case group.
     manual: HashMap<String, u32>,
     /// Duel records by lower-case name.
     duels: HashMap<String, StoredDuel>,
@@ -1252,6 +1254,12 @@ impl Default for Book {
 }
 
 impl Book {
+    /// The key a group is kept under: its name in lower case, so queues
+    /// that spell it differently share its ratings and seasons.
+    fn group_key(group: &str) -> String {
+        group.to_ascii_lowercase()
+    }
+
     fn seasons(&self, group: &str) -> Seasons {
         if self.monthly.iter().any(|g| g.eq_ignore_ascii_case(group)) {
             Seasons::Monthly
@@ -1262,7 +1270,11 @@ impl Book {
 
     /// The group's season now.
     pub(crate) fn season(&self, group: &str, now: u64) -> String {
-        let manual = self.manual.get(group).copied().unwrap_or(0);
+        let manual = self
+            .manual
+            .get(&Self::group_key(group))
+            .copied()
+            .unwrap_or(0);
         self.seasons(group).season_at(now, manual)
     }
 
@@ -1271,7 +1283,7 @@ impl Book {
     /// again), or new.
     pub(crate) fn current(&self, key: &str, group: &str, now: u64) -> PlayerRating {
         let season = self.season(group, now);
-        match self.ratings.get(&(key.to_owned(), group.to_owned())) {
+        match self.ratings.get(&(key.to_owned(), Self::group_key(group))) {
             Some(r) if r.season == season => r.clone(),
             Some(r) => PlayerRating {
                 season,
@@ -1312,9 +1324,10 @@ impl Book {
     /// Every rating row of `group` (as a queue names it, case ignored), each
     /// in the season it was last played in: read-only, for leaderboards.
     pub(crate) fn rows<'a>(&'a self, group: &'a str) -> impl Iterator<Item = &'a PlayerRating> {
+        let g = Self::group_key(group);
         self.ratings
             .iter()
-            .filter(move |((_, g), _)| g.eq_ignore_ascii_case(group))
+            .filter(move |((_, k), _)| *k == g)
             .map(|(_, r)| r)
     }
 
@@ -1632,7 +1645,8 @@ impl Ratings for StoredRatings {
                         change.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
                     ));
                     writes.push(Write::Rating(next.clone()));
-                    b.ratings.insert((key.clone(), group.clone()), next);
+                    b.ratings
+                        .insert((key.clone(), Book::group_key(group)), next);
                     b.changes += 1;
                 }
                 players.push(MatchPlayer {
@@ -1670,7 +1684,7 @@ impl Ratings for StoredRatings {
                     };
                     let rating = b
                         .ratings
-                        .get(&(key.clone(), group.clone()))
+                        .get(&(key.clone(), Book::group_key(group)))
                         .and_then(|r| rating::display(r.rating, r.games));
                     let mut d = b.duels.get(&key).cloned().unwrap_or_else(|| StoredDuel {
                         player: key.clone(),
@@ -1862,8 +1876,8 @@ fn mm_season(zone: &mut Zone, sender: PlayerId, args: &str) {
     let now = unix(zone);
     let (n, season) = {
         let b = book(zone);
-        let n = b.manual.get(&group).copied().unwrap_or(0) + 1;
-        b.manual.insert(group.clone(), n);
+        let n = b.manual.get(&Book::group_key(&group)).copied().unwrap_or(0) + 1;
+        b.manual.insert(Book::group_key(&group), n);
         b.changes += 1;
         (n, b.season(&group, now))
     };
@@ -1908,13 +1922,24 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         clock: (now_unix, zone.now()),
         ..Book::default()
     };
+    // a group stored under two spellings keeps the row played last
     for r in snap.ratings {
-        book.ratings.insert((r.player.clone(), r.group.clone()), r);
+        let k = (r.player.clone(), Book::group_key(&r.group));
+        if book
+            .ratings
+            .get(&k)
+            .is_none_or(|old| old.last_played <= r.last_played)
+        {
+            book.ratings.insert(k, r);
+        }
     }
     for h in snap.holds {
         book.holds.entry(h.player.clone()).or_default().push(h);
     }
-    book.manual = snap.manual_seasons.into_iter().collect();
+    for (g, n) in snap.manual_seasons {
+        let m = book.manual.entry(Book::group_key(&g)).or_default();
+        *m = (*m).max(n);
+    }
     for d in snap.duel_stats {
         book.duels.insert(d.player.clone(), d);
     }

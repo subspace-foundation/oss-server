@@ -2317,8 +2317,6 @@ fn a_group_nobody_played_or_no_queue_uses_says_so() {
     assert!(h.board("teams").is_empty());
     h.say(a, "?mm top nothing");
     h.heard_has(a, "No queue uses the rating group nothing.");
-    h.say(a, "?mm rating ace-pilot nothing");
-    h.heard_has(a, "No queue uses the rating group nothing.");
     h.say(a, "?mm top");
     h.heard_has(a, "Usage: ?mm top <group> [page]. Groups: duel, teams.");
 }
@@ -2457,4 +2455,72 @@ fn staff_also_see_the_mean_and_uncertainty() {
         a,
         "rating 800, rank 1 of 1, 5-0; mu 21.00, sigma 2.00, 5 game(s)",
     );
+}
+
+#[test]
+fn a_name_with_a_space_is_looked_up_with_or_without_a_group() {
+    let mut h = H::new();
+    h.seed(vec![
+        seeded("Bolt Pilot", "duel", 800, 5),
+        seeded("Bolt", "duel", 700, 5),
+    ]);
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm rating Bolt Pilot");
+    h.heard_all(
+        a,
+        &[
+            "Bolt Pilot in duel (season s0): rating 800, rank 1 of 2, 5-0",
+            "Bolt Pilot in teams (season s0): placement, 0 of 5 played",
+        ],
+    );
+    h.say(a, "?mm rating Bolt Pilot DUEL");
+    let lines = h.heard(a);
+    assert_eq!(
+        lines,
+        [
+            "Bolt Pilot in duel (season s0): rating 800, rank 1 of 2, 5-0; mu 21.00, sigma 2.00, 5 game(s)"
+        ]
+    );
+    // a last word no queue uses is part of the name
+    h.say(a, "?mm rating Bolt Pilot nothing");
+    h.heard_has(
+        a,
+        "Bolt Pilot nothing in duel (season s0): placement, 0 of 5 played",
+    );
+    h.say(a, "?mm top duel");
+    h.heard_has(a, "   1. Bolt Pilot 800 (5-0)");
+}
+
+#[test]
+fn a_group_alone_is_the_askers_own_rating_there() {
+    let mut h = H::new();
+    h.seed(vec![seeded("Bolt Pilot", "duel", 800, 5)]);
+    let b = h.join("Bolt Pilot", "duel");
+    h.say(b, "?mm rating duel");
+    let lines = h.heard(b);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("Bolt Pilot in duel (season s0): rating 800, rank 1 of 1"),
+        "{lines:?}"
+    );
+    h.say(b, "?mm rating");
+    h.heard_all(b, &["Bolt Pilot in duel", "Bolt Pilot in teams"]);
+}
+
+#[test]
+fn a_group_spelled_two_ways_is_one_group() {
+    let mut h = H::new();
+    // stored under two spellings, as two queues' RatingGroup could write
+    // them: the row played last is the player's rating
+    let older = PlayerRating {
+        last_played: DEC_1 - DAY,
+        ..seeded("ace-pilot", "Duel", 650, 5)
+    };
+    h.seed(vec![older, seeded("ace-pilot", "duel", 800, 5)]);
+    assert_eq!(h.board("duel"), [(1, "ace-pilot".to_owned(), 800)]);
+    assert_eq!(h.board("DUEL"), h.board("duel"));
+    assert_eq!(h.rating("ace-pilot", "Duel"), Some(800));
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm rating ace-pilot Duel");
+    h.heard_has(a, "rating 800, rank 1 of 1");
 }

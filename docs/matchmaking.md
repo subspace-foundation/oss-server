@@ -109,7 +109,8 @@ Of the matches within their allowed gap, the module prefers, in order:
 The way the search chooses entries (the preference order, patience, and going through the matches by their longest-waiting entry) uses ideas and code from Match Engine by Reclamation Labs, under the MIT License. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 **Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
-- Updated when a rated match ends: a win, or a time limit the mode breaks. Draws, forfeits and cancelled matches aren't rated.
+- Updated when a match ends with a result from its game mode: a win, a draw, or a time limit the mode breaks. A time limit with no result, a forfeit (every player left) and a cancelled match aren't rated.
+- A group is one group however queues spell it: `RatingGroup = Duel` and `duel` share ratings and seasons.
 - **Displayed rating:** 500 + 20 × (mean − 3 × uncertainty), rounded, at least 100, so a new player shows about 500. It is shown once a player has played 5 matches in the season; until then, `?mm rating` shows how many of the 5 they've played.
 - **Record:** each rating row keeps the season's rated wins, losses and draws, and the name the player last played under. They count from this version on: older matches can't be matched to a rating group's season.
 - **Decay:** a player's uncertainty grows with the time since their last rated match, which lowers the displayed rating; their mean stays.
@@ -122,7 +123,7 @@ The way the search chooses entries (the preference order, patience, and going th
 - **Place:** counted from 1. Players with the same displayed rating share a place, and the next place skips as many: 1, 2, 2, 4. Within a tie, players are listed by name, case ignored.
 - **Rank:** a player's place on their group's board, out of everyone ranked there. A player card's `rank` (subspace-foundation/subspace-extensions#516) is this place.
 - **When it changes:** the board is worked out from the ratings in memory, never by a query to the store, and only when someone asks for it. It is worked out again at the next ask after a rated match ends or a season starts, and after a minute, so decay, which lowers displayed ratings slowly, shows within a minute.
-- `?mm top <group> [<page>]` lists it, 10 lines a page: place, name, rating and the season's record. `?mm rating [<name>] [<group>]` shows a rank beside the rating, or how many placement matches are left.
+- `?mm top <group> [<page>]` lists it, 10 lines a page: place, name, rating and the season's record. `?mm rating [<name>] [<group>]` shows a rank beside the rating, or how many placement matches are left. Its text is a name (which may hold spaces), a name then a group (the last word, when a queue uses it), or a group alone for your own. A ranked player's rating and record there are the board's, from the same moment as the rank, so they match `?mm top`.
 
 The leaderboard's order and shared places use ideas and code from Match Engine by Reclamation Labs, under the MIT License. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
