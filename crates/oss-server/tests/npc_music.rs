@@ -164,6 +164,29 @@ id = "d"
 phase = ["one", "two", "three", "four"]
 "#;
 
+/// No engage or phase track: only an enrage, 1 s in.
+const FIDDLER: &str = r#"format = 1
+id = "fiddler"
+name = "Fiddler"
+attitude = "hostile"
+[stats]
+hp = 10000
+ship = 4
+radius = 30
+[behaviour]
+initial = "i"
+aggro_radius = 0
+states = [ { id = "i", kind = "idle" } ]
+[encounter]
+trigger = "yard"
+reset_after = 2
+late_join = "open"
+[enrage]
+soft_at = 1
+[music]
+enrage = "reel"
+"#;
+
 /// Another encounter of the pack, in another place, late joiners welcome.
 const DUET: &str = r#"format = 1
 id = "duet"
@@ -275,6 +298,7 @@ fn zone(spawns: &str) -> TempDir {
         ("warden", WARDEN),
         ("quartet", QUARTET),
         ("duet", DUET),
+        ("fiddler", FIDDLER),
     ] {
         files.push((
             format!("packs/{PACK}/server/npcs/{id}.npc.toml"),
@@ -1251,4 +1275,22 @@ fn a_reset_that_engages_again_sends_the_new_audience_its_loop() {
     h.run(20);
     assert_eq!(h.cues(bo), vec![lp("drums")], "the new engage's loop");
     assert_eq!(h.cues(ann), vec![lp("drums")], "no stop, the new loop");
+}
+
+/// `?npc reset` of the fiddler, enraged, with Ann in the yard: the new
+/// encounter engages in the same step with Ann, but has no loop until its
+/// enrage, so the old encounter's `stop` goes to her; the enrage loop
+/// must not play on into the fresh fight (#686).
+#[test]
+fn a_reset_that_engages_again_with_no_loop_yet_sends_stop() {
+    let mut h = H::new("Spawn1 = fiddler 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![], "no engage track");
+    h.run(150);
+    assert_eq!(h.cues(ann), vec![lp("reel")], "the enrage");
+    h.next_second();
+    h.say(ann, "?npc reset 0");
+    h.run(20);
+    assert_eq!(h.cues(ann), vec![stop()], "the fresh fight has no loop yet");
 }

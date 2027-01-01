@@ -615,9 +615,17 @@ pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
     let arena = st.music.arena;
     for e in std::mem::take(&mut st.music.ending) {
         // an encounter of the NPC that engaged again in the same step (a
-        // reset with players still in its trigger area) has the cues of its
-        // own audience due: the end is only for the others
-        let again = st.music.encounters.get(&e.npc).map(|x| &x.audience);
+        // reset with players still in its trigger area) with a loop at once
+        // has that loop due for its audience, which replaces the old one:
+        // the end is only for the others. With no loop yet (no engage or
+        // first-phase track), the old loop would play on, so its end goes
+        // to all
+        let again = st
+            .music
+            .encounters
+            .get(&e.npc)
+            .filter(|x| x.current.is_some())
+            .map(|x| &x.audience);
         let to: BTreeSet<PlayerId> = e
             .audience
             .iter()
