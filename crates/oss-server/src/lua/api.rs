@@ -510,6 +510,19 @@ pub enum Out {
         /// What to do.
         act: NpcAct,
     },
+    /// `npc.roll_loot` (0.18.0): one drop the engine rolled for a player,
+    /// paid at the next tick if won.
+    NpcLoot {
+        /// Player.
+        pid: u16,
+        /// `<pack_id>/<id>`.
+        table: String,
+        /// The roll's number among the module version's rolls, so two
+        /// rolls in one tick are paid and shown apart.
+        roll: u64,
+        /// The drop.
+        row: super::npc::LootRoll,
+    },
     /// `rpg.grant` (0.10.0): experience for a player.
     RpgGrant {
         /// Player.
@@ -591,6 +604,13 @@ pub enum NpcAct {
     },
     /// `h:set_encounter_open(open)` (0.17.0), the engine's host call.
     SetEncounterOpen(bool),
+    /// `h:damage(amount, pid)` (0.18.0), the engine's host call.
+    Damage {
+        /// 1 or more, as given: the engine takes at most 1,000,000.
+        amount: i64,
+        /// The player credited, a living player in the arena when called.
+        pid: Option<u16>,
+    },
 }
 
 /// What an arena's owner scripts may do together (zone-link's owner

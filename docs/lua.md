@@ -469,7 +469,6 @@ then it is absent (`nil`), so a module can test for it:
 |---|---|
 | `quest` | oss-server#550 |
 | `npc.on`, `npc.on_group_cleared`, spawns that wait for room (`queue = true`) | oss-server#561 |
-| `npc.roll_loot`, `h:damage` | oss-server#649 |
 
 Until those land this server still reports API 0.9.0, so a manifest that
 names `api = "0.10.0"` doesn't load; write `api = "0.9.0"` with the NPC
@@ -492,8 +491,9 @@ NpcModules = bundles riftmode  ; module ids, and `bundles` for every module
 
 Every other module sees `nil`, and an arena owner's script never has them.
 `npc_access` in the manifest lists what the module may change: `spawn`
-(spawning and the handle actions; the default) and `rewards` (`rpg.grant`
-and `rpg.set_flag`). Reads need nothing.
+(spawning and the handle actions; the default) and `rewards` (everything
+that pays a player: `npc.roll_loot`, `rpg.grant`, `rpg.set_flag` and
+`h:damage` with a `pid`). Reads need nothing.
 
 **Packs.** The module's own pack has the id of the feature bundle that
 installed it, or else its own `id`. It may also use the packs `npcs`
@@ -548,17 +548,35 @@ own pack, or `<pack_id>/<id>` in any pack the module may use.
   Its actions are `h:signal(name)`, `h:heal(amount)`, `h:despawn()`,
   `h:set_state(state)`, `h:say(text)` (1 to 200 bytes), `h:use_skill(skill,
   pid)` (`pid` optional, the target), `h:move_to(x, y)` (it flies there and
-  holds) and `h:set_encounter_open(open)`. They need `spawn`, cost 1 and
+  holds), `h:set_encounter_open(open)` and `h:damage(amount, pid)`. They
+  need `spawn`, cost 1 and
   answer `true`, or `nil, "dead"`, or `nil, "unknown"` for a state or skill
   the NPC hasn't got, a skill a phase of it runs in the background, a
   `pid` that is not a living player in the arena, or `set_encounter_open`
   on an NPC with no `[encounter]`. They answer when called, from the NPC's
   file and the arena as the module sees them; a refusal the engine makes
   later (a `use_skill` or `move_to` it is too busy for) is not told.
+- `h:damage(amount, pid)` hurts the NPC by `amount`, a whole number from 1
+  (more than 1,000,000 is capped by the engine). With a `pid` it is that
+  player's hit, crediting their share of the kill's experience and loot, so
+  it also needs `rewards` (`nil, "not_allowed"` without); a bot's `pid` is
+  `nil, "bot"`, and one that is not a living player in the arena `nil,
+  "unknown"`. With no `pid` it needs only `spawn`, and its kill is no one's.
+- `npc.roll_loot(table, { pid = n })` rolls a loot table of a pack the
+  module may use (a bare id for its own pack, else `<pack_id>/<id>`) for
+  player `n` with the whole share, as a kill's loot is rolled, and returns
+  the rows at once, each `{ kind, amount, item, won, roll, need }` (`kind`
+  `points`, `credits` or `item`). It needs `rewards` and costs 2. A bot is
+  `nil, "bot"`; a player not in the arena, a table the arena's packs
+  haven't got, or an arena with no NPC world is `nil, "unknown"`. A dead
+  or spectating player may be paid. What is won is paid at the next tick
+  as a kill's loot is, shown in the loot window (or a chat line) under the
+  table's id. It rolls from inside any handler, a kill's level-up
+  included, in the order the rolls are made.
 - An NPC flies as a player: its player table has `bot = true` and `npc`,
   its id as `<pack_id>/<id>`; every other player's `npc` is `nil`.
 
-A spawn, a handle action, a grant or a flag is made at the server's next
+A spawn, a handle action, a grant, a flag or a loot roll's pay is made at the server's next
 tick (10 ms) after the call that asked for it, in the order they were
 asked for, so in that same call a new handle's `h:pid()`, `h:hp()`,
 `h:hp_max()`, `h:state()` and `h:phase()` are `nil`, and `h:pos()` is the
@@ -567,9 +585,9 @@ An action on a handle not spawned yet answers `true` and is made after its
 spawn. Once a spawn is made, later calls read the NPC. If the world still
 has no room when the spawn is made, the handle is dead, and so is every
 handle whose world is dropped (an arena left with no NPCs for a while drops
-it) or built anew (when the arena's NPC packs or limits change). A grant or
-flag for a player who left the arena before it is made (or whose id another
-player took) is not made.
+it) or built anew (when the arena's NPC packs or limits change). A grant,
+flag or loot pay for a player who left the arena before it is made (or
+whose id another player took) is not made.
 
 A reload starts the module with no handles: the NPCs its old version
 spawned stay in the world, owned by no module, until they die or the world
@@ -597,8 +615,8 @@ or a stop is not made.
   module's arena reaches a new level, by any gain.
 
 `npc.spawn` costs 5 of the 100 actions a second the module shares with
-`score.add`, `grants.give` and the rest; every other action and `rpg.grant`
-or `rpg.set_flag` costs 1. Reads cost nothing. A call that refuses for its
+`score.add`, `grants.give` and the rest; `npc.roll_loot` costs 2, and every
+other action and `rpg.grant` or `rpg.set_flag` costs 1. Reads cost nothing. A call that refuses for its
 arguments raises a `runtime` error.
 
 ## Owner scripts

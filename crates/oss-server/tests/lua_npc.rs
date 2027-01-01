@@ -132,7 +132,7 @@ command.add('w', 'who', function(p, args)
   say(p, q and q.bot, q and q.npc)
 end)
 command.add('ab', 'absent', function(p)
-  say(p, npc.roll_loot, npc.on, npc.on_group_cleared, quest, h.damage)
+  say(p, npc.on, npc.on_group_cleared, quest)
 end)
 -- one command for the 0.17.0 calls: modules add at most 16
 local sp
@@ -144,7 +144,36 @@ local function spawners(n)
     sps[#sps + 1] = s
   end
 end
+-- set by `riftz rk`: the next level-up rolls the cache for its player,
+-- from its handler, which a kill's rewards run inside the NPC module's step
+local roll_on_level = false
 local z = {
+  -- npc.roll_loot: `rl <table> <pid>`; the rows, the first row, and the
+  -- credits won
+  rl = function(p, args)
+    local t, pid = args:match('^(%S+) (%S+)$')
+    local rows, why = npc.roll_loot(t, { pid = tonumber(pid) })
+    if not rows then return say(p, rows, why) end
+    local won = 0
+    for _, r in ipairs(rows) do
+      if r.won and r.kind == 'credits' then won = won + r.amount end
+    end
+    local r = rows[1]
+    say(p, #rows, r.kind, r.amount, r.won, r.roll <= r.need, won)
+  end,
+  -- two rolls in one call: `rl2 <pid>`
+  rl2 = function(p, args)
+    local a = npc.roll_loot('cache', { pid = tonumber(args) })
+    local b = npc.roll_loot('cache', { pid = tonumber(args) })
+    local won = 0
+    for _, rows in ipairs({ a, b }) do
+      for _, r in ipairs(rows) do
+        if r.won then won = won + r.amount end
+      end
+    end
+    say(p, #a, #b, won)
+  end,
+  rk = function(p) roll_on_level = true; say(p, 'armed') end,
   gr = function(p, args)
     local hs, g = npc.spawn_group('drone', { at = 'home', count = tonumber(args) })
     say(p, hs and #hs or hs, g, hs and hs[1]:group(), hs and #npc.find({ group = g }))
@@ -163,6 +192,12 @@ local z = {
   loop = function() while true do end end,
   spn = function(p) spawners(10); say(p, #sps) end,
   cnt = function(p) say(p, #sps) end,
+  -- h:damage(amount, pid): `dmg <amount> [pid]`
+  dmg = function(p, args)
+    local amount, pid = args:match('^(%S+) ?(%S*)$')
+    local ok, a, b = pcall(h.damage, h, tonumber(amount) or amount, tonumber(pid))
+    if ok then say(p, a, b) else say(p, 'error', tostring(a):match('must be [%w ]+')) end
+  end,
   act = function(p)
     say(p, h:set_state('rest'), h:set_state('dance'), h:say('Hold.'), h:move_to(8100, 8100),
       h:use_skill('zap'), h:set_encounter_open(true))
@@ -182,11 +217,20 @@ end)
 -- a level-up spawns a drone and wakes it: a handler that may run inside
 -- the NPC module's step (a kill's rewards)
 rpg.on('level_up', function(pid, level)
+  if roll_on_level then
+    roll_on_level = false
+    local rows, why = npc.roll_loot('cache', { pid = pid })
+    server.message(pid, 'probe: level roll ' .. show(rows and #rows or rows, why))
+    return
+  end
   local a, b = npc.spawn('drone', { at = 'home' })
   if a then a:signal('wake') end
   server.message(pid, 'probe: level ' .. level .. ' ' .. show(a and a:id() or a, b))
 end)
 "#;
+
+/// A loot table: 30 credits sure to be won, then 5 at a coin's chance.
+const CACHE: &str = "drops = [\n  { credits = 30 },\n  { credits = 5, chance = 0.5 },\n]\n";
 
 const PLAIN_MANIFEST: &str =
     "id = \"plain\"\nname = \"Plain\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\n";
@@ -242,7 +286,9 @@ fn zone_dir() -> TempDir {
         ("packs/riftmode/server/npcs/drone.npc.toml", DRONE.into()),
         ("packs/riftmode/server/npcs/scout.npc.toml", SCOUT.into()),
         ("packs/riftmode/server/places.toml", PLACES.into()),
+        ("packs/riftmode/server/loot/cache.toml", CACHE.into()),
         ("packs/dock/server/npcs/barge.npc.toml", BARGE.into()),
+        ("packs/dock/server/loot/crate.toml", CACHE.into()),
         ("lua/riftmode/module.toml", RIFT_MANIFEST.into()),
         ("lua/riftmode/main.lua", RIFT.into()),
         ("lua/plain/module.toml", PLAIN_MANIFEST.into()),
@@ -347,6 +393,14 @@ impl H {
         p
     }
 
+    /// `p` goes into spectator mode.
+    fn spec(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::SetShip { ship: 8 }.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(3);
+    }
+
     /// Says `text` in public chat; the chat lines `p` was sent.
     fn say(&mut self, p: PlayerId, text: &str) -> Vec<String> {
         let mut buf = Vec::new();
@@ -421,7 +475,8 @@ impl H {
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).map(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -489,15 +544,14 @@ fn a_spawn_goes_through_the_npc_modules_path_and_its_handle_follows_it() {
     assert_eq!(h.probe(p, "?k"), "nil dead");
 }
 
-/// What waits for a loot roll and a damage host call, the NPC module's
-/// hook tap (oss-server#561) and `quest` (oss-server#550) is absent, so a
-/// module can test for it.
+/// What waits for the NPC module's hook tap (oss-server#561) and `quest`
+/// (oss-server#550) is absent, so a module can test for it.
 #[test]
 fn calls_not_yet_supported_are_absent() {
     let mut h = H::new();
     let p = h.join("Wren");
     h.probe(p, "?s drone home");
-    assert_eq!(h.probe(p, "?ab"), ["nil"; 5].join(" "));
+    assert_eq!(h.probe(p, "?ab"), ["nil"; 3].join(" "));
 }
 
 /// The arena's living NPCs' world indices.
@@ -506,7 +560,8 @@ fn living(h: &H, p: PlayerId) -> Vec<usize> {
     npc::with(&h.zone, |n| {
         n.arenas.get(&a).map(|st| {
             st.world
-                .summary()
+                .run(|eng| eng.summary())
+                .expect("the world is free")
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -582,9 +637,13 @@ fn a_group_the_world_has_no_room_for_when_spawned_makes_no_npc() {
     );
     // every NPC the world ever made, dead ones too
     let made = npc::with(&h.zone, |n| {
-        n.arenas
-            .get(&a)
-            .map(|st| st.world.summary().as_array().map_or(0, Vec::len))
+        n.arenas.get(&a).map(|st| {
+            st.world
+                .run(|eng| eng.summary())
+                .expect("the world is free")
+                .as_array()
+                .map_or(0, Vec::len)
+        })
     });
     assert_eq!(
         made,
@@ -927,14 +986,16 @@ fn a_level_up_from_a_kill_spawns_and_signals_on_the_real_world() {
         let st = n.arenas.get_mut(&a).expect("a world");
         let scout = st
             .world
-            .summary()
+            .run(|eng| eng.summary())
+            .expect("the world is free")
             .as_array()
             .into_iter()
             .flatten()
             .find(|e| e["id"] == "scout")
             .and_then(|e| e["npc"].as_u64())
             .expect("the scout") as usize;
-        st.world.hit(scout, i64::from(p.0), None, "bullet", 1000);
+        st.world
+            .run(|eng| eng.hit(scout, i64::from(p.0), None, "bullet", 1000));
     });
     h.tick(10);
     let lines = h.chat(p);
@@ -1077,14 +1138,16 @@ fn hit(h: &mut H, p: PlayerId, id: &str, amount: i64) {
         let st = n.arenas.get_mut(&a).expect("a world");
         let npc = st
             .world
-            .summary()
+            .run(|eng| eng.summary())
+            .expect("the world is free")
             .as_array()
             .into_iter()
             .flatten()
             .find(|e| e["id"] == id)
             .and_then(|e| e["npc"].as_u64())
             .expect("the npc") as usize;
-        st.world.hit(npc, i64::from(p.0), None, "bullet", amount);
+        st.world
+            .run(|eng| eng.hit(npc, i64::from(p.0), None, "bullet", amount));
     });
 }
 
@@ -1279,4 +1342,257 @@ fn a_folder_named_no_pack_id_gives_a_module_no_npcs() {
     assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
     h.tick(5);
     assert_eq!(h.ids(p), ["drone"]);
+}
+
+/// `h:damage` (lua-server-api 0.18.0) is the engine's `damage` host call:
+/// without a player it takes health and credits no one; with one it is
+/// their hit; a spectator's or a bot's `pid` is refused, and an amount that
+/// isn't an integer of 1 or more is a runtime error.
+#[test]
+fn h_damage_is_the_engines_damage_call() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let q = h.join("Sable");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 300);
+
+    assert_eq!(h.probe(p, "?riftz dmg 40"), "true nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 260, "no armour or multiplier");
+    assert_eq!(h.probe(p, &format!("?riftz dmg 60 {}", p.0)), "true nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 200);
+
+    // the NPC's own body is a bot
+    let body = h.probe(p, "?h");
+    let bot = body.split(' ').nth(1).expect("its pid").to_owned();
+    assert_eq!(h.probe(p, &format!("?riftz dmg 10 {bot}")), "nil bot");
+    // a spectator is no living player
+    h.spec(q);
+    assert_eq!(h.probe(p, &format!("?riftz dmg 10 {}", q.0)), "nil unknown");
+    assert_eq!(h.probe(p, "?riftz dmg 10 9999"), "nil unknown");
+    for bad in ["0", "1.5", "x"] {
+        let said = h.probe(p, &format!("?riftz dmg {bad}"));
+        assert!(said.starts_with("error must be "), "{bad}: {said}");
+    }
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 200, "none of those took health");
+}
+
+/// `h:damage` with a player pays them, so it needs `rewards`; without a
+/// player `spawn` is enough.
+#[test]
+fn h_damage_for_a_player_needs_rewards() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    std::fs::write(
+        h.dir.0.join("lua/riftmode/module.toml"),
+        RIFT_MANIFEST.replace("\"spawn\", \"rewards\"", "\"spawn\""),
+    )
+    .expect("write");
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(
+        h.probe(p, &format!("?riftz dmg 10 {}", p.0)),
+        "nil not_allowed"
+    );
+    assert_eq!(h.probe(p, "?riftz dmg 10"), "true nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 290);
+}
+
+/// A kill by `h:damage` with a player is theirs: the scout's experience
+/// levels them. One with no player is credited to no one.
+#[test]
+fn h_damage_credits_its_player_and_no_one_without_one() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s scout 8400,8300"), "riftmode/scout nil");
+    h.tick(5);
+    assert_eq!(h.probe(p, "?riftz dmg 100"), "true nil");
+    h.tick(10);
+    assert!(h.alive(p).is_empty(), "killed");
+    assert_eq!(h.prog().level(&h.zone, p), 1, "no one's kill");
+
+    assert_eq!(h.probe(p, "?s scout 8400,8300"), "riftmode/scout nil");
+    h.tick(5);
+    assert_eq!(h.probe(p, &format!("?riftz dmg 100 {}", p.0)), "true nil");
+    h.tick(10);
+    assert_eq!(h.prog().level(&h.zone, p), 2, "Wren's kill");
+}
+
+/// `p`'s credits.
+fn money(h: &H, p: PlayerId) -> u32 {
+    oss_server::modules::items::money(&h.zone, p).expect("a wallet")
+}
+
+/// The credits `rl` says were won, from its answer.
+fn won_of(answer: &str) -> u32 {
+    answer
+        .rsplit(' ')
+        .next()
+        .and_then(|w| w.parse().ok())
+        .expect("credits won")
+}
+
+#[test]
+fn npc_roll_loot_rolls_at_once_and_pays_at_the_next_tick() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let before = money(&h, p);
+    // the command runs when its chat arrives; the pay waits for a tick
+    h.chat_now(p, &format!("?riftz rl cache {}", p.0));
+    assert_eq!(money(&h, p), before, "not paid while the call runs");
+    h.tick(3);
+    let answer = h
+        .chat(p)
+        .iter()
+        .find_map(|l| l.strip_prefix("probe: ").map(str::to_owned))
+        .expect("an answer");
+    assert!(
+        answer.starts_with("2 credits 30 true true "),
+        "two rows, the first sure to be won: {answer}"
+    );
+    let won = won_of(&answer);
+    assert!(won == 30 || won == 35, "{answer}");
+    assert_eq!(money(&h, p), before + won, "what was won is paid");
+    // a spectator in the arena may be paid too
+    h.spec(p);
+    let answer = h.probe(p, &format!("?riftz rl riftmode/cache {}", p.0));
+    assert!(answer.starts_with("2 credits 30 true true "), "{answer}");
+    h.tick(2);
+    assert_eq!(money(&h, p), before + won + won_of(&answer));
+}
+
+#[test]
+fn npc_roll_loot_refuses_an_unknown_table_a_bot_and_a_player_not_here() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let q = h.join("Moss");
+    let before = money(&h, q);
+    assert_eq!(
+        h.probe(p, &format!("?riftz rl nothing {}", q.0)),
+        "nil unknown"
+    );
+    // a usable pack without the table, and a pack the module may not use
+    assert_eq!(
+        h.probe(p, &format!("?riftz rl harbor/cache {}", q.0)),
+        "nil unknown"
+    );
+    assert_eq!(
+        h.probe(p, &format!("?riftz rl dock/crate {}", q.0)),
+        "nil unknown"
+    );
+    assert_eq!(h.probe(p, "?riftz rl cache 999"), "nil unknown");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    let bot = h
+        .probe(p, "?h")
+        .split(' ')
+        .nth(1)
+        .expect("a pid")
+        .to_owned();
+    assert_eq!(h.probe(p, &format!("?riftz rl cache {bot}")), "nil bot");
+    h.tick(2);
+    assert_eq!(money(&h, q), before, "nothing paid");
+}
+
+#[test]
+fn npc_roll_loot_needs_rewards() {
+    let mut h = H::new();
+    std::fs::write(
+        h.dir.0.join("lua/riftmode/module.toml"),
+        RIFT_MANIFEST.replace("\"spawn\", \"rewards\"", "\"spawn\""),
+    )
+    .expect("write");
+    let p = h.join("Wren");
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    let before = money(&h, p);
+    assert_eq!(
+        h.probe(p, &format!("?riftz rl cache {}", p.0)),
+        "nil not_allowed"
+    );
+    h.tick(2);
+    assert_eq!(money(&h, p), before);
+}
+
+#[test]
+fn npc_roll_loot_from_a_kill_s_level_up_rolls_inside_the_step() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?riftz rk"), "armed");
+    h.probe(p, "?s scout home");
+    h.tick(5);
+    let before = money(&h, p);
+    // the scout's kill gives the level: its handler runs in the step
+    hit(&mut h, p, "scout", 100_000);
+    h.tick(10);
+    let lines = h.chat(p);
+    assert!(
+        lines.contains(&"probe: level roll 2 nil".to_owned()),
+        "the roll is made while the worlds are taken: {lines:?}"
+    );
+    assert!(money(&h, p) >= before + 30, "and paid after");
+}
+
+/// The pay checks the player is the one the roll answered for, still in the
+/// arena, as `rpg.grant`'s does: here their id is another's by the tick (a
+/// leave and a login in between, which the zone applies later than the pay).
+#[test]
+fn npc_roll_loot_is_not_paid_to_another_player_with_the_id() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let q = h.join("Moss");
+    let before = money(&h, q);
+    h.chat_now(p, &format!("?riftz rl cache {}", q.0));
+    h.zone.players.get_mut(q).expect("Moss").name = "Fern".to_owned();
+    h.tick(3);
+    let answer = h
+        .chat(p)
+        .iter()
+        .find_map(|l| l.strip_prefix("probe: ").map(str::to_owned))
+        .expect("an answer");
+    assert!(answer.starts_with("2 credits 30 "), "rolled: {answer}");
+    assert_eq!(money(&h, q), before, "not paid to another");
+}
+
+#[test]
+fn two_rolls_in_one_tick_are_paid_and_shown_apart() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let before = money(&h, p);
+    let lines = h.say(p, &format!("?riftz rl2 {}", p.0));
+    let answer = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("probe: "))
+        .expect("an answer");
+    let won = won_of(answer);
+    assert!(answer.starts_with("2 2 "), "{answer}");
+    h.tick(2);
+    let lines = [lines, h.chat(p)].concat();
+    let shown: Vec<&String> = lines.iter().filter(|l| l.starts_with("cache: ")).collect();
+    assert_eq!(shown.len(), 2, "one loot line for each roll: {lines:?}");
+    assert_eq!(money(&h, p), before + won, "both paid");
+}
+
+#[test]
+fn h_damage_for_a_player_is_not_made_for_another_with_the_id() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let q = h.join("Moss");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 300);
+    h.chat_now(p, &format!("?riftz dmg 40 {}", q.0));
+    h.zone.players.get_mut(q).expect("Moss").name = "Fern".to_owned();
+    h.tick(3);
+    assert_eq!(h.alive(p)[0].3, 300, "not made: the id is another's");
+    h.zone.players.get_mut(q).expect("Moss").name = "Moss".to_owned();
+    assert_eq!(h.probe(p, &format!("?riftz dmg 40 {}", q.0)), "true nil");
+    h.tick(3);
+    assert_eq!(h.alive(p)[0].3, 260, "made for the player who asked");
 }

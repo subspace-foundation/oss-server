@@ -30,7 +30,8 @@
 //! spawn path (the one `?npc spawn` takes) and the `rpg` module's records.
 //! Not when the call returns: a call may run inside the NPC module's step
 //! (a handler of a kill, a level-up or an NPC's fake player arriving),
-//! which holds the worlds. So a handle spawned in a call has no player id,
+//! which holds the worlds. `npc.roll_loot` alone reaches the engine when
+//! called (below). So a handle spawned in a call has no player id,
 //! health or state until the host has spawned it: `h:pid()`, `h:hp()`,
 //! `h:state()` and `h:phase()` answer `nil` until then, and `h:pos()` the
 //! point asked for. A handle whose world is dropped or built anew is dead,
@@ -53,9 +54,30 @@
 //! in the run that spawned its NPC is made right after the spawn, before
 //! the NPC's first update.
 //!
-//! **Not yet.** `npc.roll_loot` and `h:damage` (oss-server#649; the engine's `hit` is a
-//! player's hit, which needs a living player and takes their weapon's
-//! armour, so it is not `h:damage`); `npc.on` and `npc.on_group_cleared` for
+//! **Damage** (0.18.0). `h:damage(amount, pid)` is the engine's `damage`
+//! host call, queued as the other actions are: `amount` is passed on as
+//! given, for the engine to cap at 1,000,000. With a `pid` it is that
+//! player's hit, crediting their share, XP and loot, so it needs `rewards`
+//! too; the `pid` is checked as a bot, then as a living player in the arena,
+//! as the view knows them when called. With none it needs only `spawn`, and
+//! gives no threat or share.
+//!
+//! **Loot rolls** (0.18.0). `npc.roll_loot(table, { pid = n })` is the
+//! engine's `roll_loot` host call, answered at once: the view holds a
+//! [`LootRoller`] for the arena's world, which the host keeps while the
+//! worlds are taken, so a roll from a handler run inside the step rolls
+//! too. The world is borrowed only for each engine call and never across a
+//! zone event or a Lua call, so a roll finds it free; one that finds it busy
+//! is a runtime error, never a panic. Rolls draw from the engine's stream
+//! `loot:host` in the order they are made, so those made inside a step come
+//! in its handlers' order. The table is a bare id of the own pack's or
+//! `<pack_id>/<id>` of a pack the module may use; a table the world lacks,
+//! or no world, is `nil, "unknown"`. What is won is paid at the host's next
+//! tick through the NPC module's loot payment, the one a kill's loot takes,
+//! and shown as one loot HUD (or a chat line): not to a player who left the
+//! arena since, or another who took their id.
+//!
+//! **Not yet.** `npc.on` and `npc.on_group_cleared` for
 //! the NPC module's hook tap (oss-server#561); `quest` for oss-server#550.
 //! Until then they are absent (`nil`), so a module can test for them. Until
 //! the spawn queue's grants reach a module (oss-server#561), `queue = true`
@@ -74,7 +96,8 @@ use super::game::ACTIONS_PER_SECOND;
 
 /// What `npc_access` may hold, and the default.
 pub const SPAWN: &str = "spawn";
-/// Paying players: `rpg.grant` and `rpg.set_flag`.
+/// Paying players: `npc.roll_loot`, `rpg.grant`, `rpg.set_flag` and
+/// `h:damage` with a `pid`.
 pub const REWARDS: &str = "rewards";
 
 /// Costs against the action quota (lua-server-api "Costs").
@@ -83,12 +106,15 @@ const COST_SPAWNER: u32 = 10;
 const COST_ACTION: u32 = 1;
 const COST_GRANT: u32 = 1;
 const COST_FLAG: u32 = 1;
+const COST_ROLL: u32 = 2;
 
 /// Longest `rpg.grant` reason, and `rpg.grant`'s range of experience.
 pub const MAX_REASON: usize = 64;
 const MAX_GRANT: i64 = 1_000_000;
 /// Longest flag name, without its pack.
 const MAX_FLAG: usize = 64;
+/// The longest loot table name taken, `<pack_id>/<id>` with its pack.
+const MAX_TABLE: usize = 160;
 /// Most handles a module keeps: older dead ones are forgotten past it.
 pub const MAX_HANDLES: usize = 4096;
 /// Most NPCs in one `npc.spawn_group`.
@@ -230,6 +256,41 @@ pub struct WorldNpc {
     pub phase: i64,
 }
 
+/// One drop `npc.roll_loot` rolled (0.18.0), as the engine's `loot` event
+/// has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LootRoll {
+    /// `points`, `credits` or `item`.
+    pub kind: String,
+    /// How many.
+    pub amount: i64,
+    /// The item's id, for an item.
+    pub item: Option<String>,
+    /// The draw, 1 to 100.
+    pub roll: i64,
+    /// The most it could be to win.
+    pub need: i64,
+    /// Whether it was won.
+    pub won: bool,
+}
+
+/// Why a loot roll was not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollRefused {
+    /// No such table, or no world to roll it in.
+    Unknown,
+    /// The world is in another engine call: a roll made from inside one.
+    Busy,
+}
+
+/// What rolls loot tables for `npc.roll_loot`: the arena's NPC engine
+/// (`npc::world::EngineRoller`), or a test host's.
+pub trait LootRoller: std::fmt::Debug {
+    /// Rolls `table` (`<pack_id>/<id>`) for player `pid` now, with the
+    /// whole share.
+    fn roll(&self, table: &str, pid: u16) -> Result<Vec<LootRoll>, RollRefused>;
+}
+
 /// What an admitted module's `npc` and `rpg` calls answer from.
 #[derive(Clone, Debug, Default)]
 pub struct NpcView {
@@ -272,6 +333,10 @@ pub struct NpcView {
     /// This version's own number among every view the host made, so its
     /// spawn groups are not taken for another version's in the same world.
     pub serial: u64,
+    /// The arena's loot roller: `None` while it has no world.
+    pub roller: Option<Rc<dyn LootRoller>>,
+    /// The rolls made, for each roll's number.
+    pub rolls: u64,
 }
 
 /// A host that spawns at once: what a spawned NPC gets.
@@ -1018,6 +1083,7 @@ fn handle_table(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, n: u32) -> mlua::Res
         "use_skill",
         "move_to",
         "set_encounter_open",
+        "damage",
     ] {
         let (s, h, v) = (sh.clone(), host.clone(), ver.clone());
         t.raw_set(
@@ -1102,6 +1168,26 @@ fn act(
             mlua::Value::Boolean(b) => NpcAct::SetEncounterOpen(b),
             _ => return Err(runtime("open must be a boolean")),
         },
+        "damage" => {
+            // passed on as given: the engine caps it at 1,000,000
+            let amount = integer(&next(), "the amount")?;
+            if amount < 1 {
+                return Err(runtime("the amount must be 1 or more"));
+            }
+            let pid = match next() {
+                mlua::Value::Nil => None,
+                v => Some(integer(&v, "the player id")?),
+            };
+            // with a player it pays them (their share, XP and loot)
+            if pid.is_some() && !view.borrow().may(REWARDS) {
+                return refused(lua, "not_allowed");
+            }
+            NpcAct::Damage {
+                amount,
+                // no player has an id past 65535: unknown, below
+                pid: pid.map(|p| u16::try_from(p).unwrap_or(u16::MAX)),
+            }
+        }
         _ => NpcAct::Despawn,
     };
     if !charge(sh, host, COST_ACTION) {
@@ -1118,6 +1204,13 @@ fn act(
         return refused(lua, "dead");
     }
     let id = h.id.clone();
+    // a bot is never paid: checked before an unknown player, so a dead or
+    // spectating bot is `bot` (0.18.1)
+    if let NpcAct::Damage { pid: Some(p), .. } = &what
+        && is_bot(&sh.borrow(), *p)
+    {
+        return refused(lua, "bot");
+    }
     let def = v.defs.get(&id).cloned().unwrap_or_default();
     let known = match &what {
         NpcAct::SetState(state) => def.states.contains(state),
@@ -1127,6 +1220,7 @@ fn act(
                 && pid.is_none_or(|p| living(&sh.borrow(), p))
         }
         NpcAct::SetEncounterOpen(_) => def.encounter,
+        NpcAct::Damage { pid, .. } => pid.is_none_or(|p| living(&sh.borrow(), p)),
         _ => true,
     };
     if !known {
@@ -1209,6 +1303,79 @@ fn grant(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
         },
     );
     (total as i64).into_lua_multi(lua)
+}
+
+/// `npc.roll_loot(table, opts)`.
+fn roll_loot(
+    lua: &Lua,
+    sh: &Sh,
+    host: &Host,
+    ver: &Ver,
+    args: MultiValue,
+) -> mlua::Result<MultiValue> {
+    let view = view_of(sh);
+    if !view.borrow().may(REWARDS) {
+        return refused(lua, "not_allowed");
+    }
+    let mut args = args.into_iter();
+    let mut next = || args.next().unwrap_or(mlua::Value::Nil);
+    let name = text(&next(), "the loot table", MAX_TABLE)?;
+    let mlua::Value::Table(opts) = next() else {
+        return Err(runtime("opts must be a table"));
+    };
+    let pid = pid_arg(&opts.raw_get::<mlua::Value>("pid")?)?;
+    if !charge(sh, host, COST_ROLL) {
+        return refused(lua, "quota");
+    }
+    if is_bot(&sh.borrow(), pid) {
+        return refused(lua, "bot");
+    }
+    if !in_arena(&sh.borrow(), pid) {
+        return refused(lua, "unknown");
+    }
+    let (table, roller) = {
+        let v = view.borrow();
+        (v.qualify(&name), v.roller.clone())
+    };
+    let (Some(table), Some(roller)) = (table, roller) else {
+        return refused(lua, "unknown");
+    };
+    let rows = match roller.roll(&table, pid) {
+        Ok(rows) => rows,
+        Err(RollRefused::Unknown) => return refused(lua, "unknown"),
+        Err(RollRefused::Busy) => {
+            return Err(runtime(
+                "npc.roll_loot: the NPC world is busy (a roll from inside an engine call)",
+            ));
+        }
+    };
+    let roll = {
+        let mut v = view.borrow_mut();
+        v.rolls += 1;
+        v.rolls
+    };
+    let out = lua.create_table()?;
+    for (i, row) in rows.into_iter().enumerate() {
+        let t = lua.create_table()?;
+        t.raw_set("kind", row.kind.as_str())?;
+        t.raw_set("amount", row.amount)?;
+        t.raw_set("item", row.item.as_deref())?;
+        t.raw_set("won", row.won)?;
+        t.raw_set("roll", row.roll)?;
+        t.raw_set("need", row.need)?;
+        out.raw_set(i + 1, t)?;
+        record(
+            ver,
+            host,
+            Out::NpcLoot {
+                pid,
+                table: table.clone(),
+                roll,
+                row,
+            },
+        );
+    }
+    out.into_lua_multi(lua)
 }
 
 /// A flag name: `<pack_id>/<name>` of a pack the module may use, or a bare
@@ -1297,6 +1464,11 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
     npc.raw_set(
         "find",
         lua.create_function(move |lua, filter: mlua::Value| find(lua, &s, &h, &v, filter))?,
+    )?;
+    let (s, h, v) = (api.shared.clone(), host.clone(), api.version.clone());
+    npc.raw_set(
+        "roll_loot",
+        lua.create_function(move |lua, args: MultiValue| roll_loot(lua, &s, &h, &v, args))?,
     )?;
     env.raw_set("npc", npc)?;
 

@@ -13,11 +13,19 @@
 //! quest host wants to [`quest`]. A world
 //! with no NPC for [`TEARDOWN_TICKS`] is dropped.
 //!
+//! The world is in a shared cell ([`SharedWorld`]) that the arena's Lua
+//! `npc.roll_loot` rolls on ([`EngineRoller`]), also from a handler run
+//! inside the step (a kill's, say), so it is borrowed only for one engine
+//! call at a time ([`SharedWorld::run`]), never across a zone event or a
+//! Lua call.
+//!
 //! [`outputs`]: super::outputs
 //! [`quest`]: super::quest
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED, SettingDecl, standard_settings};
@@ -25,6 +33,7 @@ use oss_npc::engine::{PlayerState, Region, ShipFlight, WorldOptions};
 use oss_npc::{Value, World};
 
 use crate::arena::ArenaId;
+use crate::lua::npc::{LootRoll, LootRoller, RollRefused};
 use crate::lua::settings::{self, Kind, Manifest, Setting};
 use crate::player::{ClientKind, PlayerId};
 use crate::time::Ticks;
@@ -41,10 +50,119 @@ use super::players::{self, NpcDef, NpcFakes};
 use super::quest;
 use super::rpg;
 
+thread_local! {
+    /// How many NPC worlds this thread has borrowed now ([`held`]).
+    static HELD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Whether an NPC world is borrowed on this thread now: true only inside
+/// [`SharedWorld::run`] and a roll. The Lua host checks that it is false
+/// before each Lua call (in debug builds), so that no borrow is held across
+/// one.
+pub fn held() -> bool {
+    HELD.with(|h| h.get() > 0)
+}
+
+/// A borrow of a world, counted for [`held`] while it lives.
+struct Hold;
+
+impl Hold {
+    fn new() -> Self {
+        HELD.with(|h| h.set(h.get() + 1));
+        Hold
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        HELD.with(|h| h.set(h.get().saturating_sub(1)));
+    }
+}
+
+/// An arena's engine world, shared with its [`EngineRoller`]s.
+pub struct SharedWorld(Rc<RefCell<World>>);
+
+impl SharedWorld {
+    /// Shares `world`.
+    pub fn new(world: World) -> Self {
+        SharedWorld(Rc::new(RefCell::new(world)))
+    }
+
+    /// Runs the engine call `f` on the world, borrowed for `f` alone; `f`
+    /// calls the engine only, never the zone or Lua. `None`, with a warning,
+    /// if the world is borrowed already, which no host path does: a debug
+    /// build stops there.
+    pub fn run<R>(&self, f: impl FnOnce(&mut World) -> R) -> Option<R> {
+        let Ok(mut w) = self.0.try_borrow_mut() else {
+            debug_assert!(false, "npc: an NPC world borrowed twice");
+            tracing::warn!(target: "npc", "an NPC engine call skipped: the world is busy");
+            return None;
+        };
+        let _hold = Hold::new();
+        Some(f(&mut w))
+    }
+}
+
+/// `npc.roll_loot`'s roller for one arena (oss-server#649): the engine's
+/// `roll_loot` host call on its world, at once. It holds the world weakly,
+/// so a roll after the world is dropped or rebuilt finds no table; one made
+/// while the world is borrowed (from inside another engine call) is
+/// [`RollRefused::Busy`], never a panic.
+#[derive(Debug)]
+pub struct EngineRoller {
+    world: Weak<RefCell<World>>,
+    /// Each loot table the world has, `<pack_id>/<id>`, with its id in the
+    /// engine (the file's stem under `server/loot/`).
+    tables: Rc<BTreeMap<String, String>>,
+}
+
+impl LootRoller for EngineRoller {
+    fn roll(&self, table: &str, pid: u16) -> Result<Vec<LootRoll>, RollRefused> {
+        let world = self.world.upgrade().ok_or(RollRefused::Unknown)?;
+        let mut w = world.try_borrow_mut().map_err(|_| RollRefused::Busy)?;
+        let _hold = Hold::new();
+        let id = self.tables.get(table).ok_or(RollRefused::Unknown)?;
+        let events = w
+            .roll_loot(id, i64::from(pid))
+            .map_err(|_| RollRefused::Unknown)?;
+        Ok(events.iter().filter_map(loot_roll).collect())
+    }
+}
+
+/// A `loot` event's row, as `npc.roll_loot` answers it.
+fn loot_roll(ev: &oss_npc::engine::Event) -> Option<LootRoll> {
+    let kind = ev.get("kind").as_str()?;
+    if !matches!(kind, "points" | "credits" | "item") {
+        return None;
+    }
+    Some(LootRoll {
+        kind: kind.to_owned(),
+        amount: ev.get("amount").as_int().unwrap_or(0),
+        item: ev.get("item").as_str().map(str::to_owned),
+        roll: ev.get("roll").as_int().unwrap_or(0),
+        need: ev.get("need").as_int().unwrap_or(0),
+        won: matches!(ev.get("won"), Value::Bool(true)),
+    })
+}
+
+/// The loot tables of a world built from files of `file_packs`:
+/// `<pack_id>/<id>` and the engine's id.
+fn loot_tables(file_packs: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    file_packs
+        .iter()
+        .filter_map(|(path, pack)| {
+            let id = path.strip_prefix("server/loot/")?.strip_suffix(".toml")?;
+            Some((format!("{pack}/{id}"), id.to_owned()))
+        })
+        .collect()
+}
+
 /// One arena's NPC world.
 pub struct ArenaNpcs {
     /// The world.
-    pub world: World,
+    pub world: SharedWorld,
+    /// [`loot_tables`] of its files, for its rollers.
+    tables: Rc<BTreeMap<String, String>>,
     /// The pack directories it was built from.
     pub packs: Vec<String>,
     /// The pack id of each of its files, by path ([`Inputs::file_packs`]).
@@ -138,6 +256,14 @@ pub fn timings(zone: &Zone, arena: ArenaId) -> Timings {
 }
 
 impl ArenaNpcs {
+    /// A roller for `npc.roll_loot` on this world.
+    pub fn roller(&self) -> Rc<dyn LootRoller> {
+        Rc::new(EngineRoller {
+            world: Rc::downgrade(&self.world.0),
+            tables: self.tables.clone(),
+        })
+    }
+
     /// Fake players the arena's NPCs fly now.
     pub fn fake_count(&self) -> usize {
         self.fakes.values().map(|f| 1 + f.emitters.len()).sum()
@@ -808,7 +934,8 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         spawners_retry: spawners_retry(&ps.values),
         quest_ids: quest::quest_ids(&pack.files),
         quest_spawns: BTreeMap::new(),
-        world,
+        world: SharedWorld::new(world),
+        tables: Rc::new(loot_tables(&file_packs)),
         packs,
         file_packs,
         fakes: BTreeMap::new(),
@@ -872,22 +999,21 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
             (i64::from(p.pos.x), i64::from(p.pos.y)),
             (i64::from(p.pos.xspeed), i64::from(p.pos.yspeed)),
         );
-        st.world.set_player(
-            pid,
-            PlayerState {
-                name: p.name.clone(),
-                x: i64::from(p.pos.x),
-                y: i64::from(p.pos.y),
-                ship: world_ship(p.ship),
-                freq: i64::from(p.freq),
-                level: dialogue::level_with(prog.as_deref(), zone, p.id),
-                alive: !super::is_dead(zone, p.id),
-                present: true,
-            },
-        );
+        // read from the zone first: the engine call reads nothing else
+        let state = PlayerState {
+            name: p.name.clone(),
+            x: i64::from(p.pos.x),
+            y: i64::from(p.pos.y),
+            ship: world_ship(p.ship),
+            freq: i64::from(p.freq),
+            level: dialogue::level_with(prog.as_deref(), zone, p.id),
+            alive: !super::is_dead(zone, p.id),
+            present: true,
+        };
+        st.world.run(|eng| eng.set_player(pid, state));
     }
     for gone in st.players.difference(&now) {
-        st.world.remove_player(*gone);
+        st.world.run(|eng| eng.remove_player(*gone));
         st.estimates.forget(*gone);
         st.estimated.remove(gone);
     }
@@ -981,7 +1107,7 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
         }
         for h in stepped.hits {
             st.world
-                .hit(h.npc, h.pid, h.part.as_deref(), h.weapon, h.damage);
+                .run(|eng| eng.hit(h.npc, h.pid, h.part.as_deref(), h.weapon, h.damage));
         }
         st.timings.track_ns = st.timings.track_ns.saturating_add(ns_since(tracking));
         st.timings.track_calls += 1;
@@ -993,14 +1119,14 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
         }
     }
     let t = st.t;
-    st.world.step(t);
+    st.world.run(|eng| eng.step(t));
     st.t += 1;
     st.tried.clear();
     st.pending = 0;
     let mut spoils = rpg::Spoils::default();
     let mut hp_changed = BTreeSet::new();
     let mut warped = BTreeSet::new();
-    for ev in st.world.take_events() {
+    for ev in st.world.run(|eng| eng.take_events()).unwrap_or_default() {
         let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
         let at = (
             ev.get("x").as_int().unwrap_or(0),
@@ -1083,7 +1209,8 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
             ("say" | "bark" | "encounter", Some(n)) => {
                 let name = st
                     .world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .unwrap_or_default()
                     .as_array()
                     .and_then(|a| a.iter().find(|x| x["npc"].as_u64() == Some(n as u64)))
                     .and_then(|x| x["id"].as_str().map(str::to_owned))
@@ -1119,7 +1246,12 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
 fn send_motion(zone: &mut Zone, st: &mut ArenaNpcs, t: i64, warped: &BTreeSet<usize>) {
     let hz = st.limits.position_hz;
     for (&n, f) in st.fakes.iter_mut() {
-        let Some(m) = st.world.motion(n).filter(|m| m.alive) else {
+        let Some(m) = st
+            .world
+            .run(|eng| eng.motion(n))
+            .flatten()
+            .filter(|m| m.alive)
+        else {
             continue;
         };
         let warp = warped.contains(&n);
@@ -1158,21 +1290,26 @@ fn on_spawn(
     let room = st.limits.max_npc_fake as usize;
     if fakes_elsewhere + st.fake_count() + def.fakes() > room {
         tracing::warn!(target: "npc", npc = n, id = id.unwrap_or(""), "MaxNpcFake reached; NPC removed");
-        st.world.despawn(n);
+        st.world.run(|eng| eng.despawn(n));
         hud::gone(zone, st, n);
         return;
     }
     let hp = hp.unwrap_or(1);
     match players::create(zone, arena, &def, hp, st.t) {
         Some(mut f) => {
-            let m = st.world.motion(n).filter(|m| m.alive).map_or(
-                players::Motion {
-                    at,
-                    v: (0, 0),
-                    rot: 0,
-                },
-                |m| players::Motion::of(&mut f, &m, true),
-            );
+            let m = st
+                .world
+                .run(|eng| eng.motion(n))
+                .flatten()
+                .filter(|m| m.alive)
+                .map_or(
+                    players::Motion {
+                        at,
+                        v: (0, 0),
+                        rot: 0,
+                    },
+                    |m| players::Motion::of(&mut f, &m, true),
+                );
             players::send_position(zone, &mut f, m, hp, st.t, true, st.limits.position_hz);
             st.fakes.insert(n, f);
             if let Some(id) = id {
@@ -1181,7 +1318,7 @@ fn on_spawn(
         }
         None => {
             tracing::warn!(target: "npc", npc = n, "no free player slot; NPC removed");
-            st.world.despawn(n);
+            st.world.run(|eng| eng.despawn(n));
             hud::gone(zone, st, n);
         }
     }
@@ -1190,7 +1327,7 @@ fn on_spawn(
 /// Removes NPC `n` now, without a death.
 pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
     quest::npc_gone(zone, arena, st, n);
-    st.world.despawn(n);
+    st.world.run(|eng| eng.despawn(n));
     hud::gone(zone, st, n);
     music::gone(zone, st, n);
     encounter::lift(zone, st, n);
@@ -1215,7 +1352,12 @@ pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
 
 /// True once the world has had no NPC for [`TEARDOWN_TICKS`].
 pub fn idle_long_enough(zone: &Zone, st: &mut ArenaNpcs) -> bool {
-    let listed = st.world.summary().as_array().is_some_and(|a| !a.is_empty());
+    let listed = st
+        .world
+        .run(|eng| eng.summary())
+        .unwrap_or_default()
+        .as_array()
+        .is_some_and(|a| !a.is_empty());
     if listed {
         st.empty_since = None;
         return false;
@@ -1330,15 +1472,16 @@ label = "Zones"
 
     /// Where `p`, spawned at the pixel (168, 168), is after 5 seconds.
     fn end_of_patrol(npc: &str, values: &str) -> (i64, i64) {
-        let mut st = build_with(npc, values).expect("the world builds");
-        st.world.step(0);
+        let st = build_with(npc, values).expect("the world builds");
+        st.world.run(|eng| eng.step(0));
         st.world
-            .spawn("p", (168, 168), BTreeMap::new())
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
             .expect("spawned");
         for t in 1..=500 {
-            st.world.step(t);
+            st.world.run(|eng| eng.step(t));
         }
-        let s = &st.world.summary()[0];
+        let s = &st.world.run(|eng| eng.summary()).unwrap_or_default()[0];
         (s["x"].as_i64().expect("x"), s["y"].as_i64().expect("y"))
     }
 
@@ -1562,17 +1705,19 @@ mod spectators {
     /// The player's ship, `alive` and whether they are in the world, as fed
     /// (the world takes a player's state at its next step).
     fn fed(st: &ArenaNpcs, id: PlayerId) -> (i64, bool, bool) {
-        let p = st
-            .world
-            .players()
-            .iter()
-            .find(|p| p.pid == i64::from(id.0))
-            .expect("fed to the world");
-        (p.ship, p.alive, p.in_world())
+        st.world
+            .run(|eng| {
+                eng.players()
+                    .iter()
+                    .find(|p| p.pid == i64::from(id.0))
+                    .map(|p| (p.ship, p.alive, p.in_world()))
+            })
+            .flatten()
+            .expect("fed to the world")
     }
 
     fn npc(st: &ArenaNpcs, key: &str) -> J {
-        st.world.summary()[0][key].clone()
+        st.world.run(|eng| eng.summary()).unwrap_or_default()[0][key].clone()
     }
 
     #[test]
@@ -1580,12 +1725,12 @@ mod spectators {
         let (mut zone, arena, id) = zone_with_player();
         let mut st = build_with(HOSTILE, "").expect("the world builds");
         feed_players(&zone, arena, &mut st);
-        st.world.step(0);
+        st.world.run(|eng| eng.step(0));
         assert_eq!(fed(&st, id), (1, true, true), "on a ship, alive");
 
         set_ship(&mut zone, id, 8);
         feed_players(&zone, arena, &mut st);
-        st.world.step(1);
+        st.world.run(|eng| eng.step(1));
         assert_eq!(
             fed(&st, id),
             (9, true, false),
@@ -1599,12 +1744,12 @@ mod spectators {
             .ext
             .insert(super::super::DeadUntil(until));
         feed_players(&zone, arena, &mut st);
-        st.world.step(2);
+        st.world.run(|eng| eng.step(2));
         assert_eq!(fed(&st, id), (9, false, false), "dead while spectating");
 
         set_ship(&mut zone, id, 0);
         feed_players(&zone, arena, &mut st);
-        st.world.step(3);
+        st.world.run(|eng| eng.step(3));
         assert_eq!(fed(&st, id), (1, false, false), "on a ship, still dead");
     }
 
@@ -1614,13 +1759,14 @@ mod spectators {
         let pid = i64::from(id.0);
         let mut st = build_with(HOSTILE, "").expect("the world builds");
         st.world
-            .spawn("p", (168, 168), BTreeMap::new())
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
             .expect("spawned");
         let mut t = 0;
         let mut run = |zone: &Zone, st: &mut ArenaNpcs, ticks: i64| {
             for _ in 0..ticks {
                 feed_players(zone, arena, st);
-                st.world.step(t);
+                st.world.run(|eng| eng.step(t));
                 t += 1;
             }
         };
@@ -1631,7 +1777,7 @@ mod spectators {
         run(&zone, &mut st, 2);
         assert_eq!(npc(&st, "target"), J::Null, "the NPC drops the spectator");
         let hp = npc(&st, "hp");
-        st.world.hit(0, pid, None, "bullet", 50);
+        st.world.run(|eng| eng.hit(0, pid, None, "bullet", 50));
         run(&zone, &mut st, 40);
         assert_eq!(npc(&st, "hp"), hp, "their hit does nothing");
         assert_eq!(npc(&st, "target"), J::Null, "nor are they taken again");
@@ -1639,5 +1785,29 @@ mod spectators {
         set_ship(&mut zone, id, 0);
         run(&zone, &mut st, 40);
         assert_eq!(npc(&st, "target"), json!(pid), "on a ship again, they are");
+    }
+
+    #[test]
+    fn a_roll_while_the_world_is_borrowed_is_busy_and_held_says_so() {
+        let st = build_with(HOSTILE, "").expect("the world builds");
+        let roller = st.roller();
+        assert!(!held(), "nothing borrowed");
+        let inside = st
+            .world
+            .run(|_| (held(), roller.roll("example/none", 1)))
+            .expect("the world is free");
+        assert_eq!(
+            inside,
+            (true, Err(RollRefused::Busy)),
+            "a roll inside a run"
+        );
+        assert!(!held(), "let go after the run");
+        assert_eq!(roller.roll("example/none", 1), Err(RollRefused::Unknown));
+        drop(st);
+        assert_eq!(
+            roller.roll("example/none", 1),
+            Err(RollRefused::Unknown),
+            "no world"
+        );
     }
 }

@@ -147,8 +147,9 @@ struct Later {
     /// The module's view when it asked: a spawn or an action of a module
     /// reloaded or stopped since is not made.
     view: std::rc::Weak<RefCell<npc::NpcView>>,
-    /// For a grant or flag, the player's name when it asked: a player who
-    /// left since, or another who took their id, is not paid.
+    /// For a grant, a flag, a loot roll's pay or a damage with a `pid`, the
+    /// player's name when it asked: a player who left since, or another who
+    /// took their id, is not paid or credited.
     player: Option<String>,
     out: Out,
 }
@@ -1790,6 +1791,9 @@ struct NpcArena {
     rpg: BTreeMap<u16, (u64, i64)>,
     /// Each pack's flags, by player.
     flags: BTreeMap<String, BTreeMap<u16, BTreeSet<String>>>,
+    /// The arena's loot roller, also while the worlds are taken; `None`
+    /// with no world.
+    roller: Option<Rc<dyn npc::LootRoller>>,
 }
 
 /// The packs that the admitted modules of `arena` may use.
@@ -1821,10 +1825,12 @@ fn npc_arena(
     let fakes = crate::modules::npc::players::count(zone);
     let now = zone.now().0 as i64;
     let mut gone = false;
+    let mut roller = None;
     let world = crate::modules::npc::with(zone, |n| {
         // every arena the module synced has its packs read; the stand-in
         // left while the worlds are taken has none
         gone = n.packs.contains_key(&arena) && !n.arenas.contains_key(&arena);
+        roller = n.roller(arena);
         let room = crate::modules::npc::places(zone, n, None).room(arena, Vec::new());
         let room = if room.min_prominence == 0 {
             room.open
@@ -1833,7 +1839,7 @@ fn npc_arena(
         };
         let st = n.arenas.get(&arena)?;
         let room = room.min((st.limits.max_npc_fake.max(0) as usize).saturating_sub(fakes));
-        let summary = st.world.summary();
+        let summary = st.world.run(|eng| eng.summary()).unwrap_or_default();
         let mut world = BTreeMap::new();
         let mut bodies = BTreeMap::new();
         for e in summary.as_array().into_iter().flatten() {
@@ -1910,6 +1916,7 @@ fn npc_arena(
             room,
             rpg,
             flags,
+            roller,
         },
         None => NpcArena {
             world: if gone {
@@ -1919,6 +1926,7 @@ fn npc_arena(
             },
             rpg,
             flags,
+            roller,
             ..NpcArena::default()
         },
     }
@@ -1931,6 +1939,7 @@ fn fill_npc(sh: &mut Shared, a: &NpcArena) {
         return;
     };
     let mut v = view.borrow_mut();
+    v.roller = a.roller.clone();
     match &a.world {
         WorldRead::Unread => {}
         WorldRead::Gone => {
@@ -2175,7 +2184,7 @@ fn npc_later(zone: &mut Zone) {
                 use crate::modules::npc as m;
                 if let Some(mut npcs) = m::take(zone) {
                     if let Some(st) = npcs.arenas.get_mut(&l.arena) {
-                        let _ = st.world.spawner_stop(u64::from(number));
+                        let _ = st.world.run(|eng| eng.spawner_stop(u64::from(number)));
                     }
                     // its waiting spawn goes with it: the engine lists it no
                     // more, and one refused once has no period to miss
@@ -2189,9 +2198,50 @@ fn npc_later(zone: &mut Zone) {
                 tracing::info!(target: "lua", arena = %arena_name, module = %l.module, number, "npc spawner stopped");
             }
             Out::NpcAction { handle, act, .. } => {
+                // a hit credited to a player who left since, or whose id
+                // another took, is not made
+                if let NpcAct::Damage { pid: Some(pid), .. } = &act
+                    && !here_as(zone, l.arena, *pid, l.player.as_deref())
+                {
+                    tracing::info!(target: "lua", arena = %arena_name, module = %l.module, handle, pid, "npc damage not made: the player left before it was made");
+                    continue;
+                }
                 if let Some(view) = l.view.upgrade() {
                     npc_act(zone, l.arena, &view, handle, &act);
                 }
+            }
+            Out::NpcLoot {
+                pid,
+                table,
+                roll,
+                row,
+            } => {
+                // one roll's rows come together; each roll is paid and
+                // shown on its own
+                let mut rows = vec![row];
+                while later.peek().is_some_and(|n| {
+                    n.arena == l.arena
+                        && std::rc::Weak::ptr_eq(&n.view, &l.view)
+                        && n.player == l.player
+                        && matches!(&n.out, Out::NpcLoot { roll: r, .. } if *r == roll)
+                }) {
+                    if let Some(Later {
+                        out: Out::NpcLoot { row, .. },
+                        ..
+                    }) = later.next()
+                    {
+                        rows.push(row);
+                    }
+                }
+                loot_apply(
+                    zone,
+                    l.arena,
+                    &arena_name,
+                    &l.module,
+                    l.player.as_deref(),
+                    (pid, &table),
+                    &rows,
+                );
             }
             out @ (Out::RpgGrant { .. } | Out::RpgFlag { .. }) => {
                 rpg_apply(
@@ -2254,20 +2304,20 @@ fn npc_spawn(
         {
             return None;
         }
-        st.world.set_spawn_room(Some(room));
+        st.world.run(|eng| eng.set_spawn_room(Some(room)));
         let at = (i64::from(at.0), i64::from(at.1));
         let mut made = Vec::new();
         for _ in handles {
             match st
                 .world
-                .spawn_with(&bare, at, m::world::params(params), name.clone(), &[])
+                .run(|eng| eng.spawn_with(&bare, at, m::world::params(params), name.clone(), &[]))
             {
-                Ok(Some(n)) => made.push(n),
+                Some(Ok(Some(n))) => made.push(n),
                 _ => {
                     for &n in &made {
                         m::world::despawn(zone, arena, st, n);
                     }
-                    st.world.take_waiting();
+                    st.world.run(|eng| eng.take_waiting()).unwrap_or_default();
                     return None;
                 }
             }
@@ -2332,10 +2382,12 @@ fn npc_spawner(
     let started = if m::ensure_world(zone, arena, false).is_ok()
         && let Some(mut npcs) = m::take(zone)
     {
-        let born = npcs
-            .arenas
-            .get_mut(&arena)
-            .and_then(|st| st.world.spawner_add(sp).ok().map(|()| now - st.t));
+        let born = npcs.arenas.get_mut(&arena).and_then(|st| {
+            st.world
+                .run(|eng| eng.spawner_add(sp))?
+                .ok()
+                .map(|()| now - st.t)
+        });
         m::put(zone, npcs);
         born
     } else {
@@ -2401,11 +2453,11 @@ fn npc_act(
         use oss_npc::engine::HostCall;
         let call = match act {
             NpcAct::Signal(name) => {
-                st.world.signal(Some(n), name);
+                st.world.run(|eng| eng.signal(Some(n), name));
                 None
             }
             NpcAct::Heal(amount) => {
-                st.world.heal(n, *amount);
+                st.world.run(|eng| eng.heal(n, *amount));
                 None
             }
             NpcAct::Despawn => {
@@ -2423,11 +2475,15 @@ fn npc_act(
                 y: i64::from(*y),
             }),
             NpcAct::SetEncounterOpen(open) => Some(HostCall::SetEncounterOpen(*open)),
+            NpcAct::Damage { amount, pid } => Some(HostCall::Damage {
+                amount: *amount,
+                pid: pid.map(i64::from),
+            }),
         };
         // queued with signals and heals for the world's next step, in order;
         // the module checked every range when it called
         if let Some(call) = call
-            && let Err(e) = st.world.call(n, call)
+            && let Some(Err(e)) = st.world.run(|eng| eng.call(n, call))
         {
             tracing::warn!(target: "lua", arena = arena.0, npc = n, error = %e, "npc action not made");
         }
@@ -2454,11 +2510,7 @@ fn rpg_apply(
     let (Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. }) = out else {
         return;
     };
-    let here = zone
-        .players
-        .get(PlayerId(*pid))
-        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player);
-    if !here {
+    if !here_as(zone, arena, *pid, player) {
         tracing::info!(target: "lua", arena = arena_name, module, pid, "rpg: the player left before the change was made");
         return;
     }
@@ -2476,6 +2528,36 @@ fn rpg_apply(
         }
         _ => {}
     }
+}
+
+/// Whether player `pid` is in `arena` under the name `player`, the one they
+/// had when a call asked for a change of theirs: not someone who left since,
+/// or another who took their id.
+fn here_as(zone: &Zone, arena: ArenaId, pid: u16, player: Option<&str>) -> bool {
+    zone.players
+        .get(PlayerId(pid))
+        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player)
+}
+
+/// Pays what `npc.roll_loot` won for player `pid` from `table` (0.18.0),
+/// the rows of one roll, through the NPC module's loot payment: not to a
+/// player who left the arena since the call, or another who took their id.
+fn loot_apply(
+    zone: &mut Zone,
+    arena: ArenaId,
+    arena_name: &str,
+    module: &str,
+    player: Option<&str>,
+    (pid, table): (u16, &str),
+    rows: &[npc::LootRoll],
+) {
+    if !here_as(zone, arena, pid, player) {
+        tracing::info!(target: "lua", arena = arena_name, module, pid, table, "npc.roll_loot: the player left before the loot was paid");
+        return;
+    }
+    let won = rows.iter().filter(|r| r.won).count();
+    tracing::info!(target: "lua", arena = arena_name, module, pid, table, rows = rows.len(), won, "npc.roll_loot");
+    crate::modules::npc::rpg::pay_roll(zone, arena, PlayerId(pid), table, rows);
 }
 
 /// Whether the arena's `[Lua] WithholdMatchmaking` names `module` (a list
@@ -2567,6 +2649,11 @@ fn dispatch_with(
     calls: Calls,
     mut f: impl FnMut(&mut Engine, u64) -> Step,
 ) -> Vec<Vec<Value>> {
+    // a roll from the Lua call must find its world free (oss-server#649)
+    debug_assert!(
+        !crate::modules::npc::world::held(),
+        "lua: an NPC world is borrowed across a Lua call"
+    );
     let Some(k) = key(zone) else {
         return Vec::new();
     };
@@ -2858,6 +2945,7 @@ fn apply(zone: &mut Zone, mut d: Done) {
             | Out::NpcAction { .. }
             | Out::NpcSpawner { .. }
             | Out::NpcSpawnerStop { .. }
+            | Out::NpcLoot { .. }
             | Out::RpgGrant { .. }
             | Out::RpgFlag { .. }) => {
                 let view = with_running(zone, d.arena, &d.module, |r| {
@@ -2866,9 +2954,13 @@ fn apply(zone: &mut Zone, mut d: Done) {
                 .flatten()
                 .unwrap_or_default();
                 let player = match &out {
-                    Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. } => {
-                        zone.players.get(PlayerId(*pid)).map(|p| p.name.clone())
-                    }
+                    Out::RpgGrant { pid, .. }
+                    | Out::RpgFlag { pid, .. }
+                    | Out::NpcLoot { pid, .. }
+                    | Out::NpcAction {
+                        act: NpcAct::Damage { pid: Some(pid), .. },
+                        ..
+                    } => zone.players.get(PlayerId(*pid)).map(|p| p.name.clone()),
                     _ => None,
                 };
                 with_zone(zone, |zl| {
@@ -3327,6 +3419,7 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         | Out::NpcAction { .. }
         | Out::NpcSpawner { .. }
         | Out::NpcSpawnerStop { .. }
+        | Out::NpcLoot { .. }
         | Out::RpgGrant { .. }
         | Out::RpgFlag { .. } => {}
         // the module's own matches only: an id it holds may since name

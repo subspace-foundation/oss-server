@@ -1488,7 +1488,12 @@ pub fn npc_gone(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize) {
     let Some(Npc::Id(id)) = npc_of(st, n) else {
         return;
     };
-    if !st.world.motion(n).is_some_and(|m| m.alive) {
+    if !st
+        .world
+        .run(|eng| eng.motion(n))
+        .flatten()
+        .is_some_and(|m| m.alive)
+    {
         return;
     }
     if zone
@@ -1506,7 +1511,7 @@ pub fn hp_changes(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, changed: &BTr
     if changed.is_empty() {
         return;
     }
-    let all = st.world.summary();
+    let all = st.world.run(|eng| eng.summary()).unwrap_or_default();
     for x in all.as_array().into_iter().flatten() {
         let Some(n) = x["npc"].as_u64().and_then(|n| usize::try_from(n).ok()) else {
             continue;
@@ -2902,7 +2907,7 @@ fn removed(zone: &Zone, inbox: &[In]) -> BTreeSet<(ArenaId, usize)> {
             .filter(|(a, n)| {
                 !w.arenas
                     .get(a)
-                    .and_then(|st| st.world.motion(*n))
+                    .and_then(|st| st.world.run(|eng| eng.motion(*n)).flatten())
                     .is_some_and(|m| m.alive)
             })
             .collect()
@@ -3932,9 +3937,13 @@ fn spawn_at(
         let Some(st) = w.arenas.get_mut(&arena) else {
             return;
         };
-        st.world.set_spawn_room(Some(room));
+        st.world.run(|eng| eng.set_spawn_room(Some(room)));
         for &i in index {
-            match st.world.spawn(npc, point, BTreeMap::new()) {
+            match st
+                .world
+                .run(|eng| eng.spawn(npc, point, BTreeMap::new()))
+                .flatten()
+            {
                 Some(n) => {
                     st.pending += 1;
                     st.quest_spawns.insert(n, i);
@@ -3944,7 +3953,8 @@ fn spawn_at(
                     // the room's refusals are listed as the host's
                     let room = st
                         .world
-                        .take_waiting()
+                        .run(|eng| eng.take_waiting())
+                        .unwrap_or_default()
                         .iter()
                         .any(|x| x.id == npc && x.from == SpawnFrom::Host);
                     if room {
