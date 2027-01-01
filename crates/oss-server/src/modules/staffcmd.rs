@@ -1108,6 +1108,10 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
     }
     let global = words.contains(&"-a") || words.contains(&"-global");
     let temp = words.contains(&"-t") || words.contains(&"-temp");
+    if !may_set_zone_wide(zone, inv.sender, t, group, global, temp) {
+        message(zone, inv.sender, SETGROUP_ZONE_ONLY);
+        return;
+    }
     let Some(g) = zone.iface::<dyn super::capman::Groups>() else {
         return;
     };
@@ -1138,6 +1142,48 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         t,
         &format!("You have been assigned to group {group} by {by}."),
     );
+}
+
+const SETGROUP_ZONE_ONLY: &str = "You don't have permission to give people that group zone-wide or for the session. \
+     An arena's staff give groups for their own arena only.";
+
+const RMGROUP_ZONE_ONLY: &str = "You don't have permission to remove a zone-wide or session group. \
+     An arena's staff remove their own arena's groups only.";
+
+/// Whether `sender` may give `t` `group` as `?setgroup` was asked. A group for
+/// one arena is checked by the capabilities that count in the arena alone. A
+/// group that counts zone-wide (`-a`, written to the staff list's zone-wide
+/// section) or for the session (`-t`, or `t` in no arena) needs the sender's
+/// zone-wide or session group to have `higher_than_<group>`, and
+/// `higher_than_<g>` for each group of `t`'s it replaces: their zone-wide group
+/// for `-a`, all of them for a session group. So does any form on a player
+/// in a session group, which a permanent group replaces whole. A group given
+/// for one arena covers that arena only (zone-link 0.28.0, "Staff levels").
+fn may_set_zone_wide(
+    zone: &mut Zone,
+    sender: PlayerId,
+    t: PlayerId,
+    group: &str,
+    global: bool,
+    temp: bool,
+) -> bool {
+    use super::capman::{self, Counted};
+    let theirs = capman::counted_groups_of(zone, t);
+    let session = theirs.iter().any(|(_, c)| *c == Counted::Session);
+    let here = zone.players.get(t).is_some_and(|p| p.arena.is_some());
+    let whole = temp || session || !here;
+    if !(global || whole) {
+        return true;
+    }
+    let replaced = theirs
+        .into_iter()
+        .filter(|(_, c)| whole || *c == Counted::ZoneWide)
+        .map(|(g, _)| g);
+    std::iter::once(group.to_owned())
+        .chain(replaced)
+        .collect::<Vec<_>>()
+        .iter()
+        .all(|g| capman::zone_wide_has_cap(zone, sender, &format!("higher_than_{g}")))
 }
 
 /// Why `?setgroup` won't give `group`, when it is an arena's owner group and the zone runs owned
@@ -1179,11 +1225,19 @@ fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         );
         return;
     }
-    let by = sender_name(zone, inv);
     let Some(g) = zone.iface::<dyn super::capman::Groups>() else {
         return;
     };
     let old = g.group(zone, t);
+    // a zone-wide or session group reaches past the arena: an arena's own
+    // staff can't take it away
+    if super::capman::reported_group_is_zone_wide(zone, t)
+        && !super::capman::zone_wide_has_cap(zone, inv.sender, &format!("higher_than_{old}"))
+    {
+        message(zone, inv.sender, RMGROUP_ZONE_ONLY);
+        return;
+    }
+    let by = sender_name(zone, inv);
     // an owned arena's record gives it: ?rmgroup drops it only until the
     // player next enters the arena, and writes nothing. A staff list line
     // naming the same group goes for good.
@@ -1899,12 +1953,12 @@ const COMMANDS: &[(&str, Handler, &str)] = &[
     (
         "setgroup",
         c_setgroup,
-        "Targets: player\nArgs: [-a] [-t] <group>\nSets a player's group (-a global, -t temporary). Where arenas are owned, arenaowner and arenacomod come from the arenas' records: use ?arenaowner.",
+        "Targets: player\nArgs: [-a] [-t] <group>\nSets a player's group (-a global, -t temporary). -a and -t, or a player in a temporary group, need the right in your zone-wide group: an arena's staff give groups for their own arena only. Where arenas are owned, arenaowner and arenacomod come from the arenas' records: use ?arenaowner.",
     ),
     (
         "rmgroup",
         c_rmgroup,
-        "Targets: player\nArgs: none\nPuts a player back in the default group.",
+        "Targets: player\nArgs: none\nPuts a player back in the default group. Taking away a zone-wide or temporary group needs the right in your zone-wide group.",
     ),
     (
         "grplogin",
