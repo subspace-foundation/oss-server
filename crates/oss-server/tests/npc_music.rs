@@ -1228,3 +1228,27 @@ fn a_stop_that_gave_way_to_a_due_loop_goes_when_a_defeat_drops_it() {
         "the quartet's stop goes, and no loop"
     );
 }
+
+/// `?npc reset` with Ann and Bo in the yard: the old encounter (Ann's) ends
+/// and a new one engages in the same step, with both in its audience. Bo,
+/// who was not in the old one, gets the engage loop; Ann gets no `stop` in
+/// its place, and the loop again (#686).
+#[test]
+fn a_reset_that_engages_again_sends_the_new_audience_its_loop() {
+    let mut h = H::new("Spawn1 = drummer 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("drums")]);
+    let bo = h.join("Bo", FULL, IN_YARD);
+    h.run(20);
+    assert_eq!(
+        h.cues(bo),
+        vec![],
+        "in the yard after the engage: not yet a listener"
+    );
+    h.next_second();
+    h.say(ann, "?npc reset 0");
+    h.run(20);
+    assert_eq!(h.cues(bo), vec![lp("drums")], "the new engage's loop");
+    assert_eq!(h.cues(ann), vec![lp("drums")], "no stop, the new loop");
+}

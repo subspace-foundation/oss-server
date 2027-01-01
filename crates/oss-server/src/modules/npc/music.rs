@@ -164,16 +164,17 @@ impl ArenaMusic {
         self.due.retain(|(m, q, _, _)| (*m, *q) != (n, p));
     }
 
-    /// Takes back every cue encounter `n` was to send this tick, and returns
-    /// the players one of them was a fight loop for.
-    fn take_due_loops(&mut self, n: usize) -> BTreeSet<PlayerId> {
+    /// Takes back every cue NPC `n` was to send `to` this tick, and returns
+    /// those of them one was a fight loop for. Cues to anyone else stay: an
+    /// encounter of `n` that engaged again in the same step sends them.
+    fn take_due_loops(&mut self, n: usize, to: &BTreeSet<PlayerId>) -> BTreeSet<PlayerId> {
         let looped = self
             .due
             .iter()
-            .filter(|(m, _, _, c)| *m == n && c.op == CueOp::Loop)
+            .filter(|(m, p, _, c)| *m == n && to.contains(p) && c.op == CueOp::Loop)
             .map(|(_, p, _, _)| *p)
             .collect();
-        self.due.retain(|(m, _, _, _)| *m != n);
+        self.due.retain(|(m, p, _, _)| *m != n || !to.contains(p));
         looped
     }
 
@@ -613,9 +614,18 @@ pub fn flush(zone: &mut Zone) {
 pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
     let arena = st.music.arena;
     for e in std::mem::take(&mut st.music.ending) {
-        let due = st.music.take_due_loops(e.npc);
-        for &p in &e.audience {
-            st.music.unqueue(e.npc, p);
+        // an encounter of the NPC that engaged again in the same step (a
+        // reset with players still in its trigger area) has the cues of its
+        // own audience due: the end is only for the others
+        let again = st.music.encounters.get(&e.npc).map(|x| &x.audience);
+        let to: BTreeSet<PlayerId> = e
+            .audience
+            .iter()
+            .copied()
+            .filter(|p| again.is_none_or(|a| !a.contains(p)))
+            .collect();
+        let due = st.music.take_due_loops(e.npc, &to);
+        for &p in &to {
             // a loop of it dropped, waiting or due, may be one an earlier
             // encounter's `stop` gave way to (#686)
             let owed = drop_waiting(zone, &st.music, e.npc, p, &e.pack).or_else(|| {
