@@ -1608,13 +1608,20 @@ fn an_arenas_own_staff_switch_only_their_arena() {
 }
 
 /// The capability is the one for how the command was sent: a zone-wide
-/// group holding only `privcmd_ownerscripts` lists them when sent privately.
+/// group holding only `privcmd_ownerscripts` lists them when sent privately,
+/// and is refused the listing and the switch when sent in public.
 #[test]
 fn the_switch_checks_the_capability_for_how_it_was_sent() {
     let mut t = T::new();
     let p = t.join("Priv Op");
     t.set("game", GREET);
     t.texts(p);
+    t.chat(p, "?ownerscripts");
+    let r = t.texts(p);
+    assert!(!r.iter().any(|l| l.contains("game")), "{r:?}");
+    t.chat(p, "?ownerscripts off");
+    t.texts(p);
+    assert!(t.runs("game"), "a public send is refused");
     t.chat_private(p, p, "?ownerscripts");
     let r = t.texts(p);
     assert!(r.iter().any(|l| l == "duel game: running"), "{r:?}");
