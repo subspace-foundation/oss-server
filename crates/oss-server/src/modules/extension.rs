@@ -173,8 +173,9 @@
 //! - `[HUD] PackSlots`: which HUD slots packs may take. `all` (the default),
 //!   `none`, or a comma-separated list of slot names from the slot table
 //!   (`energy_bar`, `energy_number`, `effects`, `status`, `items`, `weapons`,
-//!   `radar`, `stat_box`, `chat`, `centre_note`; case and spaces are
-//!   ignored). An unknown name is logged and left out.
+//!   `radar`, `stat_box`, `chat`, `centre_note`; case, spaces and empty
+//!   entries are ignored). `all` and `none` must stand alone. An unknown
+//!   name is logged and left out.
 //! - `[HUD] PlayerStyles`: whether the player's personal HUD styles may run
 //!   in the arena, `on` (the default) or `off`. Only `off`, `no`, `false` or
 //!   `0` turn them off. It limits the arena only: which `personal_packs`
@@ -1150,28 +1151,35 @@ impl HudPolicySetting {
 
 /// `[HUD] PackSlots`: `all` (or unset, or empty) is every slot, `none` no
 /// slot, and anything else a comma-separated list of slot names
-/// ([`HUD_SLOTS`]), case and spaces ignored. An unknown name is logged and
-/// left out.
+/// ([`HUD_SLOTS`]), case and spaces ignored. Empty entries, as a trailing
+/// comma makes, are ignored, so `all,` is still `all`. `all` and `none` must
+/// stand alone: in a list with slot names they are logged and left out, as
+/// an unknown name is.
 pub fn parse_pack_slots(setting: Option<&str>) -> u16 {
     let value = setting
         .map(|v| v.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    match value.as_str() {
-        "" | "all" => ALL_HUD_SLOTS,
-        "none" => 0,
-        list => list
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .fold(0, |mask, name| {
-                match HUD_SLOTS.iter().position(|slot| *slot == name) {
-                    Some(bit) => mask | 1 << bit,
-                    None => {
-                        tracing::warn!(target: "extension", slot = name, "[HUD] PackSlots names a slot that doesn't exist; left out");
-                        mask
-                    }
+    let names: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    match names.as_slice() {
+        [] | ["all"] => ALL_HUD_SLOTS,
+        ["none"] => 0,
+        list => list.iter().fold(0, |mask, &name| {
+            match HUD_SLOTS.iter().position(|slot| *slot == name) {
+                Some(bit) => mask | 1 << bit,
+                None if matches!(name, "all" | "none") => {
+                    tracing::warn!(target: "extension", "[HUD] PackSlots: {name} must stand alone, not in a list of slots; left out");
+                    mask
                 }
-            }),
+                None => {
+                    tracing::warn!(target: "extension", slot = name, "[HUD] PackSlots names a slot that doesn't exist; left out");
+                    mask
+                }
+            }
+        }),
     }
 }
 
@@ -2326,8 +2334,16 @@ mod tests {
         assert_eq!(
             parse_pack_slots(Some("all, radar")),
             1 << 6,
-            "all is a whole value, not a list entry"
+            "all stands alone: in a list it is left out"
         );
+        assert_eq!(parse_pack_slots(Some("none, chat")), 1 << 8);
+        for all in ["all,", " , all ,", ",", " , "] {
+            assert_eq!(parse_pack_slots(Some(all)), ALL_HUD_SLOTS, "{all:?}");
+        }
+        for none in ["none,", ", NONE"] {
+            assert_eq!(parse_pack_slots(Some(none)), 0, "{none:?}");
+        }
+        assert_eq!(parse_pack_slots(Some("radar,")), 1 << 6, "a trailing comma");
         assert_eq!(
             parse_pack_slots(Some(&HUD_SLOTS.join(","))),
             ALL_HUD_SLOTS,
