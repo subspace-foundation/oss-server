@@ -1271,7 +1271,7 @@ label = "Zones"
 "#;
 
     /// NPC `p`, a drone patrolling the path its `path` field gives, once.
-    fn npc(path: &str) -> String {
+    pub(super) fn npc(path: &str) -> String {
         format!(
             "format = 1\nid = \"p\"\nname = \"P\"\nattitude = \"hostile\"\nflight = \"drone\"\n\n\
              [stats]\nhp = 100\nship = 3\nspeed = 200\n[behaviour]\ninitial = \"w\"\n\
@@ -1297,7 +1297,7 @@ label = "Zones"
     }
 
     /// The world of `npc` under the arena values `values`.
-    fn build_with(npc: &str, values: &str) -> Result<ArenaNpcs, BuildError> {
+    pub(super) fn build_with(npc: &str, values: &str) -> Result<ArenaNpcs, BuildError> {
         let (files, regions) = pack(npc);
         let names = regions.keys().cloned().collect();
         let ps = pack_settings(&files, &section(values), &names)?;
@@ -1465,5 +1465,45 @@ label = "Zones"
             Err(e) => panic!("{e:?}"),
             Ok(_) => panic!("built"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tap_sync {
+    //! The arena's step brings the arena's grid into an existing weapon tap
+    //! each tick, not only when a new one is made (oss-server#672).
+    use super::map_settings::{build_with, npc};
+    use super::*;
+    use crate::config::{ConfigManager, MemSource};
+    use crate::modules::mapdata::{ArenaMap, TILE_BRICK, arena_map, arena_map_mut};
+
+    #[test]
+    fn each_step_brings_the_arena_s_grid_into_the_existing_copy() {
+        let cfg = ConfigManager::new(MemSource::new([("conf/global.conf", "")])).expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        let arena = zone.arenas.create("yard");
+        zone.arenas
+            .get_mut(arena)
+            .expect("arena")
+            .ext
+            .insert(ArenaMap::from_bytes(&[]));
+        let mut st = build_with(&npc(r#"{ setting = "Lap" }"#), "").expect("the world builds");
+        let grid = arena_map(&zone, arena).expect("map").grid.clone();
+        st.tap = Some(Tap::for_test(grid));
+        step(&mut zone, arena, &mut st, 0);
+        let tap = st.tap.as_ref().expect("tap");
+        assert_eq!((tap.tile(65, 60), tap.tile(66, 60)), (0, 0), "open");
+
+        // after the copy exists: a wall, and a brick tile no brick lists
+        let map = arena_map_mut(&mut zone, arena).expect("map");
+        map.set_tile(66, 60, 1);
+        map.set_tile(65, 60, TILE_BRICK);
+        step(&mut zone, arena, &mut st, 0);
+        let tap = st
+            .tap
+            .as_ref()
+            .expect("the same copy: nothing made a new one");
+        assert_eq!(tap.tile(66, 60), 1, "the wall reached the copy");
+        assert_eq!(tap.tile(65, 60), TILE_BRICK, "the unlisted brick tile too");
     }
 }
