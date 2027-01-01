@@ -31,18 +31,29 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
-- **Built against oss-core 0ecaa7d: a second NPC pack's quest grants its
-  own banner by a bare key** (oss-server#671, npc 0.38.0). In an arena
-  running several NPC packs, a banner that a second pack's quest grants by
-  a bare key is found among the banner packs that pack's own
-  `rewards.toml` lists in `uses_banners`, not the first pack's. Unless
-  exactly one of them has the key, the pack's own reward of that key is
-  granted, as before.
+- **Built against oss-core f6248ef: a second NPC pack's quest grants its
+  own banner by a bare key** (oss-server#671 and oss-server#673, npc 0.38.0
+  and 0.39.0). In an arena running several NPC packs, a banner that a
+  second pack's quest grants by a bare key is found among the banner packs
+  that pack's own `rewards.toml` lists in `uses_banners`, not the first
+  pack's. It is granted only when exactly one of them has the key. When
+  none has it, or several do, nothing is granted, with a debug line in the
+  log, and there is no fallback to the pack's own reward of that key. A
+  player who was wearing a banner keeps wearing it. A merged arena holds
+  one `server/rewards.toml`, so only the `uses_banners` of the pack that
+  file came from apply there; for every other pack, a bare banner key
+  grants nothing.
+- **NPC shots see brick tiles that other modules set** (oss-server#672).
+  The copy of the map that NPCs estimate their hits on now takes a tile a
+  module sets to the brick tile when no brick in the bricks list covers
+  it, so such a wall blocks an NPC's shot as it blocks players'. Listed
+  bricks still come from the list, by team, and a brick's lift leaves no
+  wall behind in the copy.
 - **Built against oss-core d9d551d** (oss-server#653). The new oss-core brings:
   - in an arena running several NPC packs, a title or look that a second
     pack's quest grants is now that pack's reward of the id, not the first
     pack's (npc 0.36.0). A banner named by a bare key still came from the
-    first pack's rewards (subspace-extensions#497), until oss-core 0ecaa7d
+    first pack's rewards (subspace-extensions#497), until oss-core f6248ef
     above;
   - spectators (ship 9) are out of the NPC world (npc 0.35.0);
   - the damage host call and host loot rolls (npc 0.37.0), which no module
