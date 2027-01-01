@@ -360,8 +360,17 @@ pub struct OwnerPolicy {
     /// `OwnerWrites`, in [`KINDS`] order.
     pub writes: Vec<&'static str>,
     /// `OwnerSettings`, and since 0.31.0 `OwnerSettings2` to
-    /// `OwnerSettings16` joined to it ([`owner_settings_entries`]).
+    /// `OwnerSettings16` joined to it ([`owner_settings_entries`]): the
+    /// typed entries.
     pub settings: Vec<OwnerSetting>,
+    /// `OwnerSettings` begins with `all` (0.27.0, "Every setting"): every
+    /// setting that is not locked is an owner setting, one no typed entry
+    /// names being `text 1024` ([`ArenaOwnerSettings`]).
+    pub settings_all: bool,
+    /// With [`OwnerPolicy::settings_all`], the owner setting text
+    /// (`[OwnerSettingText]`) of settings no typed entry names, each a
+    /// `text 1024` setting as the text's key writes it.
+    pub all_text: Vec<OwnerSetting>,
     /// `WritesPerMinute`.
     pub writes_per_minute: u32,
     /// `MapMaxBytes`.
@@ -407,11 +416,23 @@ impl OwnerPolicy {
             .filter(|k| writes.contains(k))
             .collect();
         let mut settings: Vec<OwnerSetting> = Vec::new();
-        for (key, e) in owner_settings_entries(&get, &mut warn) {
+        let mut settings_all = false;
+        for (i, (key, e)) in owner_settings_entries(&get, &mut warn)
+            .into_iter()
+            .enumerate()
+        {
+            // the first entry read is OwnerSettings' own first (0.27.0)
+            if e.eq_ignore_ascii_case("all") {
+                if i == 0 {
+                    settings_all = true;
+                } else {
+                    warn.push(format!(
+                        "Arenas:{key} entry {e:?}: all is read only as the first word of OwnerSettings: ignored"
+                    ));
+                }
+                continue;
+            }
             match owner_setting(&e) {
-                None if key != "OwnerSettings" && e.eq_ignore_ascii_case("all") => warn.push(format!(
-                    "Arenas:{key} entry {e:?}: all is read only as the first word of OwnerSettings: ignored"
-                )),
                 None => warn.push(format!(
                     "Arenas:{key} entry {e:?} is not section:key int <min> <max>, text <max>, bool or choice <a|b|...>: ignored"
                 )),
@@ -420,6 +441,9 @@ impl OwnerPolicy {
                 )),
                 Some(s) if s.section.eq_ignore_ascii_case("packs") => warn.push(format!(
                     "Arenas:{key} entry {e:?}: an arena's packs change only through set_arena_pack: ignored"
+                )),
+                Some(s) if locked_setting::<&str>(&s.section, &s.key, &[]) => warn.push(format!(
+                    "Arenas:{key} entry {e:?} is a locked setting, never an owner setting: ignored"
                 )),
                 Some(s) if settings.iter().any(|o| o.is(&s.section, &s.key)) => warn.push(format!(
                     "Arenas:{key} entry {e:?} repeats an earlier one: ignored"
@@ -477,6 +501,8 @@ impl OwnerPolicy {
             Self {
                 writes,
                 settings,
+                settings_all,
+                all_text: Vec::new(),
                 writes_per_minute,
                 map_max_bytes,
                 files_max,
@@ -503,8 +529,32 @@ impl OwnerPolicy {
         for (k, v) in entries {
             let parts: Vec<&str> = k.split('.').collect();
             let v = v.trim();
-            let Some(s) = (parts.len() == 3)
-                .then(|| self.settings.iter_mut().find(|s| s.is(parts[0], parts[1])))
+            let typed = parts.len() == 3 && self.settings.iter().any(|s| s.is(parts[0], parts[1]));
+            // with all (0.27.0), any setting that may be an owner setting;
+            // one a module's section locks is left out where it is listed
+            let any = !typed
+                && self.settings_all
+                && parts.len() == 3
+                && is_word(parts[0])
+                && is_word(parts[1])
+                && !locked_setting::<&str>(parts[0], parts[1], &[]);
+            if any && !self.all_text.iter().any(|s| s.is(parts[0], parts[1])) {
+                self.all_text.push(OwnerSetting {
+                    section: parts[0].to_owned(),
+                    key: parts[1].to_owned(),
+                    ty: Ty::Text { max: ALL_TEXT_MAX },
+                    label: None,
+                    help: None,
+                    group: None,
+                });
+            }
+            let list = if typed {
+                &mut self.settings
+            } else {
+                &mut self.all_text
+            };
+            let Some(s) = (typed || any)
+                .then(|| list.iter_mut().find(|s| s.is(parts[0], parts[1])))
                 .flatten()
             else {
                 warn.push(format!(
@@ -539,6 +589,7 @@ impl OwnerPolicy {
     pub fn report(&self, into: &mut Value) {
         into["owner_writes"] = json!(self.writes);
         into["owner_settings"] = self.settings.iter().map(|s| s.json(None)).collect();
+        into["owner_settings_all"] = self.settings_all.into();
         into["writes_per_minute"] = self.writes_per_minute.into();
         into["map_max_bytes"] = self.map_max_bytes.into();
         into["files_max"] = self.files_max.into();
@@ -562,6 +613,105 @@ impl OwnerPolicy {
 
     fn setting(&self, section: &str, key: &str) -> Option<&OwnerSetting> {
         self.settings.iter().find(|s| s.is(section, key))
+    }
+}
+
+/// The most characters a setting that is an owner setting only by `all`
+/// takes (0.27.0): its type is `text 1024`.
+pub const ALL_TEXT_MAX: usize = 1024;
+
+/// The owner settings of one arena: the policy's typed entries and, with
+/// `all` (0.27.0, "Every setting"), each other setting, less the arena's
+/// locked settings.
+pub struct ArenaOwnerSettings<'a> {
+    policy: &'a OwnerPolicy,
+    /// The modules the arena's locked settings count
+    /// ([`Content::lock_modules`]); `None` when the zone can't say, and
+    /// then `all` adds no setting.
+    modules: Option<&'a [String]>,
+    /// The arena's own configuration, in its order.
+    cfg: &'a [(String, String, String)],
+}
+
+impl<'a> ArenaOwnerSettings<'a> {
+    /// The owner settings of the arena whose content is `c` (`None`: the
+    /// arena has none yet).
+    pub fn new(policy: &'a OwnerPolicy, c: Option<&'a Content>) -> Self {
+        Self {
+            policy,
+            modules: c.and_then(|c| c.lock_modules.as_deref()),
+            cfg: c.map_or(&[], |c| &c.settings),
+        }
+    }
+
+    fn locked(&self, section: &str, key: &str) -> bool {
+        locked_setting(section, key, self.modules.unwrap_or(&[]))
+    }
+
+    /// The owner setting `section`/`key` names, with its section and key as
+    /// results write them, or `None` when it is not one.
+    pub fn setting(&self, section: &str, key: &str) -> Option<OwnerSetting> {
+        if self.locked(section, key) {
+            return None;
+        }
+        if let Some(s) = self.policy.setting(section, key) {
+            return Some(s.clone());
+        }
+        if !self.policy.settings_all || self.modules.is_none() || !is_word(section) || !is_word(key)
+        {
+            return None;
+        }
+        // as the arena's configuration writes it, else as asked
+        let (section, key) = self
+            .cfg
+            .iter()
+            .find(|(s, k, _)| s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key))
+            .map_or((section, key), |(s, k, _)| (s.as_str(), k.as_str()));
+        let text = self.policy.all_text.iter().find(|t| t.is(section, key));
+        Some(OwnerSetting {
+            section: section.to_owned(),
+            key: key.to_owned(),
+            ty: Ty::Text { max: ALL_TEXT_MAX },
+            label: text.and_then(|t| t.label.clone()),
+            help: text.and_then(|t| t.help.clone()),
+            group: text.and_then(|t| t.group.clone()),
+        })
+    }
+
+    /// The typed entries that are owner settings here, in `OwnerSettings`
+    /// order: each but a locked one.
+    pub fn typed(&self) -> Vec<&'a OwnerSetting> {
+        self.policy
+            .settings
+            .iter()
+            .filter(|s| !self.locked(&s.section, &s.key))
+            .collect()
+    }
+
+    /// The owner settings `arena_content` lists: the typed entries in
+    /// `OwnerSettings` order, then with `all` each other setting the
+    /// arena's configuration has, in its order.
+    pub fn listed(&self) -> Vec<OwnerSetting> {
+        let mut out: Vec<OwnerSetting> = self.typed().into_iter().cloned().collect();
+        if self.policy.settings_all && self.modules.is_some() {
+            for (section, key, _) in self.cfg {
+                if out.iter().any(|o| o.is(section, key)) {
+                    continue;
+                }
+                if let Some(s) = self.setting(section, key) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// The arena's own value of `s`, if its configuration has one.
+    pub fn value(&self, s: &OwnerSetting) -> Option<String> {
+        self.cfg
+            .iter()
+            .find(|(sec, key, _)| s.is(sec, key))
+            .map(|(_, _, v)| v.clone())
     }
 }
 
@@ -728,6 +878,10 @@ pub struct Content {
     /// Ids of the other packs the arena lists.
     pub packs: Vec<String>,
     pub owner_pack: Option<PackInfo>,
+    /// The modules the arena's locked settings count (0.27.0): a section
+    /// named after one is locked. `None` when the zone can't say, so `all`
+    /// adds no owner setting.
+    pub lock_modules: Option<Vec<String>>,
 }
 
 /// What a write puts in place, once checked.
@@ -1110,20 +1264,14 @@ pub fn content_json(
     c: Option<&Content>,
     features: Vec<Value>,
 ) -> Value {
+    let owned = ArenaOwnerSettings::new(policy, c);
+    let settings: Vec<Value> = owned
+        .listed()
+        .iter()
+        .map(|s| s.json(Some(owned.value(s))))
+        .collect();
     let empty = Content::default();
     let c = c.unwrap_or(&empty);
-    let settings: Vec<Value> = policy
-        .settings
-        .iter()
-        .map(|s| {
-            let value = c
-                .settings
-                .iter()
-                .find(|(sec, key, _)| s.is(sec, key))
-                .map(|(_, _, v)| v.clone());
-            s.json(Some(value))
-        })
-        .collect();
     json!({
         "arena": name,
         "settings": settings,
@@ -1144,11 +1292,12 @@ fn dry_run(
     changes: &[(String, String, Option<String>)],
     c: Option<&Content>,
 ) -> Value {
+    let owned = ArenaOwnerSettings::new(policy, c);
     let mut made = Vec::new();
     let mut refused = Vec::new();
     for (section, key, value) in changes {
         let refuse = |code: &str| json!({"section": section, "key": key, "code": code});
-        let Some(s) = policy.setting(section, key) else {
+        let Some(s) = owned.setting(section, key) else {
             refused.push(refuse("forbidden"));
             continue;
         };
@@ -1156,12 +1305,7 @@ fn dry_run(
             refused.push(refuse("bad_value"));
             continue;
         }
-        let from = c.and_then(|c| {
-            c.settings
-                .iter()
-                .find(|(sec, k, _)| s.is(sec, k))
-                .map(|(_, _, v)| v.clone())
-        });
+        let from = owned.value(&s);
         if from != *value {
             made.push(json!({"section": s.section, "key": s.key, "from": from, "to": value}));
         }
@@ -1233,7 +1377,14 @@ pub fn begin(
             "This zone does not allow owner scripts now.",
         ));
     }
-    let changes = match owner_rows(policy, &a.changes, a.dry_run) {
+    // a settings write reads the arena's content for its owner settings
+    let settings_content = if op == "set_arena_settings" {
+        world.content(&a.name)
+    } else {
+        None
+    };
+    let owned = ArenaOwnerSettings::new(policy, settings_content.as_ref());
+    let changes = match owner_rows(&owned, &a.changes, a.dry_run) {
         Ok(c) => c,
         Err(e) => return done(e),
     };
@@ -1319,7 +1470,7 @@ pub fn begin(
     };
     let (fetch, what) = match op {
         "set_arena_settings" => {
-            if let Err(e) = values_fit(policy, &a.changes) {
+            if let Err(e) = values_fit(&owned, &a.changes) {
                 return done(e);
             }
             (None, What::Settings(changes))
@@ -2389,13 +2540,13 @@ fn script_change(
 /// Each change as `OwnerSettings` writes its section and key; a setting not
 /// on the list refuses the request, or for a dry run only its row.
 fn owner_rows(
-    policy: &OwnerPolicy,
+    owned: &ArenaOwnerSettings<'_>,
     changes: &[(String, String, Option<String>)],
     dry_run: bool,
 ) -> Result<Vec<(String, String, Option<String>)>, ErrorObj> {
     let mut rows = Vec::new();
     for (section, key, value) in changes {
-        match policy.setting(section, key) {
+        match owned.setting(section, key) {
             None if dry_run => {}
             None => {
                 return Err(err(
@@ -2403,7 +2554,7 @@ fn owner_rows(
                     "That setting is not one this zone lets owners change.",
                 ));
             }
-            Some(s) => rows.push((s.section.clone(), s.key.clone(), value.clone())),
+            Some(s) => rows.push((s.section, s.key, value.clone())),
         }
     }
     Ok(rows)
@@ -2459,11 +2610,11 @@ fn take_minute(
 
 /// Every value fits its setting's type; `None` (remove) always does.
 fn values_fit(
-    policy: &OwnerPolicy,
+    owned: &ArenaOwnerSettings<'_>,
     changes: &[(String, String, Option<String>)],
 ) -> Result<(), ErrorObj> {
     for (section, key, value) in changes {
-        let Some(s) = policy.setting(section, key) else {
+        let Some(s) = owned.setting(section, key) else {
             return Err(err(
                 "forbidden",
                 "That setting is not one this zone lets owners change.",
@@ -2575,10 +2726,12 @@ pub fn set_settings(
         ));
     }
     let record = record_for_zone_write(book, world, policy, &name, &player)?;
-    let rows = owner_rows(policy, changes, false)?;
+    let content = world.content(&name);
+    let owned = ArenaOwnerSettings::new(policy, content.as_ref());
+    let rows = owner_rows(&owned, changes, false)?;
     active(record)?;
     take_minute(world, policy, &name)?;
-    values_fit(policy, &rows)?;
+    values_fit(&owned, &rows)?;
     let had = world.owner_values(&name);
     let before = rows
         .iter()
@@ -2600,6 +2753,78 @@ pub fn set_settings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_is_read_first_and_reported() {
+        use super::OwnerPolicy;
+        let policy = |v: &str| {
+            let v = v.to_owned();
+            OwnerPolicy::from_settings(move |k| (k == "OwnerSettings").then(|| v.clone()))
+        };
+        let (p, warn) = policy(" All , Ship1:InitialSpeed int 0 5000");
+        assert!(p.settings_all);
+        assert_eq!(p.settings.len(), 1);
+        assert!(warn.is_empty(), "{warn:?}");
+        let mut zone_info = serde_json::json!({});
+        p.report(&mut zone_info);
+        assert_eq!(zone_info["owner_settings_all"], true);
+        assert_eq!(
+            zone_info["owner_settings"].as_array().map(Vec::len),
+            Some(1),
+            "only the typed entries"
+        );
+        let (p, warn) = policy("Ship1:InitialSpeed int 0 5000, all");
+        assert!(!p.settings_all);
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        let mut zone_info = serde_json::json!({});
+        p.report(&mut zone_info);
+        assert_eq!(zone_info["owner_settings_all"], false);
+        // a typed entry for a locked setting is ignored, and said
+        let (p, warn) = policy("Lua:Modules text 40, Misc:AdminToken text 9, Grants:X bool");
+        assert!(p.settings.is_empty(), "{:?}", p.settings);
+        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert!(
+            warn.iter().all(|w| w.contains("is a locked setting")),
+            "{warn:?}"
+        );
+    }
+
+    #[test]
+    fn owner_setting_text_with_all_names_any_setting_not_locked() {
+        use super::{ArenaOwnerSettings, Content, OwnerPolicy};
+        let (mut p, _) =
+            OwnerPolicy::from_settings(|k| (k == "OwnerSettings").then(|| "all".to_owned()));
+        let warn = p.read_text([
+            ("Kill.Bounty.Label", "Bounty"),
+            ("Lua.Modules.Label", "Modules"),
+            ("Kill.Bounty.Colour", "red"),
+        ]);
+        assert_eq!(warn.len(), 2, "{warn:?}");
+        let c = Content {
+            settings: vec![("Kill".into(), "Bounty".into(), "4".into())],
+            lock_modules: Some(Vec::new()),
+            ..Content::default()
+        };
+        let owned = ArenaOwnerSettings::new(&p, Some(&c));
+        let listed = owned.listed();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].label.as_deref(), Some("Bounty"));
+        // a zone that can't say what the arena runs opens nothing by all
+        let unknown = Content {
+            lock_modules: None,
+            ..c.clone()
+        };
+        let owned = ArenaOwnerSettings::new(&p, Some(&unknown));
+        assert!(owned.listed().is_empty());
+        assert!(owned.setting("Kill", "Bounty").is_none());
+        // a module the arena runs locks its section
+        let ctf = Content {
+            lock_modules: Some(vec!["kill".to_owned()]),
+            ..c
+        };
+        let owned = ArenaOwnerSettings::new(&p, Some(&ctf));
+        assert!(owned.setting("Kill", "Bounty").is_none());
+    }
+
     #[test]
     fn locked_settings() {
         use super::locked_setting;

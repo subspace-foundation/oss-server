@@ -417,13 +417,15 @@ pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
     };
     let cfg = arena_cfg(zone, &base, own)?;
     let name = base.as_str();
-    let settings = cfg
-        .iter()
+    // in the configuration's order, as arena_content lists it (0.27.0)
+    let settings: Vec<(String, String, String)> = cfg
+        .iter_in_order()
         .filter_map(|(k, v)| {
             let (s, k) = k.split_once(':')?;
             Some((s.to_owned(), k.to_owned(), v.to_owned()))
         })
         .collect();
+    let lock_modules = crate::lua::host::owner_settings_lock_modules(zone, name, &settings);
     let map = st.map.clone().or_else(|| {
         let m = cfg.get("General", "Map")?.to_owned();
         if !is_valid_path(&m) {
@@ -471,6 +473,7 @@ pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
         owner_files: st.files.clone(),
         packs,
         owner_pack,
+        lock_modules,
     })
 }
 

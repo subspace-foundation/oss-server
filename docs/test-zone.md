@@ -259,15 +259,18 @@ it (see [arenaown.md](arenaown.md)). In `conf/global.conf`:
 [Arenas]
 OwnerWrites = settings, scripts, timers
 OwnerScripts = on
-OwnerSettings = Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
+OwnerSettings = all, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
 ```
 
 It also loads the `arenaown` module in `conf/modules.conf`, which these need and which the
 bundled zone leaves commented out. Owners reach these through the zone link, once the zone is
 linked to a site.
 
-- `OwnerSettings` is a short list to try. zone-link also defines `OwnerSettings = all`, which
-  oss-server doesn't offer yet; put in the settings you want owners to change.
+- `OwnerSettings = all` lets owners change every setting of their arena that isn't locked. The
+  locked ones load or configure code, give rights, hold a secret or shape the zone beyond the
+  arena (see [arenaown.md](arenaown.md)). The three typed entries after `all` keep their types,
+  so a site offers a number, a switch and a choice for them; every other setting is text. A
+  real zone may prefer a list of just the settings it wants owners to change.
 - **To stop owner scripts at once,** staff with `cmd_ownerscripts` (`smod` and above in the
   bundled zone) type `?ownerscripts off`, or `?ownerscripts off <arena>` for one arena. That
   lasts until `?ownerscripts on` or a restart. `?ownerscripts` lists them. The zone-wide forms

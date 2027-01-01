@@ -1,0 +1,522 @@
+//! `OwnerSettings = all` (zone-link 0.27.0, "Every setting") in a real
+//! zone: every setting of an owned arena that is not locked is an owner
+//! setting, a typed entry keeping its type and any other being
+//! `text 1024`. A site's `set_arena_settings` and `arena_content`, the
+//! zone's own writes and `?ownerset` all follow it.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::s2c::{self, S2CChat};
+use oss_proto::wire::FixedStr;
+use oss_server::commands::{Invocation, Target};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::arenaown::{self, settings_cmd};
+use oss_server::modules::core as core_mod;
+use oss_server::modules::zonelink::writes::Begun;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+use serde_json::{Map, Value, json};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The template every owned arena starts from: settings in an order no
+/// sort would give, a module's section, a secret and the locked sections.
+const TEMPLATE: &str = "[Misc]\nGreetMessage = Hello.\nLevelFiles = base.lvz\n\
+[Ship1]\nInitialSpeed = 2000\n\
+[Kill]\nBountyIncreaseForKill = 4\n\
+[Chat]\nFloodLimit = 10\n\
+[Misc]\nSpectatorPassword = hidden\n\
+[Lua]\nModules =\n\
+[Flag]\nFlagDropOnDeath = 1\n";
+
+struct T {
+    zone: Zone,
+    dir: PathBuf,
+    bindings: BTreeMap<String, String>,
+    n: u32,
+    lo: Loopback,
+    t: u64,
+}
+
+impl Drop for T {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn write(dir: &std::path::Path, p: &str, data: &[u8]) {
+    let p = dir.join(p);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    std::fs::write(p, data).expect("write");
+}
+
+impl T {
+    /// A zone whose `[Arenas]` gets `arenas` after `OwnerWrites`, with
+    /// `duel` requested by Alice.
+    fn new(arenas: &str) -> T {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("owner-settings-all-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = |p: &str, data: &[u8]| write(&dir, p, data);
+        w(
+            "conf/global.conf",
+            format!(
+                "[Directory]\nName = Invented Zone\n[Arenas]\nOwnerWrites = settings\n{arenas}\n"
+            )
+            .as_bytes(),
+        );
+        w(
+            "conf/groupdef.conf",
+            b"[default]\ncmd_go\n[arenaowner]\ncmd_go\n[sysop]\ncmd_go\nzonelink_arenas\n",
+        );
+        w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
+        w(
+            "conf/passwd.conf",
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+        );
+        w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+        w("arena-templates/default/arena.conf", TEMPLATE.as_bytes());
+        let zone = ServerBuilder::new(&dir)
+            .modules(DEFAULT_MODULES.iter().copied().chain(["arenaown"]))
+            .build_zone()
+            .expect("zone");
+        let bindings = [("b_op", "Zone Op"), ("b_alice", "Alice")]
+            .into_iter()
+            .map(|(b, n)| (b.to_owned(), n.to_owned()))
+            .collect();
+        let mut t = T {
+            zone,
+            dir,
+            bindings,
+            n: 0,
+            lo: Loopback::default(),
+            t: 0,
+        };
+        let res = t.send(
+            "b_alice",
+            "request_arena",
+            json!({"name": "duel", "pitch": "a place to duel"}),
+        );
+        assert!(res["error"].is_null(), "{res}");
+        t
+    }
+
+    /// A request as the link runs it; a settings write fetches nothing.
+    fn send(&mut self, binding: &str, op: &str, args: Value) -> Value {
+        self.n += 1;
+        let args: Map<String, Value> = serde_json::from_value(args).expect("args");
+        let scopes = ["read".to_owned(), "arenas".to_owned()];
+        let id = format!("w{}", self.n);
+        if op == "request_arena" {
+            let (res, _) = arenaown::answer(
+                &mut self.zone,
+                &self.bindings,
+                &scopes,
+                0,
+                &id,
+                op,
+                binding,
+                &args,
+            );
+            return serde_json::to_value(res).expect("res");
+        }
+        let (begun, _) = arenaown::begin_write(
+            &mut self.zone,
+            &self.bindings,
+            &scopes,
+            0,
+            &id,
+            op,
+            binding,
+            &args,
+        );
+        let plan = match begun {
+            Begun::Done(res) => return serde_json::to_value(res).expect("res"),
+            Begun::Go(plan) => plan,
+        };
+        assert!(plan.fetch.is_none(), "{op} fetches nothing");
+        let (res, events) =
+            arenaown::finish_write(&mut self.zone, &self.bindings, &plan, Ok(None), None);
+        arenaown::publish(&mut self.zone, &events);
+        serde_json::to_value(res).expect("res")
+    }
+
+    fn set(&mut self, changes: Value) -> Value {
+        self.send(
+            "b_alice",
+            "set_arena_settings",
+            json!({"name": "duel", "changes": changes}),
+        )
+    }
+
+    fn code(&mut self, changes: Value) -> String {
+        let res = self.set(changes);
+        res["error"]["code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("refused: {res}"))
+            .to_owned()
+    }
+
+    /// `arena_content`'s settings, each `section:key` with its type's
+    /// name.
+    fn listed(&mut self) -> Vec<Value> {
+        let res = self.send("b_alice", "arena_content", json!({"name": "duel"}));
+        assert!(res["error"].is_null(), "{res}");
+        res["ok"]["settings"].as_array().expect("settings").clone()
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        self.listed()
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}:{}",
+                    s["section"].as_str().expect("s"),
+                    s["key"].as_str().expect("k")
+                )
+            })
+            .collect()
+    }
+
+    fn setting(&mut self, section: &str, key: &str) -> Option<String> {
+        let cfg = self.zone.cfg.open_arena("duel").expect("cfg");
+        cfg.get(section, key).map(str::to_owned)
+    }
+}
+
+fn one(section: &str, key: &str, value: Option<&str>) -> Value {
+    json!([{"section": section, "key": key, "value": value}])
+}
+
+#[test]
+fn with_all_every_setting_not_locked_is_listed_in_the_configurations_order() {
+    let mut t = T::new("OwnerSettings = all");
+    assert_eq!(
+        t.names(),
+        [
+            "Misc:GreetMessage",
+            "Ship1:InitialSpeed",
+            "Kill:BountyIncreaseForKill",
+            "Flag:FlagDropOnDeath",
+        ],
+        "not LevelFiles, a module's section, a secret or Lua"
+    );
+    let first = &t.listed()[0];
+    assert_eq!(
+        first["type"],
+        json!({"type": "text", "max": 1024}),
+        "{first}"
+    );
+    assert_eq!(first["value"], "Hello.");
+    assert!(first.get("label").is_none(), "{first}");
+}
+
+#[test]
+fn without_all_nothing_changes() {
+    let mut t = T::new("OwnerSettings = Ship1:InitialSpeed int 0 5000");
+    assert_eq!(t.names(), ["Ship1:InitialSpeed"]);
+    assert_eq!(t.code(one("Misc", "GreetMessage", Some("Hi"))), "forbidden");
+}
+
+#[test]
+fn a_typed_entry_keeps_its_type_and_comes_first() {
+    let mut t =
+        T::new("OwnerSettings = all, Flag:FlagDropOnDeath bool, Ship1:InitialSpeed int 0 5000");
+    let listed = t.listed();
+    let names: Vec<String> = listed
+        .iter()
+        .map(|s| {
+            format!(
+                "{}:{}",
+                s["section"].as_str().expect("s"),
+                s["key"].as_str().expect("k")
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Flag:FlagDropOnDeath",
+            "Ship1:InitialSpeed",
+            "Misc:GreetMessage",
+            "Kill:BountyIncreaseForKill",
+        ]
+    );
+    assert_eq!(listed[0]["type"], json!({"type": "bool"}));
+    assert_eq!(
+        t.code(one("Ship1", "InitialSpeed", Some("9999"))),
+        "bad_value",
+        "the typed entry's range"
+    );
+    assert_eq!(
+        t.code(one("Flag", "FlagDropOnDeath", Some("yes"))),
+        "bad_value"
+    );
+    let res = t.set(one("Ship1", "InitialSpeed", Some("4000")));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(t.setting("Ship1", "InitialSpeed").as_deref(), Some("4000"));
+}
+
+#[test]
+fn any_other_setting_is_text_of_at_most_1024_without_control_characters() {
+    let mut t = T::new("OwnerSettings = all");
+    let res = t.set(one("Kill", "BountyIncreaseForKill", Some("not a number")));
+    assert!(res["error"].is_null(), "text: {res}");
+    assert_eq!(
+        t.setting("Kill", "BountyIncreaseForKill").as_deref(),
+        Some("not a number")
+    );
+    assert_eq!(
+        t.code(one("Misc", "GreetMessage", Some("a\u{7}b"))),
+        "bad_value"
+    );
+    let long = "x".repeat(1024);
+    let res = t.set(one("Misc", "GreetMessage", Some(&long)));
+    assert!(res["error"].is_null(), "1024 fits: {res}");
+    assert_eq!(
+        t.code(one("Misc", "GreetMessage", Some(&"x".repeat(1025)))),
+        "bad_request",
+        "longer than any value may be"
+    );
+}
+
+#[test]
+fn locked_settings_stay_refused() {
+    let mut t = T::new("OwnerSettings = all");
+    for (section, key) in [
+        ("Lua", "Modules"),
+        ("General", "Map"),
+        ("Misc", "LevelFiles"),
+        ("Misc", "SpectatorPassword"),
+        ("Arenas", "OwnerWrites"),
+        ("OwnerSettingText", "Anything"),
+        ("ZoneLink", "Url"),
+        ("Chat", "FloodLimit"),
+    ] {
+        assert_eq!(
+            t.code(one(section, key, Some("1"))),
+            "forbidden",
+            "{section}:{key}"
+        );
+    }
+    assert_eq!(t.setting("Chat", "FloodLimit").as_deref(), Some("10"));
+    // a section or key outside the alphabet is bad_request (step 4)
+    assert_eq!(
+        t.code(one("Misc", "Greet.Message", Some("x"))),
+        "bad_request"
+    );
+}
+
+#[test]
+fn results_keep_the_configurations_spelling_and_a_new_setting_goes_last() {
+    let mut t = T::new("OwnerSettings = all");
+    let res = t.set(one("misc", "GREETMESSAGE", Some("Hi")));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(
+        res["ok"]["settings"],
+        json!([{"section": "Misc", "key": "GreetMessage", "value": "Hi"}])
+    );
+    let res = t.set(one("Soccer", "NewRule", Some("3")));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(
+        res["ok"]["settings"],
+        json!([{"section": "Soccer", "key": "NewRule", "value": "3"}]),
+        "as the change wrote it"
+    );
+    let names = t.names();
+    assert_eq!(
+        names.last().map(String::as_str),
+        Some("Soccer:NewRule"),
+        "{names:?}"
+    );
+    // a dry run checks the same way
+    let res = t.send(
+        "b_alice",
+        "set_arena_settings",
+        json!({"name": "duel", "dry_run": true, "changes": [
+            {"section": "kill", "key": "bountyincreaseforkill", "value": "5"},
+            {"section": "Chat", "key": "FloodLimit", "value": "5"},
+        ]}),
+    );
+    assert_eq!(
+        res["ok"]["changes"],
+        json!([{"section": "Kill", "key": "BountyIncreaseForKill", "from": "4", "to": "5"}]),
+        "{res}"
+    );
+    assert_eq!(
+        res["ok"]["refused"],
+        json!([{"section": "Chat", "key": "FloodLimit", "code": "forbidden"}]),
+        "{res}"
+    );
+}
+
+#[test]
+fn owner_setting_text_may_name_any_setting_all_opens() {
+    let mut t = T::new(
+        "OwnerSettings = all\n\
+         [OwnerSettingText]\n\
+         Kill.BountyIncreaseForKill.Label = Bounty per kill\n\
+         Kill.BountyIncreaseForKill.Group = Scoring",
+    );
+    let listed = t.listed();
+    let kill = listed
+        .iter()
+        .find(|s| s["key"] == "BountyIncreaseForKill")
+        .expect("listed");
+    assert_eq!(kill["label"], "Bounty per kill", "{kill}");
+    assert_eq!(kill["group"], "Scoring", "{kill}");
+    let (_, warn) = arenaown::owner_policy(&t.zone);
+    assert!(warn.is_empty(), "{warn:?}");
+}
+
+#[test]
+fn all_is_read_only_first() {
+    let t = T::new("OwnerSettings = Ship1:InitialSpeed int 0 5000, all");
+    let (p, warn) = arenaown::owner_policy(&t.zone);
+    assert!(!p.settings_all);
+    assert!(
+        warn.iter()
+            .any(|w| w.contains("entry \"all\": all is read only as the first word")),
+        "{warn:?}"
+    );
+    let t = T::new("OwnerSettings = ALL");
+    let (p, warn) = arenaown::owner_policy(&t.zone);
+    assert!(p.settings_all, "any case");
+    assert!(warn.is_empty(), "{warn:?}");
+}
+
+#[test]
+fn the_zones_own_writes_and_ownerset_follow_all() {
+    let mut t = T::new("OwnerSettings = all");
+    arenaown::set_settings(
+        &mut t.zone,
+        "Duel",
+        "Alice",
+        &[(
+            "kill".into(),
+            "bountyincreaseforkill".into(),
+            Some("7".into()),
+        )],
+    )
+    .expect("written");
+    assert_eq!(
+        t.setting("Kill", "BountyIncreaseForKill").as_deref(),
+        Some("7")
+    );
+    let refused = arenaown::set_settings(
+        &mut t.zone,
+        "Duel",
+        "Alice",
+        &[("Chat".into(), "FloodLimit".into(), Some("1".into()))],
+    )
+    .expect_err("locked");
+    assert_eq!(refused.code, "forbidden");
+
+    let alice = join(&mut t, "Alice");
+    ownerset(&mut t, alice, "Flag:FlagDropOnDeath 0");
+    assert_eq!(t.setting("Flag", "FlagDropOnDeath").as_deref(), Some("0"));
+    said_to(&mut t, alice);
+    ownerset(&mut t, alice, "");
+    let said = said_to(&mut t, alice);
+    assert_eq!(
+        said,
+        [
+            "Kill:BountyIncreaseForKill = 7  (yours)",
+            "Flag:FlagDropOnDeath = 0  (yours)",
+            settings_cmd::ALL_LINE,
+        ],
+        "{said:?}"
+    );
+}
+
+fn tick(t: &mut T) {
+    t.t += 1;
+    t.zone.set_now(Ticks(t.t));
+    oss_server::timers::run_due(&mut t.zone);
+    t.lo.collect(&mut t.zone);
+}
+
+/// `name` logs in, is taken as authenticated, and enters `duel`.
+fn join(t: &mut T, name: &str) -> PlayerId {
+    let p = core_mod::new_connection(&mut t.zone, ClientKind::Vie, None).expect("slot");
+    let mut buf = Vec::new();
+    Login {
+        kind: c2s::kind::LOGIN,
+        flags: 0,
+        name: FixedStr::new(name.as_bytes()),
+        password: FixedStr::new(b"x"),
+        machine_id: 1,
+        connect_type: 4,
+        timezone_bias: 0,
+        unknown1: 0,
+        client_version: 134,
+        field444: 444,
+        bound_ip: 0,
+        permission_id: 1,
+        server_ip: 0,
+        bound_port: 0,
+        redirect_id: 0,
+        using_proxy: 0,
+        unused: 0,
+        cont_id: None,
+    }
+    .encode(&mut buf);
+    t.zone.handle_packet(p, &buf);
+    for _ in 0..10 {
+        tick(t);
+    }
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 8,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: c2s::arena_type::NAMED,
+        arena: FixedStr::new(b"duel"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    t.zone.handle_packet(p, &buf);
+    for _ in 0..30 {
+        tick(t);
+    }
+    if let Some(pl) = t.zone.players.get_mut(p) {
+        pl.authenticated = true;
+    }
+    p
+}
+
+fn ownerset(t: &mut T, p: PlayerId, params: &str) {
+    let arena = t.zone.players.get(p).and_then(|p| p.arena);
+    assert!(arena.is_some(), "in duel");
+    settings_cmd::c_ownerset(
+        &mut t.zone,
+        &Invocation {
+            name: "ownerset",
+            params,
+            sender: p,
+            arena,
+            target: Target::None,
+        },
+    );
+    tick(t);
+}
+
+/// The chat lines `p` was sent since the last call.
+fn said_to(t: &mut T, p: PlayerId) -> Vec<String> {
+    t.lo.take(p)
+        .into_iter()
+        .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+        .map(|(d, _)| {
+            let c = S2CChat::decode(&d).expect("chat").0;
+            String::from_utf8_lossy(&c.text).into_owned()
+        })
+        .collect()
+}

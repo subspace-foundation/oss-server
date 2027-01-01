@@ -63,7 +63,7 @@ done
 arenas() { sed -n '/^\[Arenas\]/,/^\[/p' "$1/conf/global.conf"; }
 check "it turns owner scripts on" 'arenas "$Z" | grep -qx "OwnerScripts = on"'
 check "it takes owner settings, scripts and timers" 'arenas "$Z" | grep -qx "OwnerWrites = settings, scripts, timers"'
-check "it lists a few owner settings, never all" 'arenas "$Z" | grep -qx "OwnerSettings = Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"'
+check "it opens every setting that isn't locked, typing a few" 'arenas "$Z" | grep -qx "OwnerSettings = all, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"'
 check "it loads arenaown once" '[ "$(grep -cx arenaown "$Z/conf/modules.conf")" = 1 ]'
 check "it says which it left out, in one line" '[ "$(grep -c "^prepare-zone: not offered zone-wide (a feature ships it): " "$T/out")" = 1 ] && grep "not offered zone-wide" "$T/out" | grep -q "foundation.ctf-hud 1.1.2" && grep "not offered zone-wide" "$T/out" | grep -q "foundation.time-trial 1.0.0"'
 
