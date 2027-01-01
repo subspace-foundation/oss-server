@@ -795,6 +795,52 @@ fn a_spectator_back_in_the_fight_gets_their_share_again() {
     }
 }
 
+/// A contributor who leaves the arena and comes back forfeits their share
+/// of an NPC they hit before, unless they hit it again; then their loot
+/// window shows the share of all their damage, which is what the engine
+/// pays on.
+fn a_leaver_back(hits_again: bool) {
+    let mut h = H::new(&["rpg1", "dock1"], None);
+    let a = h.join("lamp-pilot", true, "rpg1");
+    let b = h.join("dock-pilot", true, "rpg1");
+    let n = h.npcs(a, "cache")[0];
+    // a cache has 100 hp: neither hit kills it
+    h.hit(a, n, 20);
+    h.hit(b, n, 20);
+    h.tick(1);
+    h.go(b, "dock1");
+    h.go(b, "rpg1");
+    h.got(a);
+    h.got(b);
+    if hits_again {
+        h.hit(b, n, 10);
+        h.tick(1);
+    }
+    h.hit(a, n, 1000);
+    h.tick(3);
+    assert!(!h.npcs(a, "cache").contains(&n), "died");
+    let lb = h.loot(b);
+    if hits_again {
+        assert_eq!(lb.len(), 1, "{lb:?}");
+        // the tally counts each hit as reported: b's 20 before leaving and
+        // 10 after, of the 1050 dealt (without the 20, 10 of 1030: 97)
+        assert_eq!(lb[0].share, 285, "all of b's damage counts");
+    } else {
+        assert_eq!(lb, vec![], "no share without hitting it again");
+    }
+    assert_eq!(h.loot(a).len(), 1, "a is paid");
+}
+
+#[test]
+fn a_leaver_back_without_hitting_gets_no_share() {
+    a_leaver_back(false);
+}
+
+#[test]
+fn a_leaver_back_in_the_fight_gets_the_share_of_all_their_damage() {
+    a_leaver_back(true);
+}
+
 #[test]
 fn the_kill_falloff_reads_the_stored_level() {
     let mut h = H::new(&["rpg1"], None);
