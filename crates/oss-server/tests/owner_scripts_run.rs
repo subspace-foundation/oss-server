@@ -683,16 +683,55 @@ fn a_zone_that_cant_keep_up_stops_owner_scripts_first() {
 #[test]
 fn an_owner_script_reads_no_locked_setting() {
     let mut t = T::new();
+    // a module the arena names with its pack, which doesn't run (there is
+    // no such module): its section is locked all the same
+    let conf = t.dir.join("arenas/duel/arena.conf");
+    let text = std::fs::read_to_string(&conf).expect("arena.conf");
+    std::fs::write(
+        &conf,
+        text.replace("Modules =", "Modules = ghost:nopack") + "[Ghost]\nLevel = 3\n",
+    )
+    .expect("write");
+    t.zone.cfg.reload_changed();
     t.set(
         "game",
         "on('player.enter', function(p) server.arena_message(tostring(config.get('Misc', 'Greeting')) \
          .. ' ' .. tostring(config.get('Misc', 'RoomPassword')) \
          .. ' ' .. tostring(config.get('Lua', 'Modules')) \
-         .. ' ' .. tostring(config.get('General', 'Map'))) end)\n",
+         .. ' ' .. tostring(config.get('General', 'Map')) \
+         .. ' ' .. tostring(config.get('Ghost', 'Level'))) end)\n",
     );
     let alice = t.join("Alice");
     let heard = t.texts(alice);
-    assert!(heard.iter().any(|l| l == "hello nil nil nil"), "{heard:?}");
+    assert!(
+        heard.iter().any(|l| l == "hello nil nil nil nil"),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_write_that_failed_is_made_again() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Alice");
+    // a folder in the file's place: the next write fails
+    let file = t.dir.join("arenas/duel/scripts.json");
+    let good = std::fs::read(&file).expect("read");
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    t.join("Bob");
+    t.next_second();
+    oss_server::lua::owner::settle();
+    // put right, with the file as it was: the next second writes Bob again
+    std::fs::remove_dir_all(&file).expect("remove dir");
+    std::fs::write(&file, good).expect("write");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Bob");
 }
 
 #[test]

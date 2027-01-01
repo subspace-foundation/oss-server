@@ -747,37 +747,37 @@ fn owner_lock_modules(
         if sec == "lua"
             && (k.eq_ignore_ascii_case("Modules") || k.eq_ignore_ascii_case("NpcModules"))
         {
-            m.extend(
-                v.split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_owned),
-            );
+            // `name` or `name:pack`, the module being `name` either way
+            m.extend(parse_modules(v).into_keys());
         }
     }
     m.extend(zone.modules.loaded().map(str::to_owned));
     m
 }
 
-/// Whether an owner script runs in `arena`, one of the zone's or a module
-/// loaded as one for a test.
+/// Whether an owner script may run in `arena`, one of the zone's or a
+/// module loaded as one for a test. When that can't be read, `true`: the
+/// locked settings are then worked out anyway, so they never fail open.
 fn owner_scripts_here(zone: &Zone, arena: ArenaId) -> bool {
     let Some(k) = key(zone) else {
         return false;
     };
     ZONES.with(|z| {
-        z.try_borrow().ok().is_some_and(|z| {
-            z.get(&k)
-                .and_then(|zl| zl.arenas.get(&arena))
-                .is_some_and(|m| {
-                    m.iter().any(|(n, r)| {
-                        owner_script_of(n).is_some()
-                            || r.engine
-                                .shared()
-                                .try_borrow()
-                                .is_ok_and(|sh| sh.owner_script)
-                    })
+        let Ok(z) = z.try_borrow() else {
+            return true;
+        };
+        z.get(&k)
+            .and_then(|zl| zl.arenas.get(&arena))
+            .is_some_and(|m| {
+                m.iter().any(|(n, r)| {
+                    owner_script_of(n).is_some()
+                        || r.engine
+                            .shared()
+                            .try_borrow()
+                            .is_ok_and(|sh| sh.owner_script)
+                        || r.engine.shared().try_borrow().is_err()
                 })
-        })
+            })
     })
 }
 
@@ -2121,19 +2121,32 @@ fn dispatch_with(
     };
     let now = now_ms(zone);
     // the NPC view only for an admitted module that may run
-    let npc_due = ZONES.with(|z| {
-        z.borrow()
-            .get(&k)
-            .and_then(|zl| zl.arenas.get(&arena))
-            .is_some_and(|mods| {
-                mods.iter().any(|(name, r)| {
-                    pack.is_none_or(|p| r.pack.as_deref() == Some(p))
-                        && module.is_none_or(|m| m == name)
-                        && r.engine.shared().borrow().npc.is_some()
-                        && (calls == Calls::Any || r.engine.timer_due(now))
-                })
-            })
+    // whether anything is called at all (an owner script only when its
+    // timer is due at the tick, which it never is), and the NPC view only
+    // for an admitted module that may run
+    let (any, npc_due) = ZONES.with(|z| {
+        let z = z.borrow();
+        let Some(mods) = z.get(&k).and_then(|zl| zl.arenas.get(&arena)) else {
+            return (false, false);
+        };
+        let called = |name: &String, r: &Running| {
+            pack.is_none_or(|p| r.pack.as_deref() == Some(p))
+                && module.is_none_or(|m| m == name)
+                && (calls == Calls::Any
+                    || owner_script_of(name).is_none()
+                    || r.engine.timer_due(now))
+        };
+        let any = mods.iter().any(|(n, r)| called(n, r));
+        let npc_due = mods.iter().any(|(name, r)| {
+            called(name, r)
+                && r.engine.shared().borrow().npc.is_some()
+                && (calls == Calls::Any || r.engine.timer_due(now))
+        });
+        (any, npc_due)
     });
+    if !any {
+        return Vec::new();
+    }
     let v = view(zone, arena, except, npc_due);
     let mut done = Vec::new();
     // owner scripts that failed by their arena's budget
@@ -3743,6 +3756,9 @@ fn owner_snapshot(zone: &Zone, dir: &Path) -> Option<crate::modules::zonelink::s
 /// wrote. On an error nothing is taken as written, so it is written again
 /// later, and the op reads nothing.
 pub fn flush_owner_scripts(zone: &Zone, dir: &Path) -> Result<(), String> {
+    // a write under way ends first, so one that failed is seen below and
+    // its changes are written again
+    super::owner::wait_idle(dir);
     let whole = owner_snapshot(zone, dir);
     let result = super::owner::write_now(dir, whole);
     if let Err(e) = &result {
@@ -3765,27 +3781,25 @@ fn flush_owner_later(zone: &Zone, dir: &Path) {
     }
 }
 
-/// A script op wrote the owner scripts of `dir`: they are read again, the
-/// data the running scripts share among them, and each running arena's
-/// scripts are brought in line.
-pub fn owner_scripts_written(zone: &mut Zone, dir: &Path) {
+/// A script op wrote `written` as the owner scripts of `dir`: the zone
+/// holds them now, the data the running scripts share among them, and each
+/// running arena's scripts are brought in line.
+pub fn owner_scripts_written(
+    zone: &mut Zone,
+    dir: &Path,
+    written: &crate::modules::zonelink::scripts::Scripts,
+) {
     if key(zone).is_none() {
         return;
     }
-    match crate::modules::arenaown::owner::load_scripts(dir) {
-        Ok(mut scripts) => {
+    with_lua(zone, |zl| {
+        if let Some(f) = zl.owner_folders.get_mut(dir) {
+            let mut scripts = written.clone();
             let data = std::mem::take(&mut scripts.data);
-            with_lua(zone, |zl| {
-                if let Some(f) = zl.owner_folders.get_mut(dir) {
-                    f.set_scripts(scripts);
-                    f.store.borrow_mut().replace(data);
-                }
-            });
+            f.set_scripts(scripts);
+            f.store.borrow_mut().replace(data);
         }
-        Err(e) => {
-            tracing::error!(target: "lua", folder = %dir.display(), "can't read the arena's owner scripts again: {e}");
-        }
-    }
+    });
     let arenas =
         with_lua(zone, |zl| zl.owner_runs.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
     for a in arenas {

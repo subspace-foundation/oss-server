@@ -266,6 +266,20 @@ struct Writes {
     busy: BTreeSet<PathBuf>,
     /// The folders whose last write failed, and why.
     failed: BTreeMap<PathBuf, String>,
+    /// The writer's thread could not be started: writes are made on the
+    /// thread that asks for them.
+    no_thread: bool,
+}
+
+/// Takes `dir` out of the folders being written when dropped, a write that
+/// panicked included, so nothing waits for it for ever.
+struct Busy<'a>(&'a Writer, PathBuf);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        lock(self.0).busy.remove(&self.1);
+        self.0.1.notify_all();
+    }
 }
 
 type Writer = Arc<(Mutex<Writes>, Condvar)>;
@@ -287,6 +301,7 @@ fn writer() -> &'static Writer {
             .spawn(move || write_loop(&run));
         if let Err(e) = started {
             tracing::error!(target: "lua", "can't start the owner scripts' writer: {e}");
+            lock(&w).no_thread = true;
         }
         w
     })
@@ -311,18 +326,20 @@ fn write_loop(w: &Writer) {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
+        let busy = Busy(w, dir.clone());
         let result = crate::modules::arenaown::owner::write_scripts_in(&dir, &scripts);
-        let mut g = lock(w);
-        g.busy.remove(&dir);
-        match result {
-            Ok(()) => {
-                g.failed.remove(&dir);
-            }
-            Err(e) => {
-                g.failed.insert(dir, e);
+        {
+            let mut g = lock(w);
+            match result {
+                Ok(()) => {
+                    g.failed.remove(&dir);
+                }
+                Err(e) => {
+                    g.failed.insert(dir, e);
+                }
             }
         }
-        w.1.notify_all();
+        drop(busy);
     }
 }
 
@@ -330,8 +347,25 @@ fn write_loop(w: &Writer) {
 /// of any write to it still waiting. If it fails, [`take_failed`] says so.
 pub fn write_later(dir: PathBuf, scripts: crate::modules::zonelink::scripts::Scripts) {
     let w = writer();
+    if lock(w).no_thread {
+        // the failure is kept, for take_failed, as for the thread's writes
+        let _ = write_now(&dir, Some(scripts));
+        return;
+    }
     lock(w).queue.insert(dir, scripts);
     w.1.notify_all();
+}
+
+/// Waits until no write of `dir`'s `scripts.json` is under way, so how the
+/// last went is known ([`take_failed`]).
+pub fn wait_idle(dir: &Path) {
+    let w = writer();
+    let mut g = lock(w);
+    while g.busy.contains(dir) {
+        g =
+            w.1.wait(g)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
 }
 
 /// Writes `dir`'s `scripts.json` now, on this thread, once no write to it
@@ -355,18 +389,20 @@ pub fn write_now(
     };
     g.busy.insert(dir.to_path_buf());
     drop(g);
+    let busy = Busy(w, dir.to_path_buf());
     let result = crate::modules::arenaown::owner::write_scripts_in(dir, &scripts);
-    let mut g = lock(w);
-    g.busy.remove(dir);
-    match &result {
-        Ok(()) => {
-            g.failed.remove(dir);
-        }
-        Err(e) => {
-            g.failed.insert(dir.to_path_buf(), e.clone());
+    {
+        let mut g = lock(w);
+        match &result {
+            Ok(()) => {
+                g.failed.remove(dir);
+            }
+            Err(e) => {
+                g.failed.insert(dir.to_path_buf(), e.clone());
+            }
         }
     }
-    w.1.notify_all();
+    drop(busy);
     result
 }
 

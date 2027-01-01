@@ -256,7 +256,7 @@ pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
 fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> {
     let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
     crate::lua::owner::write_now(&dir, Some(s.clone()))?;
-    crate::lua::host::owner_scripts_written(zone, &dir);
+    crate::lua::host::owner_scripts_written(zone, &dir, s);
     Ok(())
 }
 
