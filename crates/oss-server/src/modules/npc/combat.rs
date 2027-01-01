@@ -344,9 +344,10 @@ impl Tap {
     /// but not the bricks drawn in it, which come from `bricks`. A change
     /// to or from the brick tile on a tile no listed brick covers is
     /// another module's `set_tile`, or a brick that left the list clearing
-    /// its tiles, and is written in too (oss-server#672): the bricks the
-    /// copy holds are oss-sim's, above its map, so a cleared tile under
-    /// one doesn't free it.
+    /// its tiles, and is written in too (oss-server#672). oss-sim writes its
+    /// bricks into the copy's map, but a brick leaving the list changes it,
+    /// so [`Tap::place_bricks`], after the tiles are written, clears the
+    /// copy's bricks and places those clients still keep again.
     pub fn sync(&mut self, grid: &Arc<TileGrid>, bricks: &LiveBricks) {
         if !Arc::ptr_eq(&self.grid, grid) {
             // Both are 1024x1024. A row at a time, so the rows a brick
@@ -1446,7 +1447,7 @@ mod tests {
     #[test]
     fn a_listed_brick_covers_the_cells_brick_cells_gives() {
         let shapes = [
-            (65, 60, 65, 65),
+            (5, 60, 5, 65),
             (10, 7, 14, 7),
             (3, 3, 3, 3),
             (9, 5, 9, 2),
