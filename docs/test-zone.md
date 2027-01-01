@@ -250,6 +250,32 @@ players pick any name and a password, and keep the name with that password.
 Every browser player reaches the zone from the gateway's address (`127.0.0.1` here). IP bans
 and per-IP limits therefore treat them all as one player.
 
+## Owner settings and scripts
+
+`prepare-zone.sh` turns on what arena owners can change from a site, so the test zone can try
+it (see [arenaown.md](arenaown.md)). In `conf/global.conf`:
+
+```ini
+[Arenas]
+OwnerWrites = settings, scripts, timers
+OwnerScripts = on
+OwnerSettings = Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
+```
+
+It also loads the `arenaown` module in `conf/modules.conf`, which these need and which the
+bundled zone leaves commented out. Owners reach these through the zone link, once the zone is
+linked to a site.
+
+- `OwnerSettings` is a short list to try. zone-link also defines `OwnerSettings = all`, which
+  oss-server doesn't offer yet; put in the settings you want owners to change.
+- **To stop owner scripts at once,** staff with `cmd_ownerscripts` (`smod` and above in the
+  bundled zone) type `?ownerscripts off`, or `?ownerscripts off <arena>` for one arena. That
+  lasts until `?ownerscripts on` or a restart. `?ownerscripts` lists them.
+- **To keep them off,** set `OwnerScripts = off`, or take `scripts` off `OwnerWrites`. The zone
+  reads `global.conf` again when it changes, and stops them without a restart.
+- To turn owner writes off altogether, empty `OwnerWrites`, or put `;` before `arenaown` in
+  `conf/modules.conf` and restart the zone.
+
 ## Matchmaking
 
 The [`matchmaking`](matchmaking.md) module is off in the bundled zone. To try queued, rated
