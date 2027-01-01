@@ -103,6 +103,16 @@ pub struct PlayerRating {
     pub games: u32,
     /// When the last one ended, seconds since the Unix epoch (0: never).
     pub last_played: u64,
+    /// The name as the player last played under, in its own case, for
+    /// lists such as a leaderboard; empty for a row from before schema 3.
+    pub name: String,
+    /// Rated matches won, lost and drawn in this season, counted from
+    /// schema 3 on (a row from before it starts at 0).
+    pub wins: u32,
+    /// See `wins`.
+    pub losses: u32,
+    /// See `wins`.
+    pub draws: u32,
 }
 
 /// One match, as saved when it ends.
@@ -269,6 +279,11 @@ const MIGRATIONS: &[&str] = &[
         played INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL,
         draws INTEGER NOT NULL, kills INTEGER NOT NULL, deaths INTEGER NOT NULL,
         best_rating INTEGER, streak INTEGER NOT NULL, best_streak INTEGER NOT NULL);",
+    // 2 -> 3: a season's record and the name as played, for leaderboards
+    "ALTER TABLE rating ADD COLUMN name TEXT NOT NULL DEFAULT '';
+     ALTER TABLE rating ADD COLUMN wins INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE rating ADD COLUMN losses INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE rating ADD COLUMN draws INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The schema version this crate writes.
@@ -376,7 +391,7 @@ fn check_rating(r: &Rating) -> Result<()> {
 impl Store for SqliteStore {
     fn rating(&mut self, player: &str, group: &str) -> Result<Option<PlayerRating>> {
         let mut st = self.db.prepare_cached(
-            "SELECT season, mu, sigma, games, last_played FROM rating
+            "SELECT season, mu, sigma, games, last_played, name, wins, losses, draws FROM rating
              WHERE player = ?1 AND rating_group = ?2 ORDER BY updated DESC LIMIT 1",
         )?;
         let mut rows = st.query(rusqlite::params![player, group])?;
@@ -393,6 +408,10 @@ impl Store for SqliteStore {
             },
             games: row.get(3)?,
             last_played: row.get::<_, i64>(4)? as u64,
+            name: row.get(5)?,
+            wins: row.get(6)?,
+            losses: row.get(7)?,
+            draws: row.get(8)?,
         }))
     }
 
@@ -400,10 +419,12 @@ impl Store for SqliteStore {
         check_player_rating(r)?;
         self.seq += 1;
         self.db.execute(
-            "INSERT INTO rating (player, rating_group, season, mu, sigma, games, last_played, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO rating (player, rating_group, season, mu, sigma, games, last_played,
+               updated, name, wins, losses, draws)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (player, rating_group, season) DO UPDATE SET mu = ?4, sigma = ?5,
-               games = ?6, last_played = ?7, updated = ?8",
+               games = ?6, last_played = ?7, updated = ?8, name = ?9, wins = ?10,
+               losses = ?11, draws = ?12",
             rusqlite::params![
                 r.player,
                 r.group,
@@ -412,7 +433,11 @@ impl Store for SqliteStore {
                 r.rating.sigma,
                 r.games,
                 to_i64(r.last_played)?,
-                self.seq
+                self.seq,
+                r.name,
+                r.wins,
+                r.losses,
+                r.draws
             ],
         )?;
         Ok(())
@@ -633,7 +658,8 @@ impl Store for SqliteStore {
 
     fn snapshot(&mut self, holds_since: u64) -> Result<Snapshot> {
         let mut st = self.db.prepare_cached(
-            "SELECT player, rating_group, season, mu, sigma, games, last_played FROM rating r
+            "SELECT player, rating_group, season, mu, sigma, games, last_played, name, wins,
+               losses, draws FROM rating r
              WHERE updated = (SELECT MAX(updated) FROM rating
                               WHERE player = r.player AND rating_group = r.rating_group)
              ORDER BY player, rating_group",
@@ -650,6 +676,10 @@ impl Store for SqliteStore {
                     },
                     games: r.get(5)?,
                     last_played: r.get::<_, i64>(6)? as u64,
+                    name: r.get(7)?,
+                    wins: r.get(8)?,
+                    losses: r.get(9)?,
+                    draws: r.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

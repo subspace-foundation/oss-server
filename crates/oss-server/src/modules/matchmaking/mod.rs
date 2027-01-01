@@ -37,6 +37,7 @@ use crate::registry::Owner;
 use crate::time::Ticks;
 use crate::zone::Zone;
 
+pub mod board;
 mod commands;
 pub mod group;
 pub mod holds;
@@ -490,11 +491,14 @@ pub fn unregister_mode(zone: &mut Zone, name: &str) {
 
 /// Adds `?mm <name>`, for staff with [`CAP_ADMIN`]. `usage` is the
 /// arguments, shown in `?mm`'s usage line. Returns false if the name is
-/// taken (`queues` and `cancel` are the module's own).
+/// taken (`queues`, `cancel`, `top` and `rating` are the module's own).
 pub fn register_mm_command(zone: &mut Zone, name: &str, usage: &str, f: MmCommand) -> bool {
     let key = name.to_ascii_lowercase();
     let h = hooks(zone);
-    if key.is_empty() || key == "queues" || key == "cancel" || h.mm.contains_key(&key) {
+    if key.is_empty()
+        || ["queues", "cancel", "top", "rating"].contains(&key.as_str())
+        || h.mm.contains_key(&key)
+    {
         return false;
     }
     h.mm.insert(key, (usage.to_owned(), f));
@@ -581,6 +585,7 @@ impl Module for MatchmakingModule {
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<queue::State>();
         zone.res.remove::<Hooks>();
+        board::uninstall(zone);
         matcher::uninstall(zone);
     }
 }

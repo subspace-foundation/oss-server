@@ -23,6 +23,7 @@ use oss_mm::store::{
 };
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::matchmaking::board::{self, PAGE_LINES};
 use oss_server::modules::matchmaking::holds::{self, LEAVE_SECS, NOT_READY_SECS, StoredHolds};
 use oss_server::modules::matchmaking::lifecycle::{self, Phase};
 use oss_server::modules::matchmaking::matcher::{
@@ -50,6 +51,9 @@ const GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_cancel = 1\ncmd
 cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_mm = 1\ncmd_duelstats = 1\n\
 cmd_insmod = 1\ncmd_rmmod = 1\nmatchmaking_admin = 1\n";
 
+/// Everyone as [`GROUPDEF`], but nobody is matchmaking staff.
+const PLAIN_GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_ready = 1\ncmd_mm = 1\n";
+
 /// 2026-12-01 00:00 UTC.
 const DEC_1: u64 = 1_796_083_200;
 /// 2027-01-01 00:00 UTC.
@@ -67,7 +71,7 @@ impl Drop for TempDir {
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
-fn temp_zone(global: &str) -> TempDir {
+fn temp_zone(global: &str, groupdef: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -81,7 +85,7 @@ fn temp_zone(global: &str) -> TempDir {
             "conf/passwd.conf",
             "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
         ),
-        ("conf/groupdef.conf", GROUPDEF),
+        ("conf/groupdef.conf", groupdef),
         ("conf/staff.conf", ""),
         ("arenas/(default)/arena.conf", "[Misc]\nA = 1\n"),
     ];
@@ -145,13 +149,17 @@ impl H {
     }
 
     fn with(global: &str) -> Self {
+        Self::with_groups(global, GROUPDEF)
+    }
+
+    fn with_groups(global: &str, groupdef: &str) -> Self {
         // the store's thread reports a write that fails and is retried; a
         // read that waits long is then explained in the output
         let _ = tracing_subscriber::fmt()
             .with_env_filter("matchmaking=warn")
             .with_test_writer()
             .try_init();
-        let dir = temp_zone(global);
+        let dir = temp_zone(global, groupdef);
         let (zone, log) = build(&dir);
         let mut h = Self {
             zone,
@@ -970,7 +978,7 @@ fn staff_start_a_season_that_keeps_the_mean() {
     h.heard_has(
         a,
         &format!(
-            "(season s1): placement, 0 of 5; mu {:.2}, sigma {:.2}",
+            "(season s1): placement, 0 of 5 played; not ranked until 5 more; mu {:.2}, sigma {:.2}",
             old.rating.mu, raised.sigma
         ),
     );
@@ -1006,7 +1014,7 @@ fn monthly_seasons_are_per_rating_group() {
     h.heard_has(a, "(season s0)");
     h.clock(JAN_1);
     h.say(a, "?mm rating ace-pilot duel");
-    h.heard_has(a, "(season 2027-01): placement, 0 of 5");
+    h.heard_has(a, "(season 2027-01): placement, 0 of 5 played");
 }
 
 #[test]
@@ -2172,4 +2180,281 @@ fn joins_and_leaves_during_a_long_search_still_match_in_bounded_time() {
     assert_eq!(picked.len(), 6);
     assert!(!picked.contains(&first), "never the odd player");
     assert_eq!(real_gap_of(&teams, &ratings, 3), 0.0);
+}
+
+// ---- leaderboards and ranks ------------------------------------------------
+
+/// A rating row of `group`'s season `s0`, played now (no decay), showing
+/// `shown` once placed.
+fn seeded(name: &str, group: &str, shown: u16, games: u32) -> PlayerRating {
+    // displayed = 500 + 20 (mu - 3 sigma), with sigma 2
+    let mu = (f64::from(shown) - 500.0) / 20.0 + 6.0;
+    PlayerRating {
+        player: name.to_ascii_lowercase(),
+        group: group.into(),
+        season: "s0".into(),
+        rating: Rating { mu, sigma: 2.0 },
+        games,
+        last_played: DEC_1,
+        name: name.into(),
+        wins: games,
+        losses: 0,
+        draws: 0,
+    }
+}
+
+impl H {
+    /// Puts `rows` in the store and restarts the zone, which reads them.
+    fn seed(&mut self, rows: Vec<PlayerRating>) {
+        matcher::with_store(&mut self.zone, WAIT, move |s| {
+            for r in &rows {
+                s.put_rating(r).expect("write");
+            }
+        })
+        .expect("answer");
+        self.restart();
+        self.clock(DEC_1);
+    }
+
+    /// The board's (place, name, rating), best first.
+    fn board(&mut self, group: &str) -> Vec<(usize, String, u16)> {
+        board::leaderboard(&mut self.zone, group)
+            .into_iter()
+            .map(|l| (l.place, l.name, l.rating))
+            .collect()
+    }
+}
+
+#[test]
+fn the_board_ranks_placed_players_by_rating_and_ties_share_a_place() {
+    let mut h = H::new();
+    h.seed(vec![
+        seeded("Moth-Pilot", "duel", 700, 9),
+        seeded("zed-pilot", "duel", 820, 5),
+        seeded("Ace-Pilot", "duel", 820, 12),
+        seeded("kite-pilot", "duel", 910, 7),
+        seeded("bolt-pilot", "duel", 820, 6),
+        // still placing: left out, whatever their rating
+        seeded("Newt-Pilot", "duel", 990, 4),
+    ]);
+    let want = [
+        (1, "kite-pilot", 910),
+        (2, "Ace-Pilot", 820),
+        (2, "bolt-pilot", 820),
+        (2, "zed-pilot", 820),
+        (5, "Moth-Pilot", 700),
+    ];
+    assert_eq!(
+        h.board("DUEL"),
+        want.map(|(p, n, r)| (p, n.to_owned(), r)).to_vec()
+    );
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm top duel");
+    let lines = h.heard(a);
+    assert_eq!(
+        lines,
+        [
+            "duel, season s0: page 1 of 1, 5 ranked.",
+            "   1. kite-pilot 910 (7-0)",
+            "   2. Ace-Pilot 820 (12-0)",
+            "   2. bolt-pilot 820 (6-0)",
+            "   2. zed-pilot 820 (5-0)",
+            "   5. Moth-Pilot 700 (9-0)",
+        ]
+    );
+    h.say(a, "?mm rating zed-pilot duel");
+    h.heard_has(
+        a,
+        "zed-pilot in duel (season s0): rating 820, rank 2 of 5, 5-0",
+    );
+    h.say(a, "?mm rating newt-pilot duel");
+    h.heard_has(
+        a,
+        "newt-pilot in duel (season s0): placement, 4 of 5 played; not ranked until 1 more",
+    );
+    assert_eq!(board::rank(&mut h.zone, "newt-pilot", "duel"), None);
+    assert_eq!(board::rank(&mut h.zone, "MOTH-PILOT", "duel"), Some((5, 5)));
+}
+
+#[test]
+fn the_board_pages_and_says_when_a_page_is_past_its_end() {
+    let mut h = H::new();
+    let rows: Vec<PlayerRating> = (0..23u16)
+        .map(|i| seeded(&format!("pilot-{i:02}"), "duel", 600 + i, 5))
+        .collect();
+    h.seed(rows);
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm top duel 3");
+    let lines = h.heard(a);
+    assert_eq!(
+        lines,
+        [
+            "duel, season s0: page 3 of 3, 23 ranked.",
+            "  21. pilot-02 602 (5-0)",
+            "  22. pilot-01 601 (5-0)",
+            "  23. pilot-00 600 (5-0)",
+        ]
+    );
+    h.say(a, "?mm top duel");
+    let lines = h.heard(a);
+    assert_eq!(lines.len(), 1 + PAGE_LINES, "{lines:?}");
+    assert_eq!(lines[1], "   1. pilot-22 622 (5-0)");
+    h.say(a, "?mm top duel 4");
+    h.heard_has(a, "duel has 3 pages of rankings this season.");
+    h.say(a, "?mm top duel 0");
+    h.heard_has(a, "Usage: ?mm top <group> [page]");
+}
+
+#[test]
+fn a_group_nobody_played_or_no_queue_uses_says_so() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm top teams");
+    h.heard_has(
+        a,
+        "Nobody in teams has finished this season's 5 placement matches yet.",
+    );
+    assert!(h.board("teams").is_empty());
+    h.say(a, "?mm top nothing");
+    h.heard_has(a, "No queue uses the rating group nothing.");
+    h.say(a, "?mm rating ace-pilot nothing");
+    h.heard_has(a, "No queue uses the rating group nothing.");
+    h.say(a, "?mm top");
+    h.heard_has(a, "Usage: ?mm top <group> [page]. Groups: duel, teams.");
+}
+
+#[test]
+fn the_rank_moves_after_a_match_and_the_record_counts() {
+    let mut h = H::new();
+    let a = h.join("Ace-Pilot", "duel");
+    let b = h.join("bolt-pilot", "duel");
+    let c = h.join("Cy-Pilot", "duel");
+    for _ in 0..5 {
+        h.duel(a, b);
+    }
+    assert_eq!(board::rank(&mut h.zone, "ace-pilot", "duel"), Some((1, 2)));
+    assert_eq!(board::rank(&mut h.zone, "bolt-pilot", "duel"), Some((2, 2)));
+    assert_eq!(
+        board::rank(&mut h.zone, "cy-pilot", "duel"),
+        None,
+        "never played"
+    );
+    for _ in 0..5 {
+        h.duel(c, b);
+    }
+    // bolt lost all ten: last, behind a newly placed Cy
+    assert_eq!(board::rank(&mut h.zone, "bolt-pilot", "duel"), Some((3, 3)));
+    assert!(board::rank(&mut h.zone, "cy-pilot", "duel").is_some());
+    let board = h.board("duel");
+    let by_rating: Vec<u16> = board.iter().map(|(_, _, r)| *r).collect();
+    assert!(by_rating.windows(2).all(|w| w[0] >= w[1]), "{board:?}");
+    // the names as played, and the season's record
+    assert!(board.iter().any(|(_, n, _)| n == "Ace-Pilot"), "{board:?}");
+    h.say(b, "?mm rating");
+    h.heard_has(b, "bolt-pilot in duel (season s0): rating ");
+    h.say(b, "?mm rating bolt-pilot duel");
+    h.heard_has(b, ", rank 3 of 3, 0-10");
+    let saved = h.stored("cy-pilot", "duel").expect("saved");
+    assert_eq!(
+        (saved.name.as_str(), saved.wins, saved.losses, saved.draws),
+        ("Cy-Pilot", 5, 0, 0)
+    );
+}
+
+#[test]
+fn a_draw_counts_in_the_record() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "duel");
+    let b = h.join("bolt-pilot", "duel");
+    let (id, _) = h.play(&[a, b], "duel");
+    assert!(lifecycle::finish(&mut h.zone, id, None, EndReason::Decided));
+    h.tick(2);
+    let saved = h.stored("ace-pilot", "duel").expect("saved");
+    assert_eq!((saved.wins, saved.losses, saved.draws), (0, 0, 1));
+}
+
+#[test]
+fn a_new_season_empties_the_board_and_restarts_the_record() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "duel");
+    let b = h.join("bolt-pilot", "duel");
+    for _ in 0..5 {
+        h.duel(a, b);
+    }
+    assert_eq!(h.board("duel").len(), 2);
+    h.say(a, "?mm season new duel");
+    assert!(h.board("duel").is_empty(), "everyone placing again");
+    h.say(a, "?mm top duel");
+    h.heard_has(
+        a,
+        "Nobody in duel has finished this season's 5 placement matches yet.",
+    );
+    h.duel(a, b);
+    let saved = h.stored("ace-pilot", "duel").expect("saved");
+    assert_eq!(
+        (saved.season.as_str(), saved.games, saved.wins),
+        ("s1", 1, 1)
+    );
+}
+
+#[test]
+fn a_monthly_season_starts_a_new_board() {
+    let global = GLOBAL.replace(
+        "RatingGap = 5000\n",
+        "RatingGap = 5000\nMonthlySeasons = duel\n",
+    );
+    let mut h = H::with(&global);
+    let a = h.join("ace-pilot", "duel");
+    let b = h.join("bolt-pilot", "duel");
+    for _ in 0..5 {
+        h.duel(a, b);
+    }
+    assert_eq!(h.board("duel").len(), 2);
+    h.clock(JAN_1);
+    assert!(h.board("duel").is_empty(), "the board of 2027-01");
+}
+
+#[test]
+fn decay_reaches_the_board_within_a_minute() {
+    let mut h = H::new();
+    h.seed(vec![seeded("ace-pilot", "duel", 800, 5)]);
+    assert_eq!(h.board("duel")[0].2, 800);
+    let later = DEC_1 + 30 * DAY;
+    h.clock(later);
+    let decayed = h.rating("ace-pilot", "duel").expect("shown");
+    assert!(decayed < 800);
+    assert_eq!(h.board("duel")[0].2, decayed);
+}
+
+#[test]
+fn everyone_reads_the_board_and_only_staff_see_the_rest() {
+    let mut h = H::with_groups(GLOBAL, PLAIN_GROUPDEF);
+    h.seed(vec![seeded("ace-pilot", "duel", 800, 5)]);
+    let p = h.join("moth-pilot", "duel");
+    h.say(p, "?mm top duel");
+    h.heard_has(p, "   1. ace-pilot 800 (5-0)");
+    h.say(p, "?mm rating ace-pilot duel");
+    let lines = h.heard(p);
+    assert_eq!(
+        lines,
+        ["ace-pilot in duel (season s0): rating 800, rank 1 of 1, 5-0"],
+        "no mean or uncertainty"
+    );
+    h.say(p, "?mm queues");
+    h.heard_has(p, "The rest of ?mm is for matchmaking staff");
+    h.say(p, "?mm season new duel");
+    h.heard_has(p, "The rest of ?mm is for matchmaking staff");
+    assert_eq!(h.board("duel").len(), 1, "no new season");
+}
+
+#[test]
+fn staff_also_see_the_mean_and_uncertainty() {
+    let mut h = H::new();
+    h.seed(vec![seeded("ace-pilot", "duel", 800, 5)]);
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm rating ace-pilot duel");
+    h.heard_has(
+        a,
+        "rating 800, rank 1 of 1, 5-0; mu 21.00, sigma 2.00, 5 game(s)",
+    );
 }

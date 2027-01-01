@@ -111,9 +111,20 @@ The way the search chooses entries (the preference order, patience, and going th
 **Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
 - Updated when a rated match ends: a win, or a time limit the mode breaks. Draws, forfeits and cancelled matches aren't rated.
 - **Displayed rating:** 500 + 20 × (mean − 3 × uncertainty), rounded, at least 100, so a new player shows about 500. It is shown once a player has played 5 matches in the season; until then, `?mm rating` shows how many of the 5 they've played.
+- **Record:** each rating row keeps the season's rated wins, losses and draws, and the name the player last played under. They count from this version on: older matches can't be matched to a rating group's season.
 - **Decay:** a player's uncertainty grows with the time since their last rated match, which lowers the displayed rating; their mean stays.
 - **Seasons:** off unless the group is in `MonthlySeasons`, which starts a new season on the first of each month (UTC). Staff start one by hand with `?mm season new <group>`. A new season keeps each player's mean, raises their uncertainty and starts their 5 placement matches again.
 - **Substitutes:** each slot counts once in its team's strength, as the time-weighted mix of the players who held it. A player who played a share of the match counts for that share of their mean and of their variance, so their rating changes by that share of a full match's change. Under 1% of the match, it doesn't change.
+
+**Leaderboards and ranks:** each rating group has a leaderboard for its current season.
+- **Who is ranked:** only players who have finished this season's 5 placement matches in the group. A player still placing has no rank.
+- **Order:** by displayed rating, decay included, highest first.
+- **Place:** counted from 1. Players with the same displayed rating share a place, and the next place skips as many: 1, 2, 2, 4. Within a tie, players are listed by name, case ignored.
+- **Rank:** a player's place on their group's board, out of everyone ranked there. A player card's `rank` (subspace-foundation/subspace-extensions#516) is this place.
+- **When it changes:** the board is worked out from the ratings in memory, never by a query to the store, and only when someone asks for it. It is worked out again at the next ask after a rated match ends or a season starts, and after a minute, so decay, which lowers displayed ratings slowly, shows within a minute.
+- `?mm top <group> [<page>]` lists it, 10 lines a page: place, name, rating and the season's record. `?mm rating [<name>] [<group>]` shows a rank beside the rating, or how many placement matches are left.
+
+The leaderboard's order and shared places use ideas and code from Match Engine by Reclamation Labs, under the MIT License. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 **Duel records:** for the match type `duel` (the [Duel](../examples/lua/duel/README.md) mode), each player's record is kept with their ratings.
 - Only rated duels count: played, wins, losses, draws, kills and deaths (the player's own, in the match's arena while they played in it), the best displayed rating after a duel, and the current and best run of wins. A loss or a draw ends a run.
@@ -151,9 +162,10 @@ The way the search chooses entries (the preference order, patience, and going th
 | `?sub [<match>]` | Takes an open slot in a match being played in this arena. |
 | `?requestsub` | Offers your slot to a substitute; you play on until one takes it. |
 | `?duelstats [<name>]` | A player's rated duel record, or yours. |
+| `?mm top <group> [<page>]` | Everyone: a rating group's leaderboard this season, 10 lines a page. |
+| `?mm rating [<name>] [<group>]` | Everyone: a player's rating, rank and record this season in one rating group, or in every queue's; for a player still placing, how many placement matches are left. Staff also see the mean, uncertainty and matches. |
 | `?mm [queues]` | Staff: each queue's size, arena, mode, searchers and matches. |
 | `?mm cancel <match>` | Staff: ends a match, unrated. |
-| `?mm rating <name> [<group>]` | Staff: a player's rating in one rating group, or in every queue's: season, displayed rating or placement, mean, uncertainty and matches. |
 | `?mm season new <group>` | Staff: starts a new season in a rating group. |
 | `?mm hold clear <name>` | Staff: ends a player's holds. |
 
@@ -161,8 +173,8 @@ Other modules may add `?mm` subcommands; `?mm` with an unknown one lists them al
 
 **Permissions:**
 - Like any command, each needs its `cmd_<name>` permission in `conf/groupdef.conf`.
-- `?mm` also needs the `matchmaking_admin` capability. A staff group from `conf/staff.conf` applies only to a player who logged in with their own password, not with a zone password (see [the test zone](test-zone.md#matchmaking)).
-- The sample zone's `groupdef.dir/default` gives every player the player commands, and `groupdef.dir/mod` gives moderators and up `cmd_mm` and `matchmaking_admin`.
+- `?mm top` and `?mm rating` need only `cmd_mm`: reading the board needs no staff capability. The rest of `?mm` also needs the `matchmaking_admin` capability. A staff group from `conf/staff.conf` applies only to a player who logged in with their own password, not with a zone password (see [the test zone](test-zone.md#matchmaking)).
+- The sample zone's `groupdef.dir/default` gives every player the player commands and `cmd_mm` (for `?mm top` and `?mm rating`), and `groupdef.dir/mod` gives moderators and up `matchmaking_admin`.
 
 **Groups searching:** when a group's members change, its searches stop and its members are told. A group can search only in a queue that takes groups, and only if it isn't larger than one team.
 
@@ -196,4 +208,5 @@ The module's interfaces live in `oss_server::modules::matchmaking`. Each one can
 - **`Ratings` and `Holds`** supply ratings and holds; the defaults are the stored ones above. Replace them with `set_ratings` and `set_holds`.
 - **`Matcher`** picks the teams from a queue's free entries, given the queue's name, and may estimate the wait for `QueueView::est_wait`. The default balances ratings, as above; `matcher::FirstCome` picks first come, first served. Set one with `set_matcher`.
 - **`Events`** is told what a client should see: queue, group and match changes, ends and open slots. Add a listener with `add_events`, or `add_events_once` to add one only once per load of the module. Its `quiet` leaves out the module's own chat lines for a player who sees the same another way, such as a matchmaking pack; replies to their commands are still sent.
-- **`register_mm_command`** adds a `?mm` subcommand.
+- **`register_mm_command`** adds a staff `?mm` subcommand (`queues`, `cancel`, `top` and `rating` are the module's own).
+- **`board::leaderboard`** and **`board::rank`** give a rating group's board and a player's rank, as `?mm top` and `?mm rating` show them.
