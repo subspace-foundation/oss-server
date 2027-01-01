@@ -655,9 +655,10 @@ holding the pack see at once. A zone without the module leaves them out of
   after a `set_bots` too), and `set_bots`'s `remove` and `remove_all` never
   touch them.
   The limit checks count only added bots, as `LIST`'s `max` does; when a new
-  bot is placed, a fill bot is taken out to make room for it, in that arena
-  or another, and arenas whose fill bots made room are filled again once
-  every change is in. A fill bot's name still counts as taken.
+  bot is placed where the arena's or the zone's limit is already reached, a
+  fill bot is taken out to make room for it, in that arena or another, and
+  arenas whose fill bots made room are filled again once every change is
+  in. A fill bot's name still counts as taken.
 
 Every change is an event in the zone's public arena log, numbered from 1. The
 zone sends each event to the site as an `arena_event` frame, right after the
