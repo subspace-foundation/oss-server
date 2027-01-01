@@ -34,6 +34,13 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   store) run against a real zone and the features store, through
   `zonelink::serve`, in `tests/zonelink_features_vectors.rs`, which also runs
   `zone_facts.json` as a site reads the zone's `zone_info`.
+- `zone-link/pack-signature-files.json`, with the `fixtures/zone-link/psf-*`
+  bundles and `fixtures/zone-link/look-race-1.2.0.feature.zip` (copied at
+  commit `f271960dfefb6ed9e02d8e833a84d96fa860bb48`, zone-link 0.42.2; the
+  JSON copied again at commit `8dc078c525790d5f3d42c6753ed4e1e514262803`,
+  zone-link 0.47.4, where two cases list features sorted by id): the pack
+  signature files feature ops keep beside the pack archives, run in
+  `tests/zonelink_features_vectors.rs`.
 - `zone-link/answer.json` and `zone-link/arenas.json`, and the
   `fixtures/zone-link/example.owner-*.zip` packs (copied later, at commit
   `0fbc7fdfb886bc908c3c2846fc7f7fb73038bbae`, zone-link 0.4.0): the arena
