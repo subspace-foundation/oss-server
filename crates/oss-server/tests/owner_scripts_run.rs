@@ -87,16 +87,22 @@ impl T {
         w("conf/global.conf", global(ON).as_bytes());
         w(
             "conf/groupdef.conf",
-            b"[default]\ncmd_go\ncmd_dance\n[sysop]\ncmd_go\nzonelink_arenas\ncmd_ownerscripts\ncmd_luastatus\n",
+            b"[default]\ncmd_go\ncmd_dance\n[sysop]\ncmd_go\nzonelink_arenas\ncmd_ownerscripts\ncmd_luastatus\n[smod]\ncmd_ownerscripts\nprivcmd_ownerscripts\n[privop]\ncmd_go\nprivcmd_ownerscripts\n",
         );
-        w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
-        // the operator signs in with a password, so the zone gives them
-        // their group
+        // Duel Mod is staff of duel alone, with the command
+        w(
+            "conf/staff.conf",
+            b"[(global)]\nzone op = sysop\npriv op = privop\n[duel]\nduel mod = smod\n",
+        );
+        // the staff sign in with a password, so the zone gives them their
+        // groups
         w(
             "conf/passwd.conf",
             format!(
-                "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nZone Op = {}\n",
-                oss_server::modules::auth_file::hash_password("Zone Op", "x")
+                "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nZone Op = {}\nDuel Mod = {}\nPriv Op = {}\n",
+                oss_server::modules::auth_file::hash_password("Zone Op", "x"),
+                oss_server::modules::auth_file::hash_password("Duel Mod", "x"),
+                oss_server::modules::auth_file::hash_password("Priv Op", "x")
             )
             .as_bytes(),
         );
@@ -322,6 +328,12 @@ impl T {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.ticks(20);
+        let here = self
+            .zone
+            .players
+            .get(p)
+            .is_some_and(|pl| pl.status == oss_server::player::PlayerStatus::Playing);
+        assert!(here, "{name} is in duel");
         p
     }
 
@@ -331,6 +343,20 @@ impl T {
             kind: chat_type::PUBLIC,
             sound: 0,
             pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(2);
+    }
+
+    /// `p` sends `text` privately to `to`.
+    fn chat_private(&mut self, p: PlayerId, to: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PRIVATE,
+            sound: 0,
+            pid: to.0 as i16,
             text: text.as_bytes().to_vec(),
         })
         .encode(&mut buf);
@@ -1455,6 +1481,143 @@ fn only_staff_may_use_the_operator_switch() {
     t.ticks(oss_server::lua::host::OWNER_CHECK);
     assert!(t.runs("game"), "Alice owns the arena and is not staff");
     assert_eq!(t.state("game"), "running");
+}
+
+/// A group given for one arena covers only that arena: its staff stop and
+/// restart the scripts of the arena they are in, and nothing zone-wide.
+#[test]
+fn an_arenas_own_staff_switch_only_their_arena() {
+    let mut t = T::new();
+    let op = t.join("Zone Op");
+    let m = t.join("Duel Mod");
+    t.set("game", GREET);
+    let refused = |r: &[String]| {
+        r.iter()
+            .any(|l| l.starts_with("That needs ?ownerscripts in your zone-wide group"))
+    };
+
+    // their own arena: off and on
+    let r = says(&mut t, m, "?ownerscripts off duel");
+    assert!(r.iter().any(|l| l.contains("stopped in duel")), "{r:?}");
+    assert!(!t.runs("game"));
+    let r = says(&mut t, m, "?ownerscripts on duel");
+    assert!(
+        r.iter().any(|l| l.contains("may run again in duel")),
+        "{r:?}"
+    );
+    assert!(t.runs("game"));
+
+    // the zone-wide forms, another arena and the listing
+    for c in [
+        "?ownerscripts off",
+        "?ownerscripts on",
+        "?ownerscripts off meadow",
+        "?ownerscripts on meadow",
+        "?ownerscripts",
+    ] {
+        let r = says(&mut t, m, c);
+        assert!(refused(&r), "{c}: {r:?}");
+        assert!(!r.iter().any(|l| l.contains("duel game")), "{c}: {r:?}");
+    }
+    assert!(t.runs("game"), "nothing changed");
+    let r = says(&mut t, op, "?ownerscripts");
+    assert!(
+        r.iter().any(|l| l == "?ownerscripts has stopped none."),
+        "{r:?}"
+    );
+
+    // a zone-wide stop: they can't lift it, not even for their arena
+    says(&mut t, op, "?ownerscripts off meadow");
+    says(&mut t, op, "?ownerscripts off");
+    let r = says(&mut t, m, "?ownerscripts on");
+    assert!(refused(&r), "{r:?}");
+    let r = says(&mut t, m, "?ownerscripts on meadow");
+    assert!(refused(&r), "{r:?}");
+    let r = says(&mut t, m, "?ownerscripts on duel");
+    assert!(
+        r.iter()
+            .any(|l| l.ends_with("the zone-wide stop still holds.")),
+        "{r:?}"
+    );
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"), "the zone-wide stop holds");
+    assert_eq!(t.state("game"), "off");
+    // their own stop of duel, lifted under the zone-wide stop
+    says(&mut t, m, "?ownerscripts off duel");
+    let r = says(&mut t, m, "?ownerscripts on duel");
+    assert!(
+        r.iter().any(|l| l
+            == "?ownerscripts no longer stops duel on its own, but the zone-wide stop still holds."),
+        "{r:?}"
+    );
+    assert!(!t.runs("game"));
+    let r = says(&mut t, op, "?ownerscripts");
+    assert!(
+        r.iter()
+            .any(|l| l == "?ownerscripts has stopped them in every arena."),
+        "{r:?}"
+    );
+    // duel has no stop of its own; meadow's is the zone staff's
+    let r = says(&mut t, op, "?ownerscripts on");
+    assert!(
+        r.iter()
+            .any(|l| l.ends_with("Still stopped one by one: meadow.")),
+        "{r:?}"
+    );
+    assert!(t.runs("game"));
+
+    // sent privately, the same rules hold
+    t.texts(m);
+    t.chat_private(m, m, "?ownerscripts");
+    let r = t.texts(m);
+    assert!(refused(&r), "{r:?}");
+
+    // a stop zone-wide staff put on duel is theirs to lift
+    says(&mut t, op, "?ownerscripts off duel");
+    let r = says(&mut t, m, "?ownerscripts on duel");
+    assert!(
+        r.iter().any(|l| l.contains("only they may restart them")),
+        "{r:?}"
+    );
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"));
+    // even one the arena's staff began, once zone-wide staff repeat it
+    says(&mut t, op, "?ownerscripts on duel");
+    assert!(t.runs("game"));
+    says(&mut t, m, "?ownerscripts off duel");
+    let r = says(&mut t, op, "?ownerscripts off duel");
+    assert!(
+        r.iter()
+            .any(|l| l.ends_with("now only zone-wide staff may restart them.")),
+        "{r:?}"
+    );
+    let r = says(&mut t, m, "?ownerscripts on duel");
+    assert!(
+        r.iter().any(|l| l.contains("only they may restart them")),
+        "{r:?}"
+    );
+    // and zone-wide staff lift one the arena's staff set
+    says(&mut t, op, "?ownerscripts on duel");
+    says(&mut t, m, "?ownerscripts off duel");
+    let r = says(&mut t, op, "?ownerscripts on duel");
+    assert!(
+        r.iter().any(|l| l.contains("may run again in duel")),
+        "{r:?}"
+    );
+    assert!(t.runs("game"));
+}
+
+/// The capability is the one for how the command was sent: a zone-wide
+/// group holding only `privcmd_ownerscripts` lists them when sent privately.
+#[test]
+fn the_switch_checks_the_capability_for_how_it_was_sent() {
+    let mut t = T::new();
+    let p = t.join("Priv Op");
+    t.set("game", GREET);
+    t.texts(p);
+    t.chat_private(p, p, "?ownerscripts");
+    let r = t.texts(p);
+    assert!(r.iter().any(|l| l == "duel game: running"), "{r:?}");
 }
 
 #[test]

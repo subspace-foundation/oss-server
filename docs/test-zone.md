@@ -270,7 +270,9 @@ linked to a site.
   oss-server doesn't offer yet; put in the settings you want owners to change.
 - **To stop owner scripts at once,** staff with `cmd_ownerscripts` (`smod` and above in the
   bundled zone) type `?ownerscripts off`, or `?ownerscripts off <arena>` for one arena. That
-  lasts until `?ownerscripts on` or a restart. `?ownerscripts` lists them.
+  lasts until `?ownerscripts on` or a restart. `?ownerscripts` lists them. The zone-wide forms
+  need a zone-wide group; an arena's own staff may stop only the arena they are in, and never
+  lift a stop that zone-wide staff set.
 - **To keep them off,** set `OwnerScripts = off`, or take `scripts` off `OwnerWrites`. The zone
   reads `global.conf` again when it changes, and stops them without a restart.
 - To turn owner writes off altogether, empty `OwnerWrites`, or put `;` before `arenaown` in

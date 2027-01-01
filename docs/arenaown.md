@@ -898,8 +898,17 @@ or have its scripts disabled.
   site needs nothing new. `zone_info`'s `owner_scripts` still gives the
   configuration's value, since writes are still taken.
 - **Who may.** It needs the capability `cmd_ownerscripts`, which the
-  bundled zone gives `smod` and above (`conf/groupdef.dir/smod`). Each
-  change is logged, with who made it.
+  bundled zone gives `smod` and above (`conf/groupdef.dir/smod`). **The
+  zone-wide forms need a zone-wide group:** `?ownerscripts off`, `on`, an
+  arena other than the one the player is in, and the listing need the
+  capability in the player's zone-wide group (or a group for this session
+  alone). A group that counts only in one arena (the staff list's for
+  it, or the owner's or a co-moderator's group its record gives, if the
+  operator gave those the capability) covers only that arena: its staff
+  may use `?ownerscripts off <arena>` and `?ownerscripts on <arena>` for
+  the arena they are in. That never lifts a zone-wide stop, nor an arena's
+  stop that zone-wide staff set or repeated: only zone-wide staff lift
+  those. Each change is logged, with who made it.
 - An arena is named as the game names it (`duel`, `duel2`, `0`), and a
   name that isn't one is refused. An arena may be stopped before it runs.
   It stops that arena only: the public arenas share their scripts, so

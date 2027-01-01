@@ -22,7 +22,9 @@ notes on GitHub cover what is listed under its version here.
   `?ownerscripts off [arena]` until `?ownerscripts on [arena]` or a
   restart, and list them with `?ownerscripts`; `?luastatus` lists an
   arena's. The bundled zone gives `cmd_ownerscripts` to `smod` and
-  above.
+  above; the zone-wide forms need a zone-wide group, and an arena's own
+  staff stop only the arena they are in, never lifting a zone-wide
+  staff's stop.
   `OwnerScripts` stays `off` by default; to keep owner scripts off for
   good, leave it `off`. See docs/arenaown.md#running and
   docs/arenaown.md#stopping-them.
