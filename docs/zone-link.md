@@ -278,8 +278,11 @@ through the same fetch, signature and journal as any bundle:
   would show the same under any pack's name. `[Rpg] EntryFlag` reads a
   bare name as the first pack's flag, and `<pack>/<flag>` as that pack's,
   for any pack the arena runs (at that pack's own scope), as quest
-  conditions name it. Quest grants
-  still go by the first pack (oss-server#653).
+  conditions name it. A title or look a quest grants is its own pack's
+  reward of that id, whichever pack the quest is in. A banner named by a
+  bare key still resolves against the first pack's rewards
+  (subspace-extensions#497); one named `<banner pack>/<key>` is that
+  banner pack's, as before.
   Results the first pack kept for another pack's quests, before each pack
   kept its own, move to that pack only if it has none of its own there;
   record times kept in any pack's quest state are folded into the zone's
