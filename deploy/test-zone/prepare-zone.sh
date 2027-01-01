@@ -40,6 +40,14 @@
 #                              at /play/api/ (and webstatus in conf/modules.conf)
 #   [WebStatus] ChatBridge     1: the page can talk through /play/api/chat/ws, from
 #                              its own host only
+#   [Arenas] OwnerWrites       settings, scripts, timers: owners (and staff) change
+#                              their arenas' settings, scripts and timers from a site
+#   [Arenas] OwnerScripts      on: owner scripts run (?ownerscripts off stops them
+#                              until a restart; set this to off to keep them off)
+#   [Arenas] OwnerSettings     a short list to try: Ship1:InitialSpeed, Flag:FlagDropOnDeath,
+#                              Soccer:Mode (oss-server doesn't offer `all` yet)
+# and it loads the arenaown module (in conf/modules.conf), which owner settings,
+# scripts and timers need;
 # and, with --ship-visual, in arenas/(default)/arena.conf:
 #   [ShipVisual] <Ship>Radius/<Ship>Sheet, and [<Ship>] Radius when 255 or less
 set -euo pipefail
@@ -164,9 +172,22 @@ set_key "$conf" Extensions Compress 1
 # on loopback; Caddy serves it at /play/api/ (see docs/webstatus.md)
 set_key "$conf" WebStatus Listen 127.0.0.1:5480
 set_key "$conf" WebStatus ChatBridge 1
+# owner settings, scripts and timers on, to try them (see docs/arenaown.md and
+# docs/test-zone.md); a real zone chooses its own
+set_key "$conf" Arenas OwnerWrites "settings, scripts, timers"
+set_key "$conf" Arenas OwnerScripts on
+set_key "$conf" Arenas OwnerSettings "Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
 modules=$zone/conf/modules.conf
 [ -f "$modules" ] || die "oss-server --init-zone wrote no $modules"
 grep -qx 'webstatus' "$modules" || printf '\n;; prepare-zone.sh: the browser page reads this at /play/api/\nwebstatus\n' >>"$modules"
+# arenaown: loaded where the bundled zone has it commented out, else added
+if ! grep -qx 'arenaown' "$modules"; then
+	if grep -qx '; arenaown' "$modules"; then
+		sed 's/^; arenaown$/arenaown/' "$modules" >"$modules.tmp" && mv "$modules.tmp" "$modules"
+	else
+		printf '\n;; prepare-zone.sh: owner settings, scripts and timers need this\narenaown\n' >>"$modules"
+	fi
+fi
 
 arena_conf="$zone/arenas/(default)/arena.conf"
 for v in "${visuals[@]+"${visuals[@]}"}"; do

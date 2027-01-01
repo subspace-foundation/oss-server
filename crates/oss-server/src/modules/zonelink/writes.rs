@@ -791,6 +791,12 @@ pub trait OwnerWorld: ArenaWorld {
     fn runs_scripts(&mut self) -> bool {
         false
     }
+    /// Whether the zone's operator holds the arena's owner scripts stopped
+    /// for now (`?ownerscripts`): they report `off`, as when the
+    /// configuration turns owner scripts off.
+    fn scripts_switched_off(&mut self, _arena: &str) -> bool {
+        false
+    }
     /// The arena's owner timers (0.32.0); an error when they can't be read
     /// now.
     fn timers(&mut self, _arena: &str) -> Result<Vec<super::timers::Timer>, String> {
@@ -1532,7 +1538,7 @@ pub fn scripts_json(
     name: &str,
 ) -> Result<Value, ErrorObj> {
     let s = scripts_to_read(world, name)?;
-    let on = policy.scripts_on();
+    let on = policy.scripts_on() && !world.scripts_switched_off(name);
     let runs = scripts_run(world, on, book.owner_record(name), name);
     Ok(json!({
         "arena": name,
@@ -1557,7 +1563,7 @@ fn script_read(
             let s = scripts_to_read(world, name)?;
             let script = a.script.as_deref().unwrap_or_default();
             let x = s.get(script).ok_or_else(no_such_script)?;
-            let on = policy.scripts_on();
+            let on = policy.scripts_on() && !world.scripts_switched_off(name);
             let runs = scripts_run(world, on, book.owner_record(name), name);
             Ok(json!({
                 "arena": name,
@@ -2306,7 +2312,7 @@ fn script_change(
     use super::scripts::{Script, sha256};
     let name = plan.arena.as_str();
     let mut s = read_scripts(world, name)?;
-    let on = plan.scripts_on;
+    let on = plan.scripts_on && !world.scripts_switched_off(name);
     // the record is active here, or the arena is a zone arena
     let runs = on && world.runs_scripts() && world.arena_live(name);
     let one = |s: &super::scripts::Scripts, script: &str| -> Result<Value, ErrorObj> {

@@ -181,6 +181,13 @@ pub struct ArenaNpcs {
     pub empty_since: Option<Ticks>,
     /// Each living NPC's damage taken, by player pid.
     pub damage: BTreeMap<usize, BTreeMap<i64, i64>>,
+    /// The players spectating now, by pid, as last fed.
+    pub spectating: BTreeSet<i64>,
+    /// For each living NPC, the players who went into spectator mode or left
+    /// the arena during its life and have not hit it again since, by pid:
+    /// they get no share of its kill (#688). Their damage to it is kept here,
+    /// with their name, for their return: a hit on it from a ship.
+    pub forfeit: BTreeMap<usize, BTreeMap<i64, Forfeit>>,
     /// Its emits so far.
     pub emits: EmitCounts,
     /// Each living NPC's id and position, from its events.
@@ -944,6 +951,8 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         players: BTreeSet::new(),
         empty_since: None,
         damage: BTreeMap::new(),
+        spectating: BTreeSet::new(),
+        forfeit: BTreeMap::new(),
         emits: EmitCounts::default(),
         at: BTreeMap::new(),
         tap: None,
@@ -999,6 +1008,13 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
             (i64::from(p.pos.x), i64::from(p.pos.y)),
             (i64::from(p.pos.xspeed), i64::from(p.pos.yspeed)),
         );
+        if p.ship.is_spec() {
+            if st.spectating.insert(pid) {
+                went_away(st, pid, &p.name);
+            }
+        } else {
+            st.spectating.remove(&pid);
+        }
         // read from the zone first: the engine call reads nothing else
         let state = PlayerState {
             name: p.name.clone(),
@@ -1012,12 +1028,92 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
         };
         st.world.run(|eng| eng.set_player(pid, state));
     }
+    st.spectating.retain(|pid| now.contains(pid));
     for gone in st.players.difference(&now) {
         st.world.run(|eng| eng.remove_player(*gone));
         st.estimates.forget(*gone);
         st.estimated.remove(gone);
     }
     st.players = now;
+}
+
+/// A share of a living NPC's kill that a player gave up by going away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forfeit {
+    /// The player's name when they went: a player given their id later is
+    /// not them.
+    pub name: String,
+    /// Their damage to the NPC, out of its tally while they are away.
+    pub damage: i64,
+}
+
+/// Player `pid`, named `name`, went away from the arena's NPCs: into
+/// spectator mode (out of the NPC world, npc 0.35.0) or out of the arena
+/// (#688). Their damage comes out of the tally of every living NPC they
+/// hurt, so no kill is credited to them for it, and they get no share of
+/// those NPCs' kills, which the engine still counts them in, until they hit
+/// that NPC again from a ship ([`back_in`]). An NPC they never hurt is not
+/// marked: a player given their id later loses nothing of it.
+pub(super) fn went_away(st: &mut ArenaNpcs, pid: i64, name: &str) {
+    for (&n, by) in &mut st.damage {
+        // only an NPC they hurt: one who passed by or watched marks nothing,
+        // so a player given their id later loses no share of it
+        let Some(damage) = by.remove(&pid).filter(|&d| d > 0) else {
+            continue;
+        };
+        let f = st
+            .forfeit
+            .entry(n)
+            .or_default()
+            .entry(pid)
+            .or_insert_with(|| Forfeit {
+                name: name.to_owned(),
+                damage: 0,
+            });
+        if f.name.eq_ignore_ascii_case(name) {
+            f.damage = f.damage.saturating_add(damage);
+        }
+    }
+}
+
+/// A hit of `amount` on NPC `n` from player `pid`, on a ship (a spectator's
+/// hit does nothing in the engine): if they gave up their share of `n` by
+/// going away, it is theirs again, with the damage they had done, so their
+/// tally, their credit and the share their loot window shows are what the
+/// engine pays on. A player given a leaver's id is not the leaver: their
+/// hits count for credit, but the leaver's forfeit stands, so they never get
+/// the leaver's share.
+fn back_in(zone: &Zone, st: &mut ArenaNpcs, n: usize, pid: i64, amount: i64) {
+    if amount <= 0 {
+        return;
+    }
+    let Some(by) = st.forfeit.get_mut(&n) else {
+        return;
+    };
+    let name = u16::try_from(pid)
+        .ok()
+        .and_then(|id| zone.players.get(PlayerId(id)))
+        .map(|p| p.name.as_str());
+    if by
+        .get(&pid)
+        .is_none_or(|f| !name.is_some_and(|name| f.name.eq_ignore_ascii_case(name)))
+    {
+        return;
+    }
+    if let Some(f) = by.remove(&pid)
+        && f.damage > 0
+    {
+        let d = st.damage.entry(n).or_default().entry(pid).or_default();
+        *d = d.saturating_add(f.damage);
+    }
+}
+
+/// Whether the engine's `xp` or `loot` event `ev` of NPC `n`'s kill is for a
+/// player who forfeited their share of it ([`went_away`]).
+fn forfeited(st: &ArenaNpcs, n: usize, ev: &oss_npc::engine::Event) -> bool {
+    ev.get("pid")
+        .as_int()
+        .is_some_and(|pid| st.forfeit.get(&n).is_some_and(|f| f.contains_key(&pid)))
 }
 
 /// Flies the shots an NPC just sent in the arena's copy, for the hit
@@ -1187,7 +1283,14 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
                     players::end(zone, &f);
                 }
             }
-            ("hit", Some(_)) => outputs::hit(&mut st.damage, &ev),
+            ("hit", Some(n)) => {
+                outputs::hit(&mut st.damage, &ev);
+                if let (Some(pid), Some(amount)) =
+                    (ev.get("pid").as_int(), ev.get("amount").as_int())
+                {
+                    back_in(zone, st, n, pid, amount);
+                }
+            }
             ("emit", Some(n)) => {
                 if let Some(f) = st.fakes.get_mut(&n) {
                     let shots = outputs::emit(zone, f, &ev, &mut st.emits);
@@ -1200,6 +1303,9 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
                         .unwrap_or(0);
                 }
             }
+            ("xp", Some(n))
+                if ev.get("reason").as_str() == Some("kill") && forfeited(st, n, &ev) => {}
+            ("loot", Some(n)) if forfeited(st, n, &ev) => {}
             ("xp", Some(n)) if ev.get("reason").as_str() == Some("kill") => spoils.xp(n, &ev),
             ("loot", Some(n)) => spoils.loot(n, &ev),
             ("bark", Some(_)) if !dialogue::bark_allowed(zone, arena) => {}
@@ -1231,6 +1337,14 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
             _ => {}
         }
     }
+    // a kill's shares come in its tick; an NPC gone by its end forfeits no more
+    let ArenaNpcs {
+        forfeit,
+        at,
+        damage,
+        ..
+    } = &mut *st;
+    forfeit.retain(|n, _| at.contains_key(n) || damage.contains_key(n));
     send_motion(zone, st, t, &warped);
     quest::hp_changes(zone, arena, st, &hp_changed);
     rpg::settle(zone, arena, spoils);
@@ -1281,6 +1395,7 @@ fn on_spawn(
         players::end(zone, &old);
     }
     st.damage.remove(&n);
+    st.forfeit.remove(&n);
     st.at.remove(&n);
     let Some(def) = id.and_then(|id| st.defs.get(id)).cloned() else {
         // no body to show
@@ -1332,6 +1447,8 @@ pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
     music::gone(zone, st, n);
     encounter::lift(zone, st, n);
     st.at.remove(&n);
+    st.damage.remove(&n);
+    st.forfeit.remove(&n);
     st.quest_spawns.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
         dialogue::npc_gone(zone, f.body);
@@ -1718,6 +1835,165 @@ mod spectators {
 
     fn npc(st: &ArenaNpcs, key: &str) -> J {
         st.world.run(|eng| eng.summary()).unwrap_or_default()[0][key].clone()
+    }
+
+    #[test]
+    fn going_into_spectator_mode_clears_the_tally_and_passes_the_credit_over() {
+        let (mut zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        st.world
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
+            .expect("spawned");
+        feed_players(&zone, arena, &mut st);
+        st.damage.insert(0, BTreeMap::from([(pid, 50)]));
+        assert_eq!(
+            outputs::credit(&zone, arena, st.damage.get(&0), Some(pid)),
+            Some(id),
+            "on a ship: theirs"
+        );
+
+        set_ship(&mut zone, id, 8);
+        feed_players(&zone, arena, &mut st);
+        assert_eq!(st.damage.get(&0), Some(&BTreeMap::new()), "tally cleared");
+        assert_eq!(
+            st.forfeit[&0].get(&pid),
+            Some(&Forfeit {
+                name: "Pilot".into(),
+                damage: 50
+            }),
+            "no share of the kill; the damage kept for their return"
+        );
+        assert_eq!(
+            outputs::credit(&zone, arena, Some(&BTreeMap::from([(pid, 50)])), Some(pid)),
+            None,
+            "a spectator is passed over, as the top damage and as the killer"
+        );
+
+        set_ship(&mut zone, id, 0);
+        feed_players(&zone, arena, &mut st);
+        assert!(
+            st.forfeit[&0].contains_key(&pid),
+            "a ship alone lifts nothing"
+        );
+        back_in(&zone, &mut st, 0, pid, 0);
+        assert!(st.forfeit[&0].contains_key(&pid), "nor a hit of no damage");
+        st.damage.get_mut(&0).expect("tally").insert(pid, 5);
+        back_in(&zone, &mut st, 0, pid, 5);
+        assert!(!st.forfeit[&0].contains_key(&pid), "a hit from a ship does");
+        assert_eq!(st.damage[&0][&pid], 55, "their damage from before, back");
+        assert_eq!(
+            outputs::credit(&zone, arena, st.damage.get(&0), Some(pid)),
+            Some(id),
+            "back on a ship: theirs again"
+        );
+    }
+
+    #[test]
+    fn a_forfeit_is_not_lifted_by_another_given_the_id() {
+        let (mut zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        st.world
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
+            .expect("spawned");
+        feed_players(&zone, arena, &mut st);
+        st.damage.insert(0, BTreeMap::from([(pid, 50)]));
+        went_away(&mut st, pid, "Pilot");
+        zone.players.get_mut(id).expect("player").name = "Other".into();
+        st.damage.get_mut(&0).expect("tally").insert(pid, 5);
+        back_in(&zone, &mut st, 0, pid, 5);
+        assert!(
+            st.forfeit[&0].contains_key(&pid),
+            "the leaver's forfeit stands"
+        );
+        assert_eq!(st.damage[&0][&pid], 5, "only their own damage counts");
+    }
+
+    #[test]
+    fn leaving_the_arena_forgets_spectating_and_forfeits_the_share() {
+        let (mut zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        st.world
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
+            .expect("spawned");
+        set_ship(&mut zone, id, 8);
+        feed_players(&zone, arena, &mut st);
+        assert!(st.spectating.contains(&pid));
+        st.forfeit.clear();
+        st.damage.insert(0, BTreeMap::from([(pid, 40)]));
+        let mut npcs = super::super::Npcs::default();
+        npcs.arenas.insert(arena, st);
+        super::super::remove_player(&mut npcs, id, "Pilot");
+        let st = &npcs.arenas[&arena];
+        assert!(!st.spectating.contains(&pid), "spectating forgotten");
+        assert!(!st.players.contains(&pid), "out of the world");
+        assert_eq!(st.damage[&0].get(&pid), None, "out of the tally");
+        assert_eq!(
+            st.forfeit[&0].get(&pid),
+            Some(&Forfeit {
+                name: "Pilot".into(),
+                damage: 40
+            }),
+            "their share forfeited, their damage kept for a return"
+        );
+    }
+
+    #[test]
+    fn going_away_without_having_hurt_an_npc_marks_nothing() {
+        let (mut zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        st.world
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
+            .expect("spawned");
+        feed_players(&zone, arena, &mut st);
+        st.damage.insert(0, BTreeMap::from([(pid + 1, 30)]));
+        set_ship(&mut zone, id, 8);
+        feed_players(&zone, arena, &mut st);
+        assert!(st.forfeit.is_empty(), "spectating: {:?}", st.forfeit);
+        let mut npcs = super::super::Npcs::default();
+        npcs.arenas.insert(arena, st);
+        super::super::remove_player(&mut npcs, id, "Pilot");
+        assert!(npcs.arenas[&arena].forfeit.is_empty(), "leaving");
+    }
+
+    #[test]
+    fn a_forfeit_is_lifted_by_its_player_whatever_the_case_of_the_name() {
+        let (mut zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        feed_players(&zone, arena, &mut st);
+        st.damage.insert(0, BTreeMap::from([(pid, 50)]));
+        went_away(&mut st, pid, "Pilot");
+        zone.players.get_mut(id).expect("player").name = "PILOT".into();
+        back_in(&zone, &mut st, 0, pid, 5);
+        assert!(!st.forfeit[&0].contains_key(&pid), "lifted");
+        assert_eq!(st.damage[&0][&pid], 50, "the damage back");
+    }
+
+    #[test]
+    fn a_despawn_forgets_its_forfeits() {
+        let (zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        let mut zone = zone;
+        st.world
+            .run(|eng| eng.spawn("p", (168, 168), BTreeMap::new()))
+            .flatten()
+            .expect("spawned");
+        feed_players(&zone, arena, &mut st);
+        st.damage.insert(0, BTreeMap::from([(pid, 50)]));
+        went_away(&mut st, pid, "Pilot");
+        assert!(st.forfeit.contains_key(&0));
+        despawn(&mut zone, arena, &mut st, 0);
+        assert!(!st.forfeit.contains_key(&0), "forfeit gone");
+        assert!(!st.damage.contains_key(&0), "tally gone");
     }
 
     #[test]

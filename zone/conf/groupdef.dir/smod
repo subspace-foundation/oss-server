@@ -39,6 +39,12 @@ cmd_grants
 ; packsettings module)
 packsettings
 
+; stop every owner script, or one arena's, until on or a restart, and list
+; them: ?ownerscripts (the lua module; see docs/arenaown.md#stopping-them).
+; The zone-wide forms need a zone-wide group; staff of one arena stop only
+; the arena they are in
+cmd_ownerscripts
+
 cmd_attmod
 
 cmd_moveflag
