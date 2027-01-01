@@ -208,6 +208,12 @@ impl Engine {
         self.script.is_running()
     }
 
+    /// The instructions and wall-clock time the script's calls have taken
+    /// since it was loaded, as the sandbox counts them.
+    pub fn cost(&self) -> (u64, std::time::Duration) {
+        (self.script.instructions(), self.script.cpu_time())
+    }
+
     /// Why the module is not running, if it is not.
     pub fn disabled(&self) -> Option<&Failure> {
         self.script.disabled()
