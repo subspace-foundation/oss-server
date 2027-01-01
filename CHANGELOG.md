@@ -7,6 +7,13 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **A quest's `music` action plays its track** (oss-server#663, pack-cues
+  0.1.0, npc 0.37.2). The zone now grants `pack_cues` to a client that
+  offers it, and a quest's `music` action is sent as a `CUE` (play, music)
+  on the `pack_idx` of the pack whose quest it is, to the players its `to`
+  names who hold that pack and were granted `pack_cues`, at most two a
+  second to a player for one pack. Other clients hear nothing, as before. An NPC's own `[music]` tracks are not played yet.
+
 - **Feature installs keep the pack's signature beside the archive**
   (oss-server#577). A bundle that carries its pack's signature, when it
   verifies, now has it written as `packs/<pack id>-<version>.pack.sig` in
