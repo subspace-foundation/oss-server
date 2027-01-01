@@ -2120,7 +2120,6 @@ fn dispatch_with(
         return Vec::new();
     };
     let now = now_ms(zone);
-    // the NPC view only for an admitted module that may run
     // whether anything is called at all (under `Timers`, an owner script
     // only when its timer is due), and whether the NPC view is needed: for
     // an admitted module that is called

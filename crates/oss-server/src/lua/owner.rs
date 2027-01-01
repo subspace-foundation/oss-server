@@ -272,12 +272,19 @@ struct Writes {
 }
 
 /// Takes `dir` out of the folders being written when dropped, a write that
-/// panicked included, so nothing waits for it for ever.
+/// panicked included, so nothing waits for it for ever; a write that
+/// panicked is recorded as failed, so its changes are written again.
 struct Busy<'a>(&'a Writer, PathBuf);
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        lock(self.0).busy.remove(&self.1);
+        let mut g = lock(self.0);
+        g.busy.remove(&self.1);
+        if std::thread::panicking() {
+            g.failed
+                .insert(self.1.clone(), "the write panicked".to_owned());
+        }
+        drop(g);
         self.0.1.notify_all();
     }
 }
