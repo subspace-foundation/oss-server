@@ -500,6 +500,12 @@ impl H {
     /// A shot of `p`'s landing on NPC `n`.
     fn hit_npc(&mut self, n: usize, p: PlayerId, damage: i64) {
         let a = self.arena();
+        self.hit_in(a, n, p, damage);
+    }
+
+    /// A shot of `p`'s landing on NPC `n` of arena `a`, for when there is
+    /// more than one arena and [`H::arena`] may name another.
+    fn hit_in(&mut self, a: ArenaId, n: usize, p: PlayerId, damage: i64) {
         npc::with(&self.zone, |w| {
             w.arenas
                 .get_mut(&a)
@@ -1172,8 +1178,8 @@ fn a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(how: Away) {
                 h.tick(1);
             }
             assert_ne!(h.zone.players.get(ann).and_then(|p| p.arena), Some(yard));
-            h.hit_npc(0, cy, 2000);
-            h.hit_npc(1, bo, 10000);
+            h.hit_in(yard, 0, cy, 2000);
+            h.hit_in(yard, 1, bo, 10000);
             h.tick(2);
         }
     }
