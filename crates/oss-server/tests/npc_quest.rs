@@ -1813,7 +1813,8 @@ impl H {
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).map(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -1846,8 +1847,8 @@ impl H {
         npc::with(&self.zone, |w| {
             let world = &mut w.arenas.get_mut(&a).expect("a world").world;
             match by {
-                Some(k) => world.hit(n, i64::from(k.0), None, "bullet", 1000),
-                None => world.kill(n, None, KillMode::NoRewards),
+                Some(k) => world.run(|eng| eng.hit(n, i64::from(k.0), None, "bullet", 1000)),
+                None => world.run(|eng| eng.kill(n, None, KillMode::NoRewards)),
             }
         })
         .expect("loaded");
@@ -1856,7 +1857,8 @@ impl H {
         let alive = npc::with(&self.zone, |w| {
             w.arenas.get(&a).is_some_and(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -1874,7 +1876,7 @@ impl H {
         let a = self.arena_of(p);
         npc::with(&self.zone, |w| {
             let world = &mut w.arenas.get_mut(&a).expect("a world").world;
-            world.hit(n, i64::from(by.0), None, "bullet", damage)
+            world.run(|eng| eng.hit(n, i64::from(by.0), None, "bullet", damage))
         })
         .expect("loaded");
         self.tick(5);
@@ -2487,7 +2489,7 @@ fn completing_in_the_tick_of_leaving_is_stored_as_done() {
             .get_mut(&a)
             .expect("a world")
             .world
-            .hit(n, i64::from(p.0), None, "bullet", 1000)
+            .run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", 1000))
     })
     .expect("loaded");
     quest::leave(&mut h.zone, a, p);
@@ -2778,7 +2780,7 @@ fn a_pid_given_back_in_the_tick_it_left_gets_nothing_of_the_leavers() {
             .get_mut(&a)
             .expect("a world")
             .world
-            .hit(n, i64::from(p.0), None, "bullet", 1000)
+            .run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", 1000))
     })
     .expect("loaded");
     quest::leave(&mut h.zone, a, p);
@@ -3169,7 +3171,7 @@ fn a_death_counts_after_a_health_too_small_for_the_engine_to_read() {
     npc::with(&h.zone, |w| {
         let world = &mut w.arenas.get_mut(&a).expect("a world").world;
         for damage in [1_000_000; 9].into_iter().chain([999_997]) {
-            world.hit(hulks[1], i64::from(p.0), None, "bullet", damage);
+            world.run(|eng| eng.hit(hulks[1], i64::from(p.0), None, "bullet", damage));
         }
     })
     .expect("loaded");
@@ -3261,7 +3263,7 @@ fn a_wall_clock_put_in_after_the_real_clock_was_read_is_honoured() {
             .get_mut(&a)
             .expect("a world")
             .world
-            .hit(n, i64::from(p.0), None, "bullet", 1000)
+            .run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", 1000))
     })
     .expect("loaded");
     quest::leave(&mut h.zone, a, p);
@@ -4877,7 +4879,8 @@ impl H {
         npc::with(&self.zone, |w| {
             w.arenas.get(&a).and_then(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -4933,7 +4936,9 @@ fn a_near_npc_spawned_again_after_its_death_is_centred_on_where_it_is() {
     // a buoy again, elsewhere; the engine held the id dead after the death
     npc::with(&h.zone, |w| {
         let world = &mut w.arenas.get_mut(&a).expect("a world").world;
-        world.spawn("buoy", (8800, 8300), BTreeMap::new())
+        world
+            .run(|eng| eng.spawn("buoy", (8800, 8300), BTreeMap::new()))
+            .flatten()
     })
     .expect("loaded")
     .expect("spawned");
@@ -4966,7 +4971,7 @@ fn a_death_counts_after_another_npc_of_the_id_brings_it_back_by_its_health() {
     // own death
     npc::with(&h.zone, |w| {
         let world = &mut w.arenas.get_mut(&a).expect("a world").world;
-        world.hit(hulks[1], i64::from(p.0), None, "bullet", 1_000_000);
+        world.run(|eng| eng.hit(hulks[1], i64::from(p.0), None, "bullet", 1_000_000));
     })
     .expect("loaded");
     h.tick(5);

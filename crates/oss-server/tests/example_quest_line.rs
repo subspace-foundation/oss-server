@@ -361,7 +361,8 @@ impl H {
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).map(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -385,7 +386,7 @@ impl H {
         let a = self.arena_of(p);
         npc::with(&self.zone, |w| {
             let world = &mut w.arenas.get_mut(&a).expect("a world").world;
-            world.hit(n, i64::from(p.0), None, "bullet", 100_000)
+            world.run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", 100_000))
         })
         .expect("loaded");
         self.tick(5);

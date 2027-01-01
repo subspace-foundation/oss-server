@@ -106,7 +106,11 @@ pub fn on_event(zone: &mut Zone, st: &mut ArenaNpcs, n: usize, ev: &Event) {
                 lift(zone, st, n);
                 let mut segs = Vec::new();
                 for area in ev.get("lock").as_list().into_iter().flatten() {
-                    let rects = st.world.area_tiles(n, area).unwrap_or_default();
+                    let rects = st
+                        .world
+                        .run(|eng| eng.area_tiles(n, area))
+                        .flatten()
+                        .unwrap_or_default();
                     segs.extend(merge_rows(rects).into_iter().flat_map(rect_segments));
                 }
                 add(zone, st, n, Kind::Lock, segs, None);

@@ -874,7 +874,7 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     if !st.hud.views.values().any(|v| v.dirty) {
         return;
     }
-    let summary = st.world.summary();
+    let summary = st.world.run(|eng| eng.summary()).unwrap_or_default();
     let hp: BTreeMap<usize, (i64, i64)> = summary
         .as_array()
         .into_iter()

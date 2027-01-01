@@ -494,7 +494,8 @@ impl H {
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).map(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -513,13 +514,11 @@ impl H {
     fn hit(&mut self, p: PlayerId, n: usize, damage: i64) {
         let a = self.arena_of(p);
         npc::with(&self.zone, |w| {
-            w.arenas.get_mut(&a).expect("a world").world.hit(
-                n,
-                i64::from(p.0),
-                None,
-                "bullet",
-                damage,
-            )
+            w.arenas
+                .get_mut(&a)
+                .expect("a world")
+                .world
+                .run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", damage))
         })
         .expect("loaded");
     }
@@ -1695,7 +1694,8 @@ fn bell(settings: &str) -> (Vec<u64>, i64) {
     let hp = npc::with(&h.zone, |w| {
         w.arenas.get(&a).and_then(|st| {
             st.world
-                .summary()
+                .run(|eng| eng.summary())
+                .expect("the world is free")
                 .as_array()
                 .and_then(|s| s.iter().find(|x| x["npc"].as_u64() == Some(n as u64)))
                 .and_then(|x| x["hp_max"].as_i64())

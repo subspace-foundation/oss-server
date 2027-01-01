@@ -510,6 +510,16 @@ pub enum Out {
         /// What to do.
         act: NpcAct,
     },
+    /// `npc.roll_loot` (0.18.0): one drop the engine rolled for a player,
+    /// paid at the next tick if won.
+    NpcLoot {
+        /// Player.
+        pid: u16,
+        /// `<pack_id>/<id>`.
+        table: String,
+        /// The drop.
+        row: super::npc::LootRoll,
+    },
     /// `rpg.grant` (0.10.0): experience for a player.
     RpgGrant {
         /// Player.

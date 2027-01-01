@@ -714,13 +714,11 @@ impl H {
     fn hit(&mut self, n: usize, p: PlayerId, part: Option<&str>, damage: i64) {
         let a = self.arena();
         npc::with(&self.zone, |w| {
-            w.arenas.get_mut(&a).expect("a world").world.hit(
-                n,
-                i64::from(p.0),
-                part,
-                "bullet",
-                damage,
-            )
+            w.arenas
+                .get_mut(&a)
+                .expect("a world")
+                .world
+                .run(|eng| eng.hit(n, i64::from(p.0), part, "bullet", damage))
         })
         .expect("loaded");
     }
@@ -1091,7 +1089,13 @@ fn a_return_state_drops_its_target_and_threat() {
     // it took Ann as its target: only its aggro leads home
     let a = h.arena();
     let state = npc::with(&h.zone, |w| {
-        w.arenas.get(&a).expect("a world").world.summary()[0]["state"].clone()
+        w.arenas
+            .get(&a)
+            .expect("a world")
+            .world
+            .run(|eng| eng.summary())
+            .expect("the world is free")[0]["state"]
+            .clone()
     })
     .expect("loaded");
     assert_eq!(state, "home");

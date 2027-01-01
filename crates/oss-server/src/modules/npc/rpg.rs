@@ -1357,57 +1357,134 @@ pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
             let Some(p) = payee(zone, arena, pid) else {
                 continue;
             };
-            let mut rows = Vec::new();
-            let mut won = Vec::new();
-            for d in earned.drops {
-                let Some(row) = pay(zone, p, &name, &d, &mut points) else {
-                    continue;
-                };
-                if row.won {
-                    won.push((false, describe(&row)));
-                }
-                rows.push(row);
-            }
-            let xp_row = kept.get(&(n, pid)).map(|&xp| LootRow {
-                kind: LootKind::Xp,
-                amount: u32::try_from(xp).unwrap_or(u32::MAX),
-                item: None,
-                roll: None,
-                won: true,
-            });
-            rows.truncate(MAX_LOOT_ROWS - usize::from(xp_row.is_some()));
-            if let Some(x) = xp_row {
-                won.push((true, describe(&x)));
-                rows.push(x);
-            }
-            if rows.is_empty() {
-                continue;
-            }
             let share = kill
                 .tally
                 .get(&pid)
                 .filter(|_| total > 0)
                 .map_or(0, |d| (d.saturating_mul(10_000) / total).clamp(0, 10_000));
-            let loot = Loot {
+            let from = Source {
+                name: &name,
                 unit: dialogue::unit_of(n),
                 share: u16::try_from(share).unwrap_or(0),
-                name: cut(&name, MAX_LOOT_NAME),
-                rows,
             };
-            let by_hud = match hud::loot(zone, p, &loot) {
-                Ok(sent) => sent,
-                Err(e) => {
-                    tracing::warn!(target: "npc", pid = p.0, "loot not shown: {e:?}");
-                    false
-                }
-            };
-            // experience alone is not news: a level-up says so itself
-            if !by_hud && won.iter().any(|(xp, _)| !xp) {
-                let won: Vec<&str> = won.iter().map(|(_, s)| s.as_str()).collect();
-                chat::message(zone, p, &format!("{name}: {}.", won.join(", ")));
-            }
+            let xp = kept.get(&(n, pid)).copied();
+            pay_out(zone, p, &from, earned.drops, xp, &mut points);
         }
     }
+    if points && let Some(st) = zone.iface::<dyn Stats>() {
+        st.send_updates(zone, None);
+    }
+}
+
+/// What loot came from, as its `HUD_LOOT` shows it.
+struct Source<'a> {
+    /// An NPC's name, or a loot table's id.
+    name: &'a str,
+    /// The NPC's unit; `None` for a table.
+    unit: Option<u16>,
+    /// The player's share, in hundredths of a percent.
+    share: u16,
+}
+
+/// Pays `p` the `drops` they won from one source, through the zone's ledger,
+/// and shows what they got as one `HUD_LOOT` (at most 8 rows, the
+/// experience `xp` kept last), or to a player without the HUD, when they won
+/// a drop, a chat line. The first half of [`settle`]'s work for a kill, and
+/// all of a Lua loot roll's ([`pay_roll`]).
+fn pay_out(
+    zone: &mut Zone,
+    p: PlayerId,
+    from: &Source,
+    drops: Vec<Drop>,
+    xp: Option<i64>,
+    points: &mut bool,
+) {
+    let mut rows = Vec::new();
+    let mut won = Vec::new();
+    for d in drops {
+        let Some(row) = pay(zone, p, from.name, &d, points) else {
+            continue;
+        };
+        if row.won {
+            won.push((false, describe(&row)));
+        }
+        rows.push(row);
+    }
+    let xp_row = xp.map(|xp| LootRow {
+        kind: LootKind::Xp,
+        amount: u32::try_from(xp).unwrap_or(u32::MAX),
+        item: None,
+        roll: None,
+        won: true,
+    });
+    rows.truncate(MAX_LOOT_ROWS - usize::from(xp_row.is_some()));
+    if let Some(x) = xp_row {
+        won.push((true, describe(&x)));
+        rows.push(x);
+    }
+    if rows.is_empty() {
+        return;
+    }
+    let loot = Loot {
+        unit: from.unit,
+        share: from.share,
+        name: cut(from.name, MAX_LOOT_NAME),
+        rows,
+    };
+    let by_hud = match hud::loot(zone, p, &loot) {
+        Ok(sent) => sent,
+        Err(e) => {
+            tracing::warn!(target: "npc", pid = p.0, "loot not shown: {e:?}");
+            false
+        }
+    };
+    // experience alone is not news: a level-up says so itself
+    if !by_hud && won.iter().any(|(xp, _)| !xp) {
+        let won: Vec<&str> = won.iter().map(|(_, s)| s.as_str()).collect();
+        chat::message(zone, p, &format!("{}: {}.", from.name, won.join(", ")));
+    }
+}
+
+/// Pays `p` what a Lua `npc.roll_loot` of `table` (`<pack_id>/<id>`) won
+/// them in `arena` (lua-server-api 0.18.0), as a kill's loot is paid
+/// ([`settle`]): the whole share, shown under the table's id. Nothing goes
+/// to a fake player, a bot or a player not in `arena`.
+pub fn pay_roll(
+    zone: &mut Zone,
+    arena: ArenaId,
+    p: PlayerId,
+    table: &str,
+    rows: &[crate::lua::npc::LootRoll],
+) {
+    let Some(p) = payee(zone, arena, i64::from(p.0)) else {
+        return;
+    };
+    let drops = rows
+        .iter()
+        .filter_map(|r| {
+            let kind = match r.kind.as_str() {
+                "points" => LootKind::Points,
+                "credits" => LootKind::Credits,
+                "item" => LootKind::Item,
+                _ => return None,
+            };
+            Some(Drop {
+                kind,
+                amount: r.amount,
+                item: r.item.clone(),
+                roll: r.roll,
+                need: r.need,
+                won: r.won,
+            })
+        })
+        .collect();
+    let from = Source {
+        name: table.rsplit_once('/').map_or(table, |(_, id)| id),
+        unit: None,
+        share: 10_000,
+    };
+    let mut points = false;
+    pay_out(zone, p, &from, drops, None, &mut points);
     if points && let Some(st) = zone.iface::<dyn Stats>() {
         st.send_updates(zone, None);
     }

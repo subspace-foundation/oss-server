@@ -994,13 +994,11 @@ fn no_talk_in_a_fight_and_none_with_a_hostile() {
     // both pilots shoot the sage: it has them in its threat table
     for who in [p, c] {
         npc::with(&h.zone, |n| {
-            n.arenas.get_mut(&a).expect("a world").world.hit(
-                0,
-                i64::from(who.0),
-                None,
-                "bullet",
-                10,
-            );
+            n.arenas
+                .get_mut(&a)
+                .expect("a world")
+                .world
+                .run(|eng| eng.hit(0, i64::from(who.0), None, "bullet", 10));
         });
     }
     h.tick(2);
@@ -1058,11 +1056,11 @@ fn a_window_closes_when_its_npc_dies() {
     one(&h.windows(p), 0);
     let a = h.arena();
     npc::with(&h.zone, |n| {
-        n.arenas.get_mut(&a).expect("a world").world.kill(
-            0,
-            None,
-            oss_npc::engine::KillMode::NoRewards,
-        );
+        n.arenas
+            .get_mut(&a)
+            .expect("a world")
+            .world
+            .run(|eng| eng.kill(0, None, oss_npc::engine::KillMode::NoRewards));
     });
     h.tick(3);
     assert_eq!(h.windows(p), vec![(0, None)]);

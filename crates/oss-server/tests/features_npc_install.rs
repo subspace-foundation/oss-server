@@ -277,7 +277,8 @@ impl H {
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).map_or(0, |st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()

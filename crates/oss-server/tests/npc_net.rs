@@ -226,7 +226,7 @@ impl H {
     fn motion(&self, n: usize) -> Option<Motion> {
         let a = self.arena();
         npc::with(&self.zone, |w| {
-            let m = w.arenas.get(&a)?.world.motion(n)?;
+            let m = w.arenas.get(&a)?.world.run(|eng| eng.motion(n)).flatten()?;
             Some((
                 (m.x.div_euclid(1000), m.y.div_euclid(1000)),
                 (m.vx, m.vy),
@@ -241,11 +241,15 @@ impl H {
         let a = self.arena();
         npc::with(&self.zone, |w| {
             w.arenas.get(&a).and_then(|st| {
-                st.world.summary().as_array().and_then(|all| {
-                    all.iter()
-                        .find(|x| x["npc"].as_u64() == Some(n as u64))
-                        .and_then(|x| x["hp"].as_i64())
-                })
+                st.world
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
+                    .as_array()
+                    .and_then(|all| {
+                        all.iter()
+                            .find(|x| x["npc"].as_u64() == Some(n as u64))
+                            .and_then(|x| x["hp"].as_i64())
+                    })
             })
         })
         .flatten()
@@ -382,13 +386,11 @@ fn a_dead_npc_sends_nothing_more() {
     assert_ne!(h.motion(0).expect("the runner").1, (0, 0), "it is flying");
     let a = h.arena();
     npc::with(&h.zone, |w| {
-        w.arenas.get_mut(&a).expect("a world").world.hit(
-            0,
-            i64::from(viewer.0),
-            None,
-            "bullet",
-            1_000_000,
-        )
+        w.arenas
+            .get_mut(&a)
+            .expect("a world")
+            .world
+            .run(|eng| eng.hit(0, i64::from(viewer.0), None, "bullet", 1_000_000))
     })
     .expect("loaded");
     let mut after = Vec::new();

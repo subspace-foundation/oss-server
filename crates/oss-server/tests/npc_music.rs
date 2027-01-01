@@ -496,13 +496,11 @@ impl H {
     fn hit_npc(&mut self, n: usize, p: PlayerId, damage: i64) {
         let a = self.arena();
         npc::with(&self.zone, |w| {
-            w.arenas.get_mut(&a).expect("a world").world.hit(
-                n,
-                i64::from(p.0),
-                None,
-                "bullet",
-                damage,
-            )
+            w.arenas
+                .get_mut(&a)
+                .expect("a world")
+                .world
+                .run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", damage))
         })
         .expect("loaded");
     }

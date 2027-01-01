@@ -337,7 +337,10 @@ impl H {
         let a = self.arena();
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).and_then(|st| {
-                let s = st.world.summary();
+                let s = st
+                    .world
+                    .run(|eng| eng.summary())
+                    .expect("the world is free");
                 let h = s.as_array()?.first()?.clone();
                 Some((h["x"].as_i64()?, h["y"].as_i64()?))
             })

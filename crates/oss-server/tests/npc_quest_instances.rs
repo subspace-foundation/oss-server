@@ -292,7 +292,8 @@ impl H {
         npc::with(&self.zone, |w| {
             w.arenas.get(&a).map(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -321,7 +322,12 @@ impl H {
 
     fn world(&mut self, a: ArenaId, f: impl FnOnce(&mut oss_npc::engine::World)) {
         npc::with(&self.zone, |w| {
-            f(&mut w.arenas.get_mut(&a).expect("a world").world);
+            w.arenas
+                .get(&a)
+                .expect("a world")
+                .world
+                .run(f)
+                .expect("the world is free");
         })
         .expect("loaded");
         self.tick(5);
