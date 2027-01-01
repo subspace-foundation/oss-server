@@ -405,6 +405,12 @@ impl H {
 
     /// `p` enters arena `name` (the public one when empty) in a ship.
     fn go(&mut self, p: PlayerId, name: &str) {
+        self.ask_go(p, name);
+        self.tick(20);
+    }
+
+    /// `p` asks to go to arena `name`, with no tick after.
+    fn ask_go(&mut self, p: PlayerId, name: &str) {
         let mut buf = Vec::new();
         GoArena {
             ship: 0,
@@ -416,7 +422,6 @@ impl H {
         }
         .encode(&mut buf);
         self.send(p, &buf);
-        self.tick(20);
     }
 
     fn move_to(&mut self, p: PlayerId, (x, y): (i16, i16)) {
@@ -1089,4 +1094,101 @@ fn a_zone_leaver_seen_while_the_worlds_are_taken_is_forgotten_when_they_are_back
     h.ship(bo, 8);
     h.run(5);
     assert_eq!(h.cues(bo), vec![], "forgotten: not a listener of anything");
+}
+
+/// A quest's music, then a newer loop of the encounter that the pace leaves
+/// waiting: that loop replaced the quest's track, so after spectating and
+/// coming back the loop is given back (#686).
+#[test]
+fn a_loop_newer_than_a_quest_s_music_comes_back_after_spectating() {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    h.next_second();
+    h.hit(ann, 2000);
+    h.run(2);
+    h.anthem(ann);
+    assert_eq!(
+        h.cues(ann),
+        vec![lp("two"), play("anthem")],
+        "the pace is full"
+    );
+    h.hit(ann, 2000);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![], "the newer loop waits");
+    h.ship(ann, 8);
+    h.run(2);
+    h.next_second();
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![], "away: the waiting loop is dropped");
+    h.ship(ann, 0);
+    h.keep(ann, IN_YARD);
+    h.run(5);
+    assert_eq!(h.cues(ann), vec![lp("three")], "the loop comes back");
+}
+
+/// How Ann goes away in the tick the quartet's loop becomes due.
+#[derive(Clone, Copy)]
+enum Away {
+    Spectate,
+    Leave,
+}
+
+/// Ann hears the duet (encounter B) and is in the quartet's audience (A).
+/// In one tick Bo defeats the duet, whose `stop` gives way to A's new loop
+/// due for Ann, and Ann goes away, which drops that due loop. Ann would hear
+/// the duet's loop on, so its `stop` goes (#686).
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(how: Away) {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    let cy = h.join("Cy", FULL, IN_YARD);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    h.clear(&[bo, cy]);
+    h.next_second();
+    h.hit_npc(1, ann, 10);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![lp("duet")], "Ann joins the duet");
+    h.next_second();
+    // one tick: the quartet's next phase, the duet's defeat, Ann away
+    let yard = h.arena();
+    match how {
+        Away::Spectate => {
+            h.hit_npc(0, cy, 2000);
+            h.hit_npc(1, bo, 10000);
+            h.ship(ann, 8);
+        }
+        Away::Leave => {
+            // the arena is left a few ticks after the ask, after that
+            // tick's NPC step: the hits go in the next tick's step, the
+            // first that sees Ann gone
+            h.ask_go(ann, "elsewhere");
+            for _ in 0..20 {
+                if h.zone.players.get(ann).and_then(|p| p.arena) != Some(yard) {
+                    break;
+                }
+                h.tick(1);
+            }
+            assert_ne!(h.zone.players.get(ann).and_then(|p| p.arena), Some(yard));
+            h.hit_npc(0, cy, 2000);
+            h.hit_npc(1, bo, 10000);
+            h.tick(2);
+        }
+    }
+    h.next_second();
+    h.run(2);
+    let got = h.cues(ann);
+    assert_eq!(got, vec![stop()], "the duet's stop goes, and no loop");
+}
+
+#[test]
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_spectating_drops_it() {
+    a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(Away::Spectate);
+}
+
+#[test]
+fn a_stop_that_gave_way_to_a_due_loop_goes_when_leaving_drops_it() {
+    a_stop_that_gave_way_to_a_due_loop_goes_when_going_away_drops_it(Away::Leave);
 }
