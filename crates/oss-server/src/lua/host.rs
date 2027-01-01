@@ -217,6 +217,9 @@ struct ZoneLua {
     /// When unknown score groups were last logged (host ms), so it is
     /// logged once a minute while they last.
     score_unknown_told: u64,
+    /// Each folder's resolution at the last clean read of the score groups,
+    /// by folder name and whether it resolved as arenas with no folder do.
+    score_resolved: HashMap<(String, bool), Rc<Resolved>>,
 }
 
 /// The owner scripts of one arena folder, from its `scripts.json`: the
@@ -866,11 +869,14 @@ struct Probe<'a> {
     seen: &'a RefCell<HashMap<PathBuf, Probed>>,
     /// The first path that could not be read.
     failed: &'a RefCell<Option<PathBuf>>,
+    /// Every path this resolution looked at, in order, found or not.
+    looked: RefCell<Vec<PathBuf>>,
 }
 
 impl Probe<'_> {
     /// Whether `path` is a file to read, looking at it the first time.
     fn check(&self, path: &Path) -> bool {
+        self.looked.borrow_mut().push(path.to_owned());
         if let Some(p) = self.seen.borrow().get(path) {
             return matches!(p, Probed::File(_));
         }
@@ -939,6 +945,17 @@ impl crate::config::ConfSource for Probe<'_> {
     }
 }
 
+/// What resolving one folder's `arena.conf` (or the settings of arenas with
+/// no folder) gave at a clean read: its `ScoreGroup`, and every path the
+/// resolution looked at with what was there, a file's bytes or nothing.
+/// Resolution goes only by what it finds at the paths it looks at, so while
+/// each of them holds the same again, it would give the same group, and
+/// [`score_groups`] keeps it without parsing again.
+struct Resolved {
+    looked: Vec<(PathBuf, Option<Rc<Vec<u8>>>)>,
+    group: Option<String>,
+}
+
 /// The base name [`score_groups`] gives the arenas with no folder of their
 /// own, all of them: no arena's base name holds a space.
 const FOLDERLESS: &str = "(no folder)";
@@ -952,12 +969,15 @@ const FOLDERLESS: &str = "(no folder)";
 /// as one, when the settings they resolve to (`conf/arena.conf`,
 /// `arena.conf` or `arenas/(default)/arena.conf`) set a `ScoreGroup`.
 ///
-/// Folders are resolved afresh each time, includes and fallbacks as the
-/// zone's search path has them, so a file that appears, changes or takes
-/// another's place is seen at the next read. An error, with the first path
-/// that could not be read (anything but a file that isn't there), when the
-/// groups are unknown: every arena's points then count as shared until a
-/// clean read.
+/// Folders are resolved each time, includes and fallbacks as the zone's
+/// search path has them, so a file that appears, changes or takes
+/// another's place is seen at the next read. A folder is parsed again only
+/// when a path its last resolution looked at holds something else now
+/// ([`Resolved`]); each path is still looked at, and read, once a read.
+///
+/// An error, with the first path that could not be read (anything but a
+/// file that isn't there), when the groups are unknown: every arena's
+/// points then count as shared until a clean read.
 fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
     let mut groups = ScoreGroups::new();
     for a in zone.arenas.iter() {
@@ -1004,30 +1024,76 @@ fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
         folderless,
         seen: &seen,
         failed: &failed,
+        looked: RefCell::new(Vec::new()),
+    };
+    let known = with_lua(zone, |zl| std::mem::take(&mut zl.score_resolved)).unwrap_or_default();
+    let mut resolved = HashMap::new();
+    // `arena`'s ScoreGroup, resolved as `folderless` says: as before when
+    // every path the last clean resolution looked at holds the same again
+    let mut group_of = |arena: &str, folderless: bool| -> Option<String> {
+        let p = probe(folderless);
+        let key = (arena.to_owned(), folderless);
+        if let Some(prev) = known.get(&key)
+            && prev.looked.iter().all(|(path, was)| {
+                p.check(path);
+                match seen.borrow().get(path) {
+                    Some(Probed::File(now)) => was.as_deref() == Some(now.as_ref()),
+                    Some(Probed::Missing) => was.is_none(),
+                    _ => false,
+                }
+            })
+        {
+            let group = prev.group.clone();
+            resolved.insert(key, prev.clone());
+            return group;
+        }
+        let p = probe(folderless);
+        let cfg = crate::config::ConfigFile::load(&p, Some(arena), "arena.conf");
+        let group = cfg
+            .as_ref()
+            .and_then(|c| c.get("General", "ScoreGroup"))
+            .map(str::to_owned);
+        let looked = p
+            .looked
+            .into_inner()
+            .into_iter()
+            .map(|path| {
+                let was = match seen.borrow().get(&path) {
+                    Some(Probed::File(data)) => Some(data.clone()),
+                    _ => None,
+                };
+                (path, was)
+            })
+            .collect();
+        resolved.insert(
+            key,
+            Rc::new(Resolved {
+                looked,
+                group: group.clone(),
+            }),
+        );
+        group
     };
     for folder in folders {
         // arena names, and so base names, are lower case
         let name = folder.to_ascii_lowercase();
-        let cfg = crate::config::ConfigFile::load(&probe(false), Some(&folder), "arena.conf");
-        let group = cfg
-            .as_ref()
-            .and_then(|c| c.get("General", "ScoreGroup"))
-            .map_or_else(|| name.clone(), str::to_owned);
+        let group = group_of(&folder, false).unwrap_or_else(|| name.clone());
         groups.entry(group).or_default().insert(name);
     }
-    let fallback = crate::config::ConfigFile::load(&probe(true), Some(FOLDERLESS), "arena.conf");
-    if let Some(group) = fallback
-        .as_ref()
-        .and_then(|c| c.get("General", "ScoreGroup"))
-    {
+    if let Some(group) = group_of(FOLDERLESS, true) {
         groups
-            .entry(group.to_owned())
+            .entry(group)
             .or_default()
             .insert(FOLDERLESS.to_owned());
     }
     match failed.into_inner() {
+        // nothing from a read that failed is kept: an unreadable file was
+        // taken for one that isn't there
         Some(path) => Err(path),
-        None => Ok(groups),
+        None => {
+            with_lua(zone, |zl| zl.score_resolved = resolved);
+            Ok(groups)
+        }
     }
 }
 

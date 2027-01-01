@@ -910,6 +910,20 @@ fn score_groups_follow_the_search_path_and_fail_closed() {
     t.next_second();
     assert!(added(&mut t), "read again");
 
+    // an arena.conf that is a link to itself: looking at it is an error
+    // other than not-found
+    #[cfg(unix)]
+    {
+        mkdir(&t, "arenas/other");
+        std::os::unix::fs::symlink("arena.conf", t.dir.join("arenas/other/arena.conf"))
+            .expect("link");
+        t.next_second();
+        assert!(!added(&mut t), "an arena.conf that links to itself");
+        rm(&t, "arenas/other");
+        t.next_second();
+        assert!(added(&mut t), "read again");
+    }
+
     // an arena.conf too large to read
     let mut big = b"[General]\n".to_vec();
     big.resize((1 << 20) + 1, b';');
@@ -955,6 +969,12 @@ fn score_groups_follow_the_search_path_and_fail_closed() {
     t.next_second();
     assert!(!added(&mut t), "conf/arena.conf");
     rm_file(&t, "conf/arena.conf");
+    t.next_second();
+    assert!(added(&mut t), "without it");
+    write(&t.dir, "arena.conf", duel);
+    t.next_second();
+    assert!(!added(&mut t), "./arena.conf");
+    rm_file(&t, "arena.conf");
     t.next_second();
     assert!(added(&mut t), "without it");
 
