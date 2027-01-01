@@ -168,7 +168,8 @@ pub struct RatingMatcher {
     /// The largest gap in average displayed rating between the strongest
     /// and weakest team, before anyone has waited.
     pub gap: f64,
-    /// How much the allowed gap widens each second the oldest entry waits.
+    /// How much the allowed gap widens each second the match's longest-waiting
+    /// entry has waited.
     pub gap_per_second: f64,
     /// Seconds after which an entry is out of patience: it goes in the next
     /// match that can include it, ahead of every other preference.
@@ -642,7 +643,8 @@ pub const SNAPSHOT_STEPS: usize = 2 * PICK_STEPS;
 const SPLITS_A_LEVEL: usize = 8;
 
 /// What a match is judged by, fixed when its search starts: how wide a gap
-/// each entry allows as the oldest in a match, and who is out of patience.
+/// each entry allows as the longest-waiting entry of a match, and who is out
+/// of patience.
 #[derive(Debug, Clone, PartialEq)]
 struct Rule {
     /// The allowed gap for a match whose longest-waiting entry is at each
@@ -2053,5 +2055,81 @@ mod tests {
             compared += 1;
         }
         assert!(compared > 300, "{compared}");
+    }
+
+    /// A queue whose search takes several picks: the odd player first (no
+    /// even 3v3 holds them) and 30 even ones behind, for 3v3 at gap 0.
+    fn a_long_search_queue(since: u64) -> (Vec<Waiting>, Vec<Vec<Option<u16>>>) {
+        let waiting: Vec<Waiting> = (0..31u16)
+            .map(|i| Waiting {
+                players: vec![PlayerId(100 + i)],
+                since: Ticks(since + u64::from(i)),
+            })
+            .collect();
+        let ratings = (0..31u16)
+            .map(|i| vec![Some(if i == 0 { 1001 } else { 2 * (300 + 17 * i) })])
+            .collect();
+        (waiting, ratings)
+    }
+
+    /// Makes the queue's search in progress count as having spent `steps`,
+    /// as if it had run that long, without ending the level it is in.
+    fn spend(m: &RatingMatcher, queue: &str, steps: usize) {
+        let mut paused = m.paused.lock().unwrap();
+        let s = &mut paused.get_mut(queue).unwrap().search;
+        let more = steps - s.spent;
+        s.spent += more;
+        s.level_from += more;
+    }
+
+    /// A player who joins waits for the search in progress, until it has run
+    /// SNAPSHOT_STEPS: then it gives way to a search with them.
+    #[test]
+    fn a_long_search_gives_way_to_newcomers_after_its_snapshot_steps() {
+        let second = crate::time::TICKS_PER_SECOND;
+        for (spent, gives_way) in [(SNAPSHOT_STEPS - 1, false), (SNAPSHOT_STEPS, true)] {
+            let m = RatingMatcher::new(0.0, 0.0);
+            let (mut waiting, mut ratings) = a_long_search_queue(0);
+            let now = Ticks(10 * second);
+            assert_eq!(m.pick(now, "q", 2, 3, &waiting, &ratings), None);
+            spend(&m, "q", spent);
+            waiting.push(Waiting {
+                players: vec![PlayerId(999)],
+                since: Ticks(now.0),
+            });
+            ratings.push(vec![Some(700)]);
+            assert_eq!(
+                m.pick(Ticks(now.0 + second), "q", 2, 3, &waiting, &ratings),
+                None,
+                "neither search is done yet"
+            );
+            let of = paused_players(&m, "q").unwrap();
+            assert_eq!(of.contains(&PlayerId(999)), gives_way, "spent {spent}");
+            assert_eq!(of.len(), if gives_way { 32 } else { 31 });
+        }
+    }
+
+    /// An entry that runs out of patience during a search counts from the
+    /// next one: the search in progress gives way after SNAPSHOT_STEPS.
+    #[test]
+    fn a_long_search_gives_way_to_entries_out_of_patience_after_its_snapshot_steps() {
+        let second = crate::time::TICKS_PER_SECOND;
+        for (spent, gives_way) in [(SNAPSHOT_STEPS - 1, false), (SNAPSHOT_STEPS, true)] {
+            let m = RatingMatcher::new(0.0, 0.0).with_patience(60);
+            let (waiting, ratings) = a_long_search_queue(0);
+            assert_eq!(
+                m.pick(Ticks(30 * second), "q", 2, 3, &waiting, &ratings),
+                None
+            );
+            assert_eq!(m.paused.lock().unwrap()["q"].search.rule.patient, 0);
+            spend(&m, "q", spent);
+            // a minute later everyone is out of patience
+            assert_eq!(
+                m.pick(Ticks(90 * second), "q", 2, 3, &waiting, &ratings),
+                None
+            );
+            let patient = m.paused.lock().unwrap()["q"].search.rule.patient;
+            assert_eq!(patient > 0, gives_way, "spent {spent}: {patient}");
+        }
     }
 }

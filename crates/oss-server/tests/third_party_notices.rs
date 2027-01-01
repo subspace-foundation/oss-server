@@ -100,3 +100,36 @@ fn every_download_gets_the_notices_file() {
         "and each archive is checked again as it is staged"
     );
 }
+
+#[test]
+fn the_container_image_gets_the_licence_and_the_notices_file() {
+    let dockerfile = read(&root().join("Dockerfile"));
+    let runtime = dockerfile.split("\nFROM ").last().expect("a runtime stage");
+    assert!(
+        runtime.starts_with("${RUNTIME_IMAGE} AS runtime"),
+        "the last stage is the runtime image"
+    );
+    let copied = runtime.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.first() == Some(&"COPY")
+            && !words.iter().any(|w| w.starts_with("--from"))
+            && words.contains(&"LICENSE")
+            && words.contains(&"THIRD-PARTY-NOTICES.md")
+    });
+    assert!(
+        copied,
+        "the runtime stage copies LICENSE and THIRD-PARTY-NOTICES.md from the build context"
+    );
+    let ignored = read(&root().join(".dockerignore"));
+    for name in [
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
+        "THIRD-PARTY-NOTICES*",
+        "*.md",
+    ] {
+        assert!(
+            !ignored.lines().any(|l| l.trim() == name),
+            ".dockerignore leaves {name} out of the build context"
+        );
+    }
+}
