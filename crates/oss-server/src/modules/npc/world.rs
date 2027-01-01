@@ -841,8 +841,8 @@ pub fn params(pairs: &[(String, String)]) -> BTreeMap<String, Value> {
 /// 0–7, and 9 for a spectator, the spectator ship, as the quest engine
 /// reads it (npc 0.27.0). The engine stores it as given and reads it only
 /// for the `ship` condition, so a condition such as `ship >= 9` holds for a
-/// spectator in dialogue as in quests; a spectator is not alive in the
-/// world either, so no NPC targets them.
+/// spectator in dialogue as in quests. Ship 9 alone takes a spectator out
+/// of the world (npc 0.35.0), so no NPC targets them.
 pub(crate) fn world_ship(ship: crate::player::Ship) -> i64 {
     if ship.is_spec() {
         9
@@ -852,8 +852,10 @@ pub(crate) fn world_ship(ship: crate::player::Ship) -> i64 {
 }
 
 /// Passes the arena's players to the world: real players present in it,
-/// alive when in a ship and not dead ([`super::is_dead`]). Players gone
-/// since the last step are removed.
+/// alive when not dead ([`super::is_dead`]), spectating or not: a
+/// spectator's ship 9 takes them out of the world, and `alive` stays as it
+/// is for when they take a ship (npc 0.35.0). Players gone since the last
+/// step are removed.
 fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     let mut now = BTreeSet::new();
     let prog = dialogue::progression(zone);
@@ -879,7 +881,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
                 ship: world_ship(p.ship),
                 freq: i64::from(p.freq),
                 level: dialogue::level_with(prog.as_deref(), zone, p.id),
-                alive: !p.ship.is_spec() && !super::is_dead(zone, p.id),
+                alive: !super::is_dead(zone, p.id),
                 present: true,
             },
         );
@@ -1513,5 +1515,129 @@ mod tap_sync {
             .expect("the same copy: nothing made a new one");
         assert_eq!(tap.tile(66, 60), 1, "the wall reached the copy");
         assert_eq!(tap.tile(65, 60), TILE_BRICK, "the unlisted brick tile too");
+    }
+}
+
+#[cfg(test)]
+mod spectators {
+    //! A spectator reaches the world on ship 9 with `alive` as their death
+    //! state says, so the engine takes them out of it (npc 0.35.0,
+    //! oss-server#654).
+    use super::map_settings::build_with;
+    use super::*;
+    use crate::config::{ConfigManager, MemSource};
+    use crate::player::{PlayerStatus, Ship};
+    use serde_json::{Value as J, json};
+
+    /// NPC `p`: hostile, holding still, taking any player within 2000.
+    const HOSTILE: &str = "format = 1\nid = \"p\"\nname = \"P\"\nattitude = \"hostile\"\n\
+        flight = \"drone\"\n\n[stats]\nhp = 1000\nship = 3\nspeed = 200\n\
+        [behaviour]\ninitial = \"w\"\naggro_radius = 2000\n\
+        states = [ { id = \"w\", kind = \"idle\" } ]\n";
+
+    /// A zone with the arena `yard` and a real player in it at (200, 168).
+    fn zone_with_player() -> (Zone, ArenaId, PlayerId) {
+        let cfg = ConfigManager::new(MemSource::new([("conf/global.conf", "")])).expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        let arena = zone.arenas.create("yard");
+        let now = zone.now();
+        let id = zone
+            .players
+            .alloc(ClientKind::Vie, now)
+            .expect("a player slot");
+        let p = zone.players.get_mut(id).expect("player");
+        p.name = "Pilot".into();
+        p.ship = Ship(0);
+        p.arena = Some(arena);
+        p.status = PlayerStatus::Playing;
+        p.pos.x = 200;
+        p.pos.y = 168;
+        (zone, arena, id)
+    }
+
+    fn set_ship(zone: &mut Zone, id: PlayerId, ship: u8) {
+        zone.players.get_mut(id).expect("player").ship = Ship(ship);
+    }
+
+    /// The player's ship, `alive` and whether they are in the world, as fed
+    /// (the world takes a player's state at its next step).
+    fn fed(st: &ArenaNpcs, id: PlayerId) -> (i64, bool, bool) {
+        let p = st
+            .world
+            .players()
+            .iter()
+            .find(|p| p.pid == i64::from(id.0))
+            .expect("fed to the world");
+        (p.ship, p.alive, p.in_world())
+    }
+
+    fn npc(st: &ArenaNpcs, key: &str) -> J {
+        st.world.summary()[0][key].clone()
+    }
+
+    #[test]
+    fn a_spectator_is_fed_on_ship_nine_with_alive_as_their_death_says() {
+        let (mut zone, arena, id) = zone_with_player();
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        feed_players(&zone, arena, &mut st);
+        st.world.step(0);
+        assert_eq!(fed(&st, id), (1, true, true), "on a ship, alive");
+
+        set_ship(&mut zone, id, 8);
+        feed_players(&zone, arena, &mut st);
+        st.world.step(1);
+        assert_eq!(
+            fed(&st, id),
+            (9, true, false),
+            "spectating: ship 9, still alive, out of the world"
+        );
+
+        let until = crate::time::Ticks(zone.now().0 + 1000);
+        zone.players
+            .get_mut(id)
+            .expect("player")
+            .ext
+            .insert(super::super::DeadUntil(until));
+        feed_players(&zone, arena, &mut st);
+        st.world.step(2);
+        assert_eq!(fed(&st, id), (9, false, false), "dead while spectating");
+
+        set_ship(&mut zone, id, 0);
+        feed_players(&zone, arena, &mut st);
+        st.world.step(3);
+        assert_eq!(fed(&st, id), (1, false, false), "on a ship, still dead");
+    }
+
+    #[test]
+    fn an_npc_drops_a_spectator_ignores_their_hit_and_takes_them_on_a_ship() {
+        let (mut zone, arena, id) = zone_with_player();
+        let pid = i64::from(id.0);
+        let mut st = build_with(HOSTILE, "").expect("the world builds");
+        st.world
+            .spawn("p", (168, 168), BTreeMap::new())
+            .expect("spawned");
+        let mut t = 0;
+        let mut run = |zone: &Zone, st: &mut ArenaNpcs, ticks: i64| {
+            for _ in 0..ticks {
+                feed_players(zone, arena, st);
+                st.world.step(t);
+                t += 1;
+            }
+        };
+        run(&zone, &mut st, 20);
+        assert_eq!(npc(&st, "target"), json!(pid), "a player in range is taken");
+
+        set_ship(&mut zone, id, 8);
+        run(&zone, &mut st, 2);
+        assert_eq!(npc(&st, "target"), J::Null, "the NPC drops the spectator");
+        let hp = npc(&st, "hp");
+        st.world.hit(0, pid, None, "bullet", 50);
+        run(&zone, &mut st, 40);
+        assert_eq!(npc(&st, "hp"), hp, "their hit does nothing");
+        assert_eq!(npc(&st, "target"), J::Null, "nor are they taken again");
+
+        set_ship(&mut zone, id, 0);
+        run(&zone, &mut st, 40);
+        assert_eq!(npc(&st, "target"), json!(pid), "on a ship again, they are");
     }
 }
