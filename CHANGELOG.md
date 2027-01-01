@@ -45,10 +45,11 @@ notes on GitHub cover what is listed under its version here.
   grants nothing.
 - **NPC shots see brick tiles that other modules set** (oss-server#672).
   The copy of the map that NPCs estimate their hits on now takes a tile a
-  module sets to the brick tile when no brick in the bricks list covers
-  it, so such a wall blocks an NPC's shot as it blocks players'. Listed
-  bricks still come from the list, by team, and a brick's lift leaves no
-  wall behind in the copy.
+  module sets to the brick tile in the server's map when no brick in the
+  bricks list covers it, so that tile blocks an NPC's shot. Setting the
+  tile changes only the server's map, not what clients show. Listed bricks
+  still come from the list, by team, and a brick's lift leaves no wall
+  behind in the copy.
 - **Built against oss-core d9d551d** (oss-server#653). The new oss-core brings:
   - in an arena running several NPC packs, a title or look that a second
     pack's quest grants is now that pack's reward of the id, not the first
@@ -59,7 +60,7 @@ notes on GitHub cover what is listed under its version here.
   - the damage host call and host loot rolls (npc 0.37.0), which no module
     can make yet (oss-server#649);
   - the `CUE` message and the `pack_cues` capability (extension-packet
-    0.20.0), which the server doesn't grant yet (oss-server#663).
+    0.20.0), which the server didn't grant until oss-server#663 above.
 
   No server code change was needed.
 - **Graphics files: one plan for every folder, and the public arenas'
