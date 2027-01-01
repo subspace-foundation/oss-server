@@ -652,7 +652,8 @@ fn send_node(
     // an NPC whose fakes couldn't be made has no body: nothing would end the
     // talk when it goes, so none starts, and the engine lets go of the node
     let Some(body) = st.fakes.get(&n).map(|f| f.body) else {
-        st.world.close_dialog(n, i64::from(p.0), Some(node));
+        st.world
+            .run(|eng| eng.close_dialog(n, i64::from(p.0), Some(node)));
         return;
     };
     if let Some((id, node)) = node_of(st, n, node) {
@@ -1029,8 +1030,10 @@ fn with_world(zone: &mut Zone, arena: ArenaId, p: PlayerId, f: impl FnOnce(&mut 
     let data = player_data(zone, p, &packs);
     super::with(zone, |w| {
         w.arenas.get_mut(&arena).map(|st| {
-            st.world.set_player_data(i64::from(p.0), data);
-            f(&mut st.world);
+            st.world.run(|eng| {
+                eng.set_player_data(i64::from(p.0), data);
+                f(eng);
+            });
         })
     })
     .flatten()
@@ -1046,7 +1049,8 @@ fn open(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize) {
     {
         super::with(zone, |w| {
             if let Some(st) = w.arenas.get_mut(&t.arena) {
-                st.world.close_dialog(t.npc, i64::from(p.0), None);
+                st.world
+                    .run(|eng| eng.close_dialog(t.npc, i64::from(p.0), None));
             }
         });
         end_talk(zone, p, None);
@@ -1065,7 +1069,8 @@ fn pick(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize, node: i64, optio
 fn close(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize, node: Option<i64>) {
     super::with(zone, |w| {
         if let Some(st) = w.arenas.get_mut(&arena) {
-            st.world.close_dialog(n, i64::from(p.0), node);
+            st.world
+                .run(|eng| eng.close_dialog(n, i64::from(p.0), node));
         }
     });
     let t = talks(zone);
@@ -1151,7 +1156,8 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
             if talks(zone).by.get(&p).is_some_and(|t| t.npc == n) {
                 super::with(zone, |w| {
                     if let Some(st) = w.arenas.get_mut(&arena) {
-                        st.world.close_dialog(n, i64::from(p.0), held);
+                        st.world
+                            .run(|eng| eng.close_dialog(n, i64::from(p.0), held));
                     }
                 });
                 // a window this player has open closes too

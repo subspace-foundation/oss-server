@@ -15,7 +15,9 @@ use oss_server::lua::grants::{GrantItem, GrantView};
 use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
 use oss_server::lua::matchmaking::{MatchStart, MmEvent};
-use oss_server::lua::npc::{self, AtOnce, NpcInfo, NpcView, RpgPlayer};
+use oss_server::lua::npc::{
+    self, AtOnce, LootRoll, LootRoller, NpcInfo, NpcView, RollRefused, RpgPlayer,
+};
 use oss_server::lua::settings::{self, SettingsError};
 use serde_json::{Value as Json, json};
 
@@ -293,9 +295,26 @@ fn out_json(o: &Out) -> Json {
                     m.insert("do".into(), json!("set_encounter_open"));
                     m.insert("open".into(), json!(open));
                 }
+                NpcAct::Damage { amount, pid } => {
+                    m.insert("do".into(), json!("damage"));
+                    m.insert("amount".into(), json!(amount));
+                    m.insert("pid".into(), json!(pid));
+                }
             }
             json!({ "npc_action": m })
         }
+        Out::NpcLoot {
+            pid, table, row, ..
+        } => json!({ "loot": {
+            "pid": pid,
+            "table": table,
+            "kind": row.kind,
+            "amount": row.amount,
+            "item": row.item,
+            "roll": row.roll,
+            "need": row.need,
+            "won": row.won,
+        } }),
         Out::RpgGrant {
             pid,
             xp,
@@ -841,7 +860,85 @@ fn npc_view(host: &Json, manifest: Option<&str>) -> Option<NpcView> {
         late: n["late_spawn"] == json!(true),
         unmade: Vec::new(),
     });
+    view.roller = Some(Rc::new(TestRoller::of(n, &view.usable)));
     Some(view)
+}
+
+/// A table's drops: kind, amount, item and chance.
+type Drops = Vec<(String, i64, Option<String>, i64)>;
+
+/// The test host's loot rolls (lua-server-api 0.18.0): each pack's `loot`
+/// tables, `<pack_id>/<id>` → its drops (kind, amount, item, chance), and
+/// the draws `rolls` gives, taken one a drop in order: a drop is won when
+/// its draw is at most its chance. `busy` answers every roll as made from
+/// inside an engine call.
+#[derive(Debug, Default)]
+struct TestRoller {
+    tables: BTreeMap<String, Drops>,
+    rolls: RefCell<std::collections::VecDeque<i64>>,
+    busy: bool,
+}
+
+impl TestRoller {
+    fn of(n: &Json, usable: &BTreeSet<String>) -> Self {
+        let mut tables = BTreeMap::new();
+        for (pack, p) in n["packs"].as_object().into_iter().flatten() {
+            if !usable.contains(pack) {
+                continue;
+            }
+            for (id, drops) in p["loot"].as_object().into_iter().flatten() {
+                let drops = drops
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|d| {
+                        (
+                            d["kind"].as_str().unwrap().to_owned(),
+                            d["amount"].as_i64().unwrap(),
+                            d["item"].as_str().map(str::to_owned),
+                            d["chance"].as_i64().unwrap(),
+                        )
+                    })
+                    .collect();
+                tables.insert(format!("{pack}/{id}"), drops);
+            }
+        }
+        let rolls = n["rolls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| r.as_i64().unwrap())
+            .collect();
+        TestRoller {
+            tables,
+            rolls: RefCell::new(rolls),
+            busy: n["busy"] == json!(true),
+        }
+    }
+}
+
+impl LootRoller for TestRoller {
+    fn roll(&self, table: &str, _pid: u16) -> Result<Vec<LootRoll>, RollRefused> {
+        if self.busy {
+            return Err(RollRefused::Busy);
+        }
+        let drops = self.tables.get(table).ok_or(RollRefused::Unknown)?;
+        let mut rolls = self.rolls.borrow_mut();
+        Ok(drops
+            .iter()
+            .map(|(kind, amount, item, chance)| {
+                let roll = rolls.pop_front().expect("a roll for each drop");
+                LootRoll {
+                    kind: kind.clone(),
+                    amount: *amount,
+                    item: item.clone(),
+                    roll,
+                    need: *chance,
+                    won: roll <= *chance,
+                }
+            })
+            .collect())
+    }
 }
 
 /// With `late_spawn` (0.16.0): the last run's spawns are made, and their
@@ -1088,7 +1185,7 @@ fn server_grants_vectors() {
 
 /// The `npc.json` cases that wait on work after oss-server#549, each with
 /// its issue: the NPC module's hook tap (callbacks, hooks, the spawn
-/// queue's grants and group clears), a loot roll, and `quest`.
+/// queue's grants and group clears) and `quest`.
 const NPC_LATER: &[(&str, &str)] = &[
     ("npc-tables", "oss-server#550: quest"),
     ("spawn-full-and-queue", "oss-server#561: the queue's grants"),
@@ -1124,14 +1221,34 @@ const NPC_LATER: &[(&str, &str)] = &[
     ("quest-standing-other-pack", "oss-server#550: quest"),
     ("quest-needs-access", "oss-server#550: quest"),
     ("quest-on", "oss-server#550: quest"),
-    ("roll-loot", "oss-server#649: npc.roll_loot"),
-    ("roll-loot-needs-rewards", "oss-server#649: npc.roll_loot"),
     ("quota", "oss-server#550: quest.fire"),
 ];
 
+/// A roll that finds its world busy (one made from inside an engine call)
+/// is a runtime error naming the reason: no panic, no refusal, nothing paid.
+#[test]
+fn a_roll_that_finds_the_world_busy_is_a_runtime_error() {
+    let cases: Json = serde_json::from_str(NPC).unwrap();
+    let case = cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "roll-loot")
+        .expect("the roll-loot case");
+    let mut input = case["input"].clone();
+    input["host"]["npc"]["busy"] = json!(true);
+    input["source"] = json!(
+        "local ok, e = pcall(npc.roll_loot, 'cache', { pid = 1 })\n\
+         return ok, tostring(e):find('the NPC world is busy', 1, true) ~= nil"
+    );
+    let out = run_api(&input, true);
+    assert_eq!(out["load"]["values"], json!([false, true]), "{out}");
+    assert_eq!(out["load"]["effects"], json!([]), "nothing to pay: {out}");
+}
+
 /// lua-server-api 0.10.0's NPC cases this server runs. Their manifests
 /// name API 0.10.0, newer than this server's (`settings::API`) until the
-/// rest of 0.10.0 lands (oss-server#550, #561 and #649), so they are
+/// rest of 0.10.0 lands (oss-server#550 and #561), so they are
 /// parsed with `settings::parse_manifest_any_api`, as a feature bundle's
 /// module manifest is; the zone checks `api` when the module loads.
 #[test]

@@ -57,6 +57,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_npc::engine::SpawnFrom;
@@ -125,6 +126,20 @@ pub struct Npcs {
     pub queue: Vec<limits::Queued>,
     /// Each arena's quest engine, while its packs are the same.
     pub quests: BTreeMap<ArenaId, quest::ArenaQuests>,
+    /// The stand-in's: a loot roller for each world taken, so that a Lua
+    /// `npc.roll_loot` from a handler run inside the step still rolls.
+    rollers: BTreeMap<ArenaId, Rc<dyn crate::lua::npc::LootRoller>>,
+}
+
+impl Npcs {
+    /// A loot roller for `arena`'s world, also while the worlds are taken;
+    /// `None` without one.
+    pub fn roller(&self, arena: ArenaId) -> Option<Rc<dyn crate::lua::npc::LootRoller>> {
+        match self.arenas.get(&arena) {
+            Some(st) => Some(st.roller()),
+            None => self.rollers.get(&arena).cloned(),
+        }
+    }
 }
 
 thread_local! {
@@ -170,11 +185,20 @@ pub fn take(zone: &Zone) -> Option<Npcs> {
         "npc: the worlds were taken while already taken"
     );
     let k = key(zone)?;
-    let stand_in = Npcs {
-        taken: true,
-        ..Npcs::default()
-    };
-    Some(WORLDS.with(|w| std::mem::replace(w.borrow_mut().entry(k).or_default(), stand_in)))
+    Some(WORLDS.with(|w| {
+        let mut w = w.borrow_mut();
+        let npcs = w.entry(k).or_default();
+        let stand_in = Npcs {
+            taken: true,
+            rollers: npcs
+                .arenas
+                .iter()
+                .map(|(&arena, st)| (arena, st.roller()))
+                .collect(),
+            ..Npcs::default()
+        };
+        std::mem::replace(npcs, stand_in)
+    }))
 }
 
 /// Gives back worlds from [`take`], with what the stand-in collected
@@ -367,17 +391,18 @@ pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Resul
         let room = with(zone, |n| {
             places(zone, n, Some((arena, &st.limits))).room(arena, Vec::new())
         });
-        st.world.set_spawn_room(room);
+        st.world.run(|eng| eng.set_spawn_room(room));
         for l in lines {
             if st
                 .world
-                .spawn(&l.id, l.at, world::params(&l.params))
+                .run(|eng| eng.spawn(&l.id, l.at, world::params(&l.params)))
+                .flatten()
                 .is_some()
             {
                 st.pending += 1;
                 continue;
             }
-            let waits = st.world.take_waiting();
+            let waits = st.world.run(|eng| eng.take_waiting()).unwrap_or_default();
             if waits.is_empty() {
                 tracing::warn!(target: "npc", id = %l.id, "spawn line: unknown or disabled");
             } else {
@@ -500,7 +525,7 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
     let pid = i64::from(player.0);
     for st in npcs.arenas.values_mut() {
         if st.players.remove(&pid) {
-            st.world.remove_player(pid);
+            st.world.run(|eng| eng.remove_player(pid));
         }
         // nothing of theirs is kept, so a pid used again inherits no
         // waiting estimate, report time, position history or count, nor
@@ -653,18 +678,23 @@ fn step_worlds(zone: &mut Zone) {
         let granted = (mine.len() + made.len()) as i64;
         let mut all = mine;
         all.extend(made.iter().map(|_| SpawnFrom::Host));
-        st.world.set_spawn_room(Some(places.room(arena, all)));
+        st.world
+            .run(|eng| eng.set_spawn_room(Some(places.room(arena, all))));
         let before = st.counted() as i64;
         for e in made {
             if let limits::Asker::Host { at, params, .. } = e.from
-                && st.world.spawn(&e.id, at, world::params(&params)).is_none()
+                && st
+                    .world
+                    .run(|eng| eng.spawn(&e.id, at, world::params(&params)))
+                    .flatten()
+                    .is_none()
             {
                 tracing::warn!(target: "npc", id = %e.id, "queued spawn: unknown or disabled");
             }
         }
         world::step(zone, arena, st, elsewhere);
         places.stepped(arena, before, st.alive() as i64, granted);
-        let waiting = st.world.take_waiting();
+        let waiting = st.world.run(|eng| eng.take_waiting()).unwrap_or_default();
         let now = zone.now().0;
         requeue(
             &mut npcs.queue,

@@ -104,9 +104,13 @@ fn c_npc(zone: &mut Zone, inv: &Invocation<'_>) {
 
 fn summary(zone: &Zone, arena: ArenaId) -> Option<Vec<serde_json::Value>> {
     super::with(zone, |n| {
-        n.arenas
-            .get(&arena)
-            .and_then(|st| st.world.summary().as_array().cloned())
+        n.arenas.get(&arena).and_then(|st| {
+            st.world
+                .run(|eng| eng.summary())
+                .unwrap_or_default()
+                .as_array()
+                .cloned()
+        })
     })
     .flatten()
 }
@@ -281,8 +285,12 @@ fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {
     };
     if let Some(st) = npcs.arenas.get_mut(&arena) {
         match sub {
-            "reset" => st.world.reset(n),
-            "kill" => st.world.kill(n, None, KillMode::NoRewards),
+            "reset" => {
+                st.world.run(|eng| eng.reset(n));
+            }
+            "kill" => {
+                st.world.run(|eng| eng.kill(n, None, KillMode::NoRewards));
+            }
             _ => world::despawn(zone, arena, st, n),
         }
     }
@@ -359,14 +367,18 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
                 if fakes + need > st.limits.max_npc_fake as usize {
                     "full".to_string()
                 } else {
-                    st.world.set_spawn_room(Some(room));
-                    match st.world.spawn(id, at, world::params(&pairs)) {
+                    st.world.run(|eng| eng.set_spawn_room(Some(room)));
+                    match st
+                        .world
+                        .run(|eng| eng.spawn(id, at, world::params(&pairs)))
+                        .flatten()
+                    {
                         Some(n) => {
                             st.pending += 1;
                             format!("Spawned {id} as #{n}.")
                         }
                         None => {
-                            let waits = st.world.take_waiting();
+                            let waits = st.world.run(|eng| eng.take_waiting()).unwrap_or_default();
                             if queue && !waits.is_empty() {
                                 waited = Some(waits);
                             }

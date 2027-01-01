@@ -326,7 +326,8 @@ impl H {
         npc::with(&self.zone, |n| {
             n.arenas.get(&a).and_then(|st| {
                 st.world
-                    .summary()
+                    .run(|eng| eng.summary())
+                    .expect("the world is free")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -347,13 +348,11 @@ impl H {
         let (n, ..) = self.keeper().expect("the keeper");
         let a = self.arena();
         npc::with(&self.zone, |w| {
-            w.arenas.get_mut(&a).expect("a world").world.hit(
-                n,
-                i64::from(p.0),
-                None,
-                "bullet",
-                damage,
-            )
+            w.arenas
+                .get_mut(&a)
+                .expect("a world")
+                .world
+                .run(|eng| eng.hit(n, i64::from(p.0), None, "bullet", damage))
         })
         .expect("loaded");
     }
