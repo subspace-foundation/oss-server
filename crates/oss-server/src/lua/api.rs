@@ -742,8 +742,10 @@ pub struct Shared {
     /// scripts only.
     pub points_shared: bool,
     /// The arena's settings as an owner script's `config` reads them, by
-    /// `(section, key)`, both lower-case.
-    pub arena_settings: BTreeMap<(String, String), String>,
+    /// `(section, key)`, both lower-case: every setting but the locked ones
+    /// (zone-link 0.27.0), which read as missing. Shared by the arena's
+    /// owner scripts for the call.
+    pub arena_settings: Rc<BTreeMap<(String, String), String>>,
     /// The zone's grant store as `grants` sees it (0.11.0), shared by the
     /// arena's modules for the call.
     pub grants: Rc<RefCell<super::grants::GrantView>>,
@@ -1283,7 +1285,7 @@ impl Api for ServerApi {
                 }
                 let owner = s.borrow().owner_store.clone();
                 if let Some(o) = owner {
-                    return match o.borrow().data.get(&key) {
+                    return match o.borrow().get(&key) {
                         Some(v) => Ok(mlua::Value::String(lua.create_string(v)?)),
                         None => Ok(mlua::Value::Nil),
                     };

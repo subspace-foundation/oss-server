@@ -384,7 +384,8 @@ fn an_owner_script_reads_settings_by_section_and_key() {
         ),
     ]
     .into_iter()
-    .collect();
+    .collect::<std::collections::BTreeMap<_, _>>()
+    .into();
     let step = run(
         "return config.get('Misc', 'Greeting'), config.get('Misc', 'Nothing'), \
          config.int('SHIP1', 'InitialSpeed', 7), config.int('Ship1', 'Missing', 7), \
@@ -571,11 +572,16 @@ fn shared_points_leave_the_action_quota_alone() {
 
 // ---- the host fills an owner script's shared points and settings ----
 
-/// On public chat, prints what `score.add` gives, a setting and the
-/// arena's `ScoreGroup`, as the owner script reads them.
+/// On public chat, prints what `score.add` gives, a setting, and the
+/// arena's `ScoreGroup`, its `[Lua] Modules`, a key holding `password` and
+/// its own module's section, as the owner script reads them: the last four
+/// are locked.
 const PROBE: &str = "on('chat.message', function(p, kind, text)\n\
   print(tostring(score.add(p.pid, 5)) .. ' ' .. tostring(config.get('Misc', 'Greeting'))\n\
-    .. ' ' .. tostring(config.get('General', 'ScoreGroup')))\n\
+    .. ' ' .. tostring(config.get('General', 'ScoreGroup'))\n\
+    .. ' ' .. tostring(config.get('Lua', 'Modules'))\n\
+    .. ' ' .. tostring(config.get('Misc', 'RoomPassword'))\n\
+    .. ' ' .. tostring(config.int('Probe', 'Level', -1)))\n\
 end)\n";
 
 struct TempDir(PathBuf);
@@ -601,7 +607,10 @@ fn probe_zone(general: &str) -> TempDir {
     ));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    let arena = format!("[Lua]\nModules = probe\n[General]\n{general}\n[Misc]\nGreeting = hello\n");
+    let arena = format!(
+        "[Lua]\nModules = probe\n[General]\n{general}\n[Misc]\nGreeting = hello\n\
+         RoomPassword = invented\n[Probe]\nLevel = 3\n"
+    );
     let files: [(&str, &[u8]); 6] = [
         ("conf/global.conf", b"[Chat]\nMessageReliable = 1\n"),
         (
@@ -726,9 +735,10 @@ fn probe(general: &str) -> String {
 
 /// The host fills an owner script's shared points from the arena's own
 /// `ScoreGroup`, with no other arena of the group running (the sibling
-/// closed), and its settings from the arena's configuration.
+/// closed), and its settings from the arena's configuration, every locked
+/// setting missing.
 #[test]
 fn the_host_fills_an_owner_script_s_points_and_settings() {
-    assert_eq!(probe("ScoreGroup = league"), "false hello league");
-    assert_eq!(probe("ScoreGroupX = 1"), "true hello nil");
+    assert_eq!(probe("ScoreGroup = league"), "false hello nil nil nil -1");
+    assert_eq!(probe("ScoreGroupX = 1"), "true hello nil nil nil -1");
 }

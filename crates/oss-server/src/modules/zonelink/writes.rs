@@ -283,6 +283,45 @@ pub fn owner_settings_entries(
     entries
 }
 
+/// The sections every key of which is a locked setting (zone-link 0.27.0),
+/// lower-case: the policy's (`Arenas`) among them.
+const LOCKED_SECTIONS: &[&str] = &[
+    "packs",
+    "modules",
+    "lua",
+    "npc",
+    "grants",
+    "security",
+    "features",
+    "zonelink",
+    "ownersettingtext",
+    "arenas",
+];
+
+/// Whether `section`/`key` of an arena is a locked setting (zone-link
+/// 0.27.0): never an owner setting, and missing to its owner scripts.
+/// `modules` are the modules the arena runs, any case: a section named
+/// after one is locked. So is a denied setting ([`super::ops::denied`]),
+/// every key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`,
+/// `Security`, `Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`,
+/// and every key whose name holds `password`, `passwd`, `secret` or
+/// `token`. This zone keeps what its other ops change (controls, bots,
+/// co-mods and the rest) outside the arena's configuration, except the
+/// pack and features, whose sections are locked already.
+pub fn locked_setting<S: AsRef<str>>(section: &str, key: &str, modules: &[S]) -> bool {
+    let key_lower = key.to_ascii_lowercase();
+    super::ops::denied(section, key)
+        || LOCKED_SECTIONS
+            .iter()
+            .any(|s| section.eq_ignore_ascii_case(s))
+        || modules
+            .iter()
+            .any(|m| section.eq_ignore_ascii_case(m.as_ref()))
+        || ["password", "passwd", "secret", "token"]
+            .iter()
+            .any(|w| key_lower.contains(w))
+}
+
 /// A warning for each of `keys` (the `[Arenas]` section's keys, as written)
 /// that is `OwnerSettings` and a number the zone never reads (zone-link
 /// 0.31.0): `OwnerSettings1`, any number above 16 such as `OwnerSettings17`
@@ -2535,6 +2574,43 @@ pub fn set_settings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn locked_settings() {
+        use super::locked_setting;
+        let mods = ["ctf", "NpcGuard"];
+        for (sec, key) in [
+            ("General", "Map"),
+            ("general", "ScoreGroup"),
+            ("Modules", "Anything"),
+            ("Lua", "Modules"),
+            ("lua", "NpcModules"),
+            ("Packs", "Required"),
+            ("NPC", "MaxPerArena"),
+            ("Grants", "ScriptKinds"),
+            ("Security", "Level"),
+            ("Features", "OwnerMay"),
+            ("ZoneLink", "Url"),
+            ("OwnerSettingText", "Misc:GreetMessage"),
+            ("Arenas", "OwnerScripts"),
+            ("CTF", "FlagReward"),
+            ("npcguard", "Range"),
+            ("Misc", "AdminPassword"),
+            ("Chat", "BotToken"),
+            ("Any", "SharedSecret"),
+            ("Any", "passwd"),
+        ] {
+            assert!(locked_setting(sec, key, &mods), "{sec}:{key}");
+        }
+        for (sec, key) in [
+            ("Misc", "GreetMessage"),
+            ("Warbird", "BombSpeed"),
+            ("General", "MaxPlayers"),
+            ("Soccer", "Mode"),
+        ] {
+            assert!(!locked_setting(sec, key, &mods), "{sec}:{key}");
+        }
+    }
+
     use super::*;
 
     fn graphics_args(picks: Value) -> Map<String, Value> {

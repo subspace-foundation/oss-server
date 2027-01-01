@@ -804,8 +804,20 @@ A zone that loads the `lua` module runs owner scripts; one without it
 keeps them, and every enabled one is `stopped`. A script runs while owner
 scripts are on, it is enabled and has not failed, the arena's record is
 `active` (or the arena is a zone arena) and the arena is running. Each
-runs in a sandbox of its own, `game` first, with the reduced API
-[docs/lua.md](lua.md#owner-scripts) lists.
+runs in a sandbox of its own, with the reduced API
+[docs/lua.md](lua.md#owner-scripts) lists. At most eight run in an arena,
+as the script ops allow (a file edited by hand to hold more runs the first
+eight, `game` first, then by name), which keeps their memory bound below.
+Each event reaches the arena's zone modules first, then its owner scripts,
+`game` first, then by name.
+
+A script never reads a locked setting: `config.get` and `config.int` find
+it missing. The locked settings are zone-link's: the denied settings, every
+key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`, `Security`,
+`Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`, every key of a
+section named after a module the arena runs (its Lua modules, those its
+`[Lua] Modules` and `NpcModules` name, and the zone's own modules), and
+every key whose name holds `password`, `passwd`, `secret` or `token`.
 
 - **When it starts and stops.** A script write takes effect at once: a new
   source replaces the running one, and a disabled or removed script stops.
@@ -816,24 +828,32 @@ runs in a sandbox of its own, `game` first, with the reduced API
   To keep a script from running for good, the owner or staff disable or
   remove it, or staff suspend the arena.
 - **What they share.** An arena's scripts share one store, its script data
-  (at most `ScriptStoreMaxBytes`; a `store.set` past it is a `limit`
-  error), and one budget a second, as one script would have it: a second
-  in which they go over it together is an overrun of every script that ran
-  in it. Each holds at most 2 MiB, so eight of them hold no more than
-  twice what one module may. They share the 100 actions a second of one
-  module, and the message limits [docs/lua.md](lua.md#owner-scripts)
-  gives.
-- **Failing.** A script whose load fails, or with 3 overruns in a minute
-  (a call over its budget, memory or time, or a second over the arena's
-  budget), stops and is `failed` until its source changes, it is enabled
-  again or the arena starts again. When the zone falls behind for 10 game
-  ticks in a row (100 ms), it stops the owner scripts of the arena whose
-  scripts cost the most, each `failed`, before anything else waits.
+  (at most `ScriptStoreMaxBytes`; a `store.set` that grows it past that is
+  a `limit` error, while a change that doesn't grow it is always made, so
+  scripts can clean up a store over a lowered limit), and one budget a
+  second, as one script would have it: a second in which they go over it
+  together is an overrun of every script that ran in it, a call that runs
+  nothing of a script not counting. A script's load counts against that
+  second too, and is held to a call's time. Each script holds at most
+  2 MiB, so eight of them hold no more than twice what one module may.
+  They share the 100 actions a second of one module, and the message
+  limits [docs/lua.md](lua.md#owner-scripts) gives.
+- **Failing.** A script whose load fails, or with 3 overruns in a minute,
+  counted together whatever their kind (a call over its budget, memory or
+  time, or a second over the arena's budget), stops and is `failed` until
+  its source changes, it is enabled again or the arena starts again. The
+  public arenas share their scripts, so a script failed in one stops in
+  all, and is tried again when the first of them starts again. When the
+  zone loses 10 game ticks (100 ms) within any one second, at once or a
+  few at a time, it stops the owner scripts of the arena whose scripts
+  cost the most, each `failed`, before anything else waits.
 - **The log and the data.** A script's prints and errors, and the zone's
   lines about it (a failed load, a stop), go to the script log, which
   keeps the arena's last 50 lines of at most 200 bytes. The log and the
-  data are written to `scripts.json` at most once a second, and before
-  any script op reads the file, so an op never misses or overwrites them.
+  data are written to `scripts.json` at most once a second, off the game
+  thread, and before any script op reads the file, so an op never misses
+  or overwrites them. A write that fails is logged and made again; an op
+  that finds the file can't be written first fails rather than read it.
 
 ## Owner timers
 

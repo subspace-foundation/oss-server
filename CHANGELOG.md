@@ -32,21 +32,6 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
-- **Owner scripts run** (part of oss-server#312, zone-link 0.27.0 "Owner
-  scripts"). A zone that loads the `lua` module now runs an arena's
-  enabled owner scripts while owner scripts are on, its record is active
-  (or it is a zone arena) and the arena is running, each in a sandbox of
-  its own with the reduced owner-script API. A script write takes effect
-  at once; suspending or archiving the arena, or turning owner scripts
-  off in `global.conf`, stops them without a restart. An arena's scripts
-  share one store (`ScriptStoreMaxBytes`) and one budget a second, hold
-  2 MiB each, and fail alone after 3 overruns in a minute; when the zone
-  falls behind for 10 ticks in a row it stops the owner scripts of the
-  costliest arena first. Prints, errors and failures go to the script log,
-  and the log and data are written to `scripts.json` at most once a
-  second. `OwnerScripts` stays `off` by default. See
-  [docs/arenaown.md](docs/arenaown.md#running).
-
 - **Owners set their arena's look for the zone's own packs** (oss-server#589,
   zone-link 0.41.0). With `look` on `[Arenas] OwnerWrites`,
   `arena_zone_packs` lists the zone's packs that declare a look, with the

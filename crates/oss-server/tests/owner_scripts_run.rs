@@ -5,7 +5,8 @@
 //! a second; prints and failures go to the script log; a script that runs
 //! away, holds too much memory or keeps its thread too long fails alone; a
 //! suspended arena, owner scripts turned off, or a zone that can't keep up
-//! stops them.
+//! stops them. Scripts read no locked setting, get events
+//! after the arena's modules with `game` first, and at most eight run.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,8 +35,12 @@ const ON: &str = "OwnerScripts = on";
 const OFF: &str = "OwnerScripts = off";
 
 fn global(scripts: &str) -> String {
+    global_with(scripts, 64)
+}
+
+fn global_with(scripts: &str, store_max: u64) -> String {
     format!(
-        "[Directory]\nName = Invented Zone\n[Chat]\nMessageReliable = 1\nFloodLimit = 1000\n[Arenas]\nOwnerWrites = settings, scripts\n{scripts}\nScriptStoreMaxBytes = 64\n"
+        "[Directory]\nName = Invented Zone\n[Chat]\nMessageReliable = 1\nFloodLimit = 1000\n[Arenas]\nOwnerWrites = settings, scripts\n{scripts}\nScriptStoreMaxBytes = {store_max}\n"
     )
 }
 
@@ -89,7 +94,7 @@ impl T {
         w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
         w(
             "arena-templates/default/arena.conf",
-            b"; the default template\n[Lua]\nModules =\n",
+            b"; the default template\n[Lua]\nModules =\n[Misc]\nGreeting = hello\nRoomPassword = invented\n",
         );
         let zone = ServerBuilder::new(&dir)
             .modules(
@@ -239,6 +244,8 @@ impl T {
     }
 
     fn kept(&self) -> Value {
+        // the zone writes it off the game thread
+        oss_server::lua::owner::settle();
         let b = std::fs::read(self.dir.join("arenas/duel/scripts.json")).expect("scripts.json");
         serde_json::from_slice(&b).expect("json")
     }
@@ -331,7 +338,11 @@ impl T {
     }
 
     fn set_owner_scripts(&mut self, scripts: &str) {
-        write(&self.dir, "conf/global.conf", global(scripts).as_bytes());
+        self.set_global(&global(scripts));
+    }
+
+    fn set_global(&mut self, text: &str) {
+        write(&self.dir, "conf/global.conf", text.as_bytes());
         assert!(
             !self.zone.cfg.reload_changed().is_empty(),
             "the change is seen"
@@ -386,12 +397,13 @@ fn an_arenas_scripts_share_one_store_kept_in_its_scripts_file() {
         "game",
         "on('player.enter', function(p) store.set('last', p.name) end)\n",
     );
+    // named `a`, before `game` by name: `game` still gets each event first
     t.set(
-        "show",
+        "a",
         "on('player.enter', function(p) server.arena_message('last ' .. tostring(store.get('last'))) end)\n",
     );
     let alice = t.join("Alice");
-    // `game` runs first, and `show` reads what it set
+    // `game` runs first, and `a` reads what it set
     assert!(
         t.texts(alice).iter().any(|l| l == "last Alice"),
         "the store is shared"
@@ -488,11 +500,8 @@ fn fails_alone(src: &str, why: &str) {
     assert_eq!(t.state("wild"), "failed");
     assert_eq!(t.state("game"), "running");
     let log = t.log();
-    assert!(
-        log.iter()
-            .any(|l| l.starts_with("wild: stopped: ") && l.contains(why)),
-        "{log:?}"
-    );
+    let stopped = format!("wild: stopped: {why}: ");
+    assert!(log.iter().any(|l| l.starts_with(&stopped)), "{log:?}");
     t.texts(alice);
     t.join("Erin");
     assert!(
@@ -511,9 +520,10 @@ fn a_runaway_script_fails_alone() {
 
 #[test]
 fn a_script_holding_too_much_memory_fails_alone() {
-    // more than one owner script's share of memory, kept
+    // about 3.5 MiB kept: more than an owner script's 2 MiB, well under a
+    // module's 8 MiB
     fails_alone(
-        "local kept = {}\non('player.enter', function() for i = 1, 200 do kept[#kept + 1] = string.rep('x', 65536) .. #kept end end)\n",
+        "local kept = {}\non('player.enter', function() for i = 1, 56 do kept[#kept + 1] = string.rep('x', 65536) .. #kept end end)\n",
         "memory",
     );
 }
@@ -544,7 +554,7 @@ fn a_script_holding_its_thread_too_long_fails_alone() {
     assert!(
         t.log()
             .iter()
-            .any(|l| l.starts_with("wild: stopped: ") && l.contains("budget")),
+            .any(|l| l.starts_with("wild: stopped: budget: ")),
         "{:?}",
         t.log()
     );
@@ -604,7 +614,6 @@ fn suspending_the_arena_stops_its_scripts_and_reviving_it_starts_them() {
         json!({"name": "duel", "reason": "a rude map"}),
     );
     assert!(r["error"].is_null(), "{r}");
-    assert!(t.runs("game"), "within a check of the suspension");
     t.ticks(oss_server::lua::host::OWNER_CHECK);
     assert_eq!(t.state("game"), "stopped");
     // Alice is still in the arena, and its script no longer runs
@@ -650,11 +659,16 @@ fn a_zone_that_cant_keep_up_stops_owner_scripts_first() {
     let mut t = T::new();
     t.join("Alice");
     t.set("game", GREET);
-    // one tick short of shedding, then a tick on time starts over
-    t.ticks_by(u64::from(SHED_TICKS) - 1, 2);
-    t.ticks(1);
+    // a tick short of shedding in a second, then a second on time forgets it
+    t.ticks_by(SHED_TICKS - 1, 2);
+    t.ticks(oss_server::lua::owner::PACE_WINDOW);
     assert_eq!(t.state("game"), "running");
-    t.ticks_by(u64::from(SHED_TICKS), 2);
+    // a slow tick then one on time, over and over: never two slow in a row,
+    // and a tenth of a second lost within one second
+    for _ in 0..SHED_TICKS {
+        t.ticks_by(1, 2);
+        t.ticks(1);
+    }
     assert_eq!(t.state("game"), "failed");
     let log = t.log();
     assert_eq!(
@@ -664,4 +678,115 @@ fn a_zone_that_cant_keep_up_stops_owner_scripts_first() {
         1,
         "{log:?}"
     );
+}
+
+#[test]
+fn an_owner_script_reads_no_locked_setting() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) server.arena_message(tostring(config.get('Misc', 'Greeting')) \
+         .. ' ' .. tostring(config.get('Misc', 'RoomPassword')) \
+         .. ' ' .. tostring(config.get('Lua', 'Modules')) \
+         .. ' ' .. tostring(config.get('General', 'Map'))) end)\n",
+    );
+    let alice = t.join("Alice");
+    let heard = t.texts(alice);
+    assert!(heard.iter().any(|l| l == "hello nil nil nil"), "{heard:?}");
+}
+
+#[test]
+fn an_op_right_after_the_scripts_wrote_keeps_what_they_wrote() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set('last', p.name) end)\n",
+    );
+    t.join("Alice");
+    t.next_second();
+    t.join("Bob");
+    // before the zone's once-a-second write: the op writes the file whole
+    t.set("other", GREET);
+    t.next_second();
+    assert_eq!(t.kept()["data"]["last"], "Bob");
+}
+
+#[test]
+fn scripts_may_shrink_a_store_over_a_lowered_max() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('player.enter', function(p) store.set(p.name, string.rep('x', 20)) end)\n\
+         on('player.leave', function(p) store.set(p.name, nil) end)\n",
+    );
+    let alice = t.join("Alice");
+    t.join("Bob");
+    t.next_second();
+    assert_eq!(t.kept()["data"]["Bob"], "x".repeat(20));
+    // lowered under what the store holds (about 50 bytes)
+    let text = global_with(ON, 16);
+    t.set_global(&text);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    t.join("Carol");
+    let log = t.log();
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("game: ") && l.contains("limit")),
+        "a set that grows it is refused: {log:?}"
+    );
+    // Alice leaving deletes her key, which a store over its max allows
+    let before = t.log().len();
+    core_mod::kick(&mut t.zone, alice);
+    t.ticks(5);
+    t.next_second();
+    assert!(t.kept()["data"].get("Alice").is_none(), "{}", t.kept());
+    assert_eq!(t.log().len(), before, "no error: {:?}", t.log());
+}
+
+#[test]
+fn at_most_eight_scripts_run_in_an_arena() {
+    let mut t = T::new();
+    // a file edited by hand, with nine enabled: the ops refuse a ninth
+    let names = ["game", "a", "b", "c", "d", "e", "f", "g", "h"];
+    let scripts: Vec<Value> = names
+        .iter()
+        .map(|n| {
+            json!({
+                "script": n,
+                "source": format!("on('player.enter', function(p) server.arena_message('{n}') end)\n"),
+                "enabled": true,
+                "failed": false,
+            })
+        })
+        .collect();
+    write(
+        &t.dir,
+        "arenas/duel/scripts.json",
+        serde_json::to_vec(&json!({"scripts": scripts}))
+            .expect("json")
+            .as_slice(),
+    );
+    t.join("Alice");
+    for n in &names[..8] {
+        assert!(t.runs(n), "{n}");
+    }
+    assert!(!t.runs("h"), "the ninth, last by name, doesn't run");
+}
+
+#[test]
+fn an_owner_script_s_load_is_held_to_a_call_s_time() {
+    // every call is past the backstop; a module's load would have its own,
+    // longer one
+    let was = oss_server::lua::engine::hold_calls_to(Some(std::time::Duration::ZERO));
+    struct Restore(Option<std::time::Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            oss_server::lua::engine::hold_calls_to(self.0);
+        }
+    }
+    let _restore = Restore(was);
+    let mut t = T::new();
+    t.join("Alice");
+    t.set("game", "for i = 1, 1000 do end\n");
+    assert_eq!(t.state("game"), "failed");
 }

@@ -239,7 +239,8 @@ fn save_timers(zone: &mut Zone, name: &str, t: &[Timer]) -> Result<(), String> {
 pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
     match arena_dir(zone, name) {
         Some(d) => {
-            crate::lua::host::flush_owner_scripts(zone, &d);
+            crate::lua::host::flush_owner_scripts(zone, &d)
+                .map_err(|e| format!("the arena's running scripts couldn't be kept first: {e}"))?;
             load_scripts(&d)
         }
         None => Ok(Scripts::default()),
@@ -247,11 +248,14 @@ pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
 }
 
 /// Writes the arena's owner scripts whole, in the folder a write to it
-/// lands in ([`write_scripts_in`]); the zone's running scripts then follow
-/// what was written ([`crate::lua::host::owner_scripts_written`]).
+/// lands in ([`write_scripts_in`]), through the zone's one writer of
+/// scripts files, so it never meets a write of the running scripts' log
+/// and data under way ([`crate::lua::owner::write_now`]); the zone's
+/// running scripts then follow what was written
+/// ([`crate::lua::host::owner_scripts_written`]).
 fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> {
     let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
-    write_scripts_in(&dir, s)?;
+    crate::lua::owner::write_now(&dir, Some(s.clone()))?;
     crate::lua::host::owner_scripts_written(zone, &dir);
     Ok(())
 }
