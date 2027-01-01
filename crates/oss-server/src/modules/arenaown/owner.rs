@@ -405,6 +405,46 @@ fn packs(cfg: &crate::config::ConfigFile) -> Result<Vec<(bool, String, String)>,
         .collect())
 }
 
+/// The arena's settings in its configuration's order, (section, key,
+/// value), as `arena_content` lists them (zone-link 0.27.0), and the
+/// modules its locked settings count.
+fn ordered_settings(
+    zone: &Zone,
+    base: &str,
+    cfg: &crate::config::ConfigFile,
+) -> (
+    Vec<(String, String, String)>,
+    crate::modules::zonelink::writes::LockModules,
+) {
+    let settings: Vec<(String, String, String)> = cfg
+        .iter_in_order()
+        .filter_map(|(k, v)| {
+            let (s, k) = k.split_once(':')?;
+            Some((s.to_owned(), k.to_owned(), v.to_owned()))
+        })
+        .collect();
+    let lock = crate::lua::host::owner_settings_lock_modules(zone, base, &settings);
+    (settings, lock)
+}
+
+/// What the arena's owner settings need of its content: its settings and
+/// the modules its locked settings count, without reading its map or
+/// files. `None` as [`content`].
+pub fn settings_content(zone: &mut Zone, name: &str) -> Option<Content> {
+    let (base, own) = match place(zone, name) {
+        Some((_, base)) => (base, true),
+        None if base_of(name) == crate::arena::PUBLIC_BASENAME => (base_of(name), false),
+        None => return None,
+    };
+    let cfg = arena_cfg(zone, &base, own)?;
+    let (settings, lock) = ordered_settings(zone, &base, &cfg);
+    Some(Content {
+        settings,
+        lock_modules: Some(lock),
+        ..Content::default()
+    })
+}
+
 /// The arena's content as the owner writes see it.
 pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
     let (st, base, own) = match place(zone, name) {
@@ -417,15 +457,8 @@ pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
     };
     let cfg = arena_cfg(zone, &base, own)?;
     let name = base.as_str();
-    // in the configuration's order, as arena_content lists it (0.27.0)
-    let settings: Vec<(String, String, String)> = cfg
-        .iter_in_order()
-        .filter_map(|(k, v)| {
-            let (s, k) = k.split_once(':')?;
-            Some((s.to_owned(), k.to_owned(), v.to_owned()))
-        })
-        .collect();
-    let lock_modules = crate::lua::host::owner_settings_lock_modules(zone, name, &settings);
+    let (settings, lock) = ordered_settings(zone, name, &cfg);
+    let lock_modules = Some(lock);
     let map = st.map.clone().or_else(|| {
         let m = cfg.get("General", "Map")?.to_owned();
         if !is_valid_path(&m) {
@@ -834,6 +867,9 @@ impl OwnerWorld for Live<'_> {
     }
     fn served_pack(&mut self, archive: &str) -> Option<String> {
         served(self.w.zone, archive)
+    }
+    fn settings_content(&mut self, arena: &str) -> Option<Content> {
+        settings_content(self.w.zone, arena)
     }
     fn zone_pack_looks(&mut self, arena: &str) -> Vec<Value> {
         crate::modules::features::ops::arena_zone_packs(self.w.zone, arena)

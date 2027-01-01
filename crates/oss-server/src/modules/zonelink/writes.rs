@@ -620,15 +620,28 @@ impl OwnerPolicy {
 /// takes (0.27.0): its type is `text 1024`.
 pub const ALL_TEXT_MAX: usize = 1024;
 
+/// The longest `Section:Key` a setting that is an owner setting only by
+/// `all` may have: the arena's configuration keeps 63 bytes of a line's
+/// key, and the owner's values are written `Section:Key = value`, the
+/// space before `=` among them.
+pub const ALL_KEY_MAX: usize = crate::config::file::MAX_KEY_LEN - 2;
+
+/// The most values an arena's owner may hold for settings that are owner
+/// settings only by `all`, so an owner can't grow the arena's
+/// configuration without end: a change past it is `limit_reached`, with
+/// `limit` `settings`.
+pub const ALL_SET_MAX: usize = 1024;
+
 /// The owner settings of one arena: the policy's typed entries and, with
 /// `all` (0.27.0, "Every setting"), each other setting, less the arena's
 /// locked settings.
 pub struct ArenaOwnerSettings<'a> {
     policy: &'a OwnerPolicy,
     /// The modules the arena's locked settings count
-    /// ([`Content::lock_modules`]); `None` when the zone can't say, and
-    /// then `all` adds no setting.
-    modules: Option<&'a [String]>,
+    /// ([`Content::lock_modules`]); empty when the zone can't say.
+    modules: &'a [String],
+    /// [`Self::modules`] is every one, so `all` may add settings.
+    all_open: bool,
     /// The arena's own configuration, in its order.
     cfg: &'a [(String, String, String)],
 }
@@ -637,15 +650,23 @@ impl<'a> ArenaOwnerSettings<'a> {
     /// The owner settings of the arena whose content is `c` (`None`: the
     /// arena has none yet).
     pub fn new(policy: &'a OwnerPolicy, c: Option<&'a Content>) -> Self {
+        let lock = c.and_then(|c| c.lock_modules.as_ref());
         Self {
             policy,
-            modules: c.and_then(|c| c.lock_modules.as_deref()),
+            modules: lock.map_or(&[], |l| &l.modules),
+            all_open: policy.settings_all && lock.is_some_and(|l| l.complete),
             cfg: c.map_or(&[], |c| &c.settings),
         }
     }
 
+    /// Whether `all` makes settings beyond the typed entries owner settings
+    /// here: it is written, and the arena's modules are known.
+    pub fn all_open(&self) -> bool {
+        self.all_open
+    }
+
     fn locked(&self, section: &str, key: &str) -> bool {
-        locked_setting(section, key, self.modules.unwrap_or(&[]))
+        locked_setting(section, key, self.modules)
     }
 
     /// The owner setting `section`/`key` names, with its section and key as
@@ -657,7 +678,11 @@ impl<'a> ArenaOwnerSettings<'a> {
         if let Some(s) = self.policy.setting(section, key) {
             return Some(s.clone());
         }
-        if !self.policy.settings_all || self.modules.is_none() || !is_word(section) || !is_word(key)
+        // a longer `Section:Key` would never take effect (ALL_KEY_MAX)
+        if !self.all_open
+            || !is_word(section)
+            || !is_word(key)
+            || section.len() + 1 + key.len() > ALL_KEY_MAX
         {
             return None;
         }
@@ -693,7 +718,7 @@ impl<'a> ArenaOwnerSettings<'a> {
     /// arena's configuration has, in its order.
     pub fn listed(&self) -> Vec<OwnerSetting> {
         let mut out: Vec<OwnerSetting> = self.typed().into_iter().cloned().collect();
-        if self.policy.settings_all && self.modules.is_some() {
+        if self.all_open {
             for (section, key, _) in self.cfg {
                 if out.iter().any(|o| o.is(section, key)) {
                     continue;
@@ -881,7 +906,17 @@ pub struct Content {
     /// The modules the arena's locked settings count (0.27.0): a section
     /// named after one is locked. `None` when the zone can't say, so `all`
     /// adds no owner setting.
-    pub lock_modules: Option<Vec<String>>,
+    pub lock_modules: Option<LockModules>,
+}
+
+/// The modules an arena's locked settings count (0.27.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockModules {
+    pub modules: Vec<String>,
+    /// Every one of them. `false` when the modules running in the arena
+    /// couldn't be read: the ones found still lock their sections, and
+    /// `all` adds no owner setting.
+    pub complete: bool,
 }
 
 /// What a write puts in place, once checked.
@@ -917,6 +952,11 @@ pub trait OwnerWorld: ArenaWorld {
     fn content(&mut self, arena: &str) -> Option<Content>;
     /// The SHA-256 (hex) of the archive the zone serves under this name.
     fn served_pack(&mut self, archive: &str) -> Option<String>;
+    /// What the arena's owner settings need of its content: its settings
+    /// and [`Content::lock_modules`]; the rest may be left empty.
+    fn settings_content(&mut self, arena: &str) -> Option<Content> {
+        self.content(arena)
+    }
     /// Puts a checked change in place, all at once.
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String>;
     /// The arena's owner feature entries (zone-link 0.5.0), by id.
@@ -1379,7 +1419,7 @@ pub fn begin(
     }
     // a settings write reads the arena's content for its owner settings
     let settings_content = if op == "set_arena_settings" {
-        world.content(&a.name)
+        world.settings_content(&a.name)
     } else {
         None
     };
@@ -1459,8 +1499,13 @@ pub fn begin(
     if let Err(e) = take_minute(world, policy, &a.name) {
         return done(e);
     }
-    // 3. the op's own checks before any fetch
-    let content = world.content(&a.name).unwrap_or_default();
+    // 3. the op's own checks before any fetch; a settings write has what it
+    // needs
+    let content = if op == "set_arena_settings" {
+        Content::default()
+    } else {
+        world.content(&a.name).unwrap_or_default()
+    };
     let need = |limit: u64| Need {
         url: a.url.clone().unwrap_or_default(),
         sha256: a.sha256.clone().unwrap_or_default(),
@@ -1471,6 +1516,9 @@ pub fn begin(
     let (fetch, what) = match op {
         "set_arena_settings" => {
             if let Err(e) = values_fit(&owned, &a.changes) {
+                return done(e);
+            }
+            if let Err(e) = all_set_fits(&owned, &world.owner_values(&a.name), &changes) {
                 return done(e);
             }
             (None, What::Settings(changes))
@@ -2632,6 +2680,40 @@ fn values_fit(
     Ok(())
 }
 
+/// [`ALL_SET_MAX`]: after `changes`, the owner holds at most that many
+/// values for settings no typed entry names. `had` is what they hold now.
+fn all_set_fits(
+    owned: &ArenaOwnerSettings<'_>,
+    had: &[(String, String, String)],
+    changes: &[(String, String, Option<String>)],
+) -> Result<(), ErrorObj> {
+    if !owned.all_open() {
+        return Ok(());
+    }
+    let same = |s: &str, k: &str, s2: &str, k2: &str| {
+        s.eq_ignore_ascii_case(s2) && k.eq_ignore_ascii_case(k2)
+    };
+    let untyped = |s: &str, k: &str| owned.policy.setting(s, k).is_none();
+    let kept = had
+        .iter()
+        .filter(|(s, k, _)| untyped(s, k))
+        .filter(|(s, k, _)| !changes.iter().any(|(cs, ck, _)| same(s, k, cs, ck)))
+        .count();
+    let set = changes
+        .iter()
+        .filter(|(s, k, v)| v.is_some() && untyped(s, k))
+        .count();
+    if kept + set > ALL_SET_MAX {
+        let mut e = err(
+            "limit_reached",
+            "The arena's owner holds as many values for other settings as this zone allows.",
+        );
+        e.extra.insert("limit".into(), "settings".into());
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// A settings write's change, its answer and its `changed` description.
 fn settings_change(
     name: &str,
@@ -2726,13 +2808,14 @@ pub fn set_settings(
         ));
     }
     let record = record_for_zone_write(book, world, policy, &name, &player)?;
-    let content = world.content(&name);
+    let content = world.settings_content(&name);
     let owned = ArenaOwnerSettings::new(policy, content.as_ref());
     let rows = owner_rows(&owned, changes, false)?;
     active(record)?;
     take_minute(world, policy, &name)?;
     values_fit(&owned, &rows)?;
     let had = world.owner_values(&name);
+    all_set_fits(&owned, &had, &rows)?;
     let before = rows
         .iter()
         .map(|(s, k, _)| {
@@ -2790,7 +2873,13 @@ mod tests {
 
     #[test]
     fn owner_setting_text_with_all_names_any_setting_not_locked() {
-        use super::{ArenaOwnerSettings, Content, OwnerPolicy};
+        use super::{ArenaOwnerSettings, Content, LockModules, OwnerPolicy};
+        let lock = |m: &[&str], complete| {
+            Some(LockModules {
+                modules: m.iter().map(|m| (*m).to_owned()).collect(),
+                complete,
+            })
+        };
         let (mut p, _) =
             OwnerPolicy::from_settings(|k| (k == "OwnerSettings").then(|| "all".to_owned()));
         let warn = p.read_text([
@@ -2801,24 +2890,45 @@ mod tests {
         assert_eq!(warn.len(), 2, "{warn:?}");
         let c = Content {
             settings: vec![("Kill".into(), "Bounty".into(), "4".into())],
-            lock_modules: Some(Vec::new()),
+            lock_modules: lock(&[], true),
             ..Content::default()
         };
         let owned = ArenaOwnerSettings::new(&p, Some(&c));
         let listed = owned.listed();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].label.as_deref(), Some("Bounty"));
-        // a zone that can't say what the arena runs opens nothing by all
-        let unknown = Content {
-            lock_modules: None,
+        // a zone that can't say what the arena runs opens nothing by all,
+        // nor one that knows only some of it
+        for lock_modules in [None, lock(&[], false)] {
+            let unknown = Content {
+                lock_modules,
+                ..c.clone()
+            };
+            let owned = ArenaOwnerSettings::new(&p, Some(&unknown));
+            assert!(!owned.all_open());
+            assert!(owned.listed().is_empty());
+            assert!(owned.setting("Kill", "Bounty").is_none());
+        }
+        // what is known still locks a typed entry
+        let (typed, _) = OwnerPolicy::from_settings(|k| {
+            (k == "OwnerSettings").then(|| "Kill:Bounty int 0 9".to_owned())
+        });
+        let partial = Content {
+            lock_modules: lock(&["kill"], false),
             ..c.clone()
         };
-        let owned = ArenaOwnerSettings::new(&p, Some(&unknown));
-        assert!(owned.listed().is_empty());
+        let owned = ArenaOwnerSettings::new(&typed, Some(&partial));
         assert!(owned.setting("Kill", "Bounty").is_none());
+        assert!(owned.typed().is_empty());
+        // a Section:Key the configuration would cut short
+        let owned = ArenaOwnerSettings::new(&p, Some(&c));
+        let long = "k".repeat(64);
+        assert!(owned.setting("Kill", &long).is_none());
+        assert!(owned.setting("Kill", &"k".repeat(57)).is_some(), "62 bytes");
+        assert!(owned.setting("Kill", &"k".repeat(58)).is_none(), "63 bytes");
         // a module the arena runs locks its section
         let ctf = Content {
-            lock_modules: Some(vec!["kill".to_owned()]),
+            lock_modules: lock(&["kill"], true),
             ..c
         };
         let owned = ArenaOwnerSettings::new(&p, Some(&ctf));

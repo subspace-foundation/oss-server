@@ -61,6 +61,11 @@ impl T {
     /// A zone whose `[Arenas]` gets `arenas` after `OwnerWrites`, with
     /// `duel` requested by Alice.
     fn new(arenas: &str) -> T {
+        T::with_template(arenas, TEMPLATE)
+    }
+
+    /// As [`T::new`], with `template` as the owned arenas' template.
+    fn with_template(arenas: &str, template: &str) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("owner-settings-all-{}-{n}", std::process::id()));
@@ -83,7 +88,7 @@ impl T {
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
         );
         w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
-        w("arena-templates/default/arena.conf", TEMPLATE.as_bytes());
+        w("arena-templates/default/arena.conf", template.as_bytes());
         let zone = ServerBuilder::new(&dir)
             .modules(DEFAULT_MODULES.iter().copied().chain(["arenaown"]))
             .build_zone()
@@ -519,4 +524,75 @@ fn said_to(t: &mut T, p: PlayerId) -> Vec<String> {
             String::from_utf8_lossy(&c.text).into_owned()
         })
         .collect()
+}
+
+#[test]
+fn a_lua_module_the_arena_names_locks_its_section() {
+    let template = TEMPLATE.replace(
+        "[Lua]\nModules =\n",
+        "[Lua]\nModules = duelrules\n[DuelRules]\nRounds = 3\n",
+    );
+    let mut t = T::with_template("OwnerSettings = all", &template);
+    assert!(
+        !t.names().iter().any(|n| n.starts_with("DuelRules:")),
+        "{:?}",
+        t.names()
+    );
+    assert_eq!(t.code(one("duelrules", "Rounds", Some("9"))), "forbidden");
+    assert_eq!(t.setting("DuelRules", "Rounds").as_deref(), Some("3"));
+}
+
+#[test]
+fn a_section_and_key_the_configuration_would_cut_short_is_refused() {
+    let mut t = T::new("OwnerSettings = all");
+    // Section:Key of 62 bytes is kept whole; 63 would not be, with the
+    // space before the `=` it is written with
+    let ok = "k".repeat(62 - "Misc:".len());
+    let res = t.set(one("Misc", &ok, Some("1")));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(t.setting("Misc", &ok).as_deref(), Some("1"));
+    let long = "k".repeat(63 - "Misc:".len());
+    assert_eq!(t.code(one("Misc", &long, Some("1"))), "forbidden");
+}
+
+#[test]
+fn an_owner_holds_at_most_so_many_values_by_all() {
+    use oss_server::modules::zonelink::writes::ALL_SET_MAX;
+    let mut t =
+        T::new("OwnerSettings = all, Ship1:InitialSpeed int 0 5000\nWritesPerMinute = 65535");
+    let batch = |from: usize, n: usize| -> Value {
+        (from..from + n)
+            .map(|i| json!({"section": "Cap", "key": format!("K{i}"), "value": "v"}))
+            .collect()
+    };
+    let mut held = 0;
+    while held < ALL_SET_MAX {
+        let n = (ALL_SET_MAX - held).min(64);
+        let res = t.set(batch(held, n));
+        assert!(res["error"].is_null(), "at {held}: {res}");
+        held += n;
+    }
+    let res = t.set(batch(held, 1));
+    assert_eq!(res["error"]["code"], "limit_reached", "{res}");
+    assert_eq!(res["error"]["limit"], "settings", "{res}");
+    assert_eq!(t.setting("Cap", &format!("K{held}")), None);
+    // a typed entry, a change to one held, and a removal still go through
+    let res = t.set(one("Ship1", "InitialSpeed", Some("10")));
+    assert!(res["error"].is_null(), "typed: {res}");
+    let res = t.set(one("Cap", "K0", Some("w")));
+    assert!(res["error"].is_null(), "changed: {res}");
+    let res = t.set(json!([
+        {"section": "Cap", "key": "K1", "value": null},
+        {"section": "Cap", "key": "New", "value": "v"},
+    ]));
+    assert!(res["error"].is_null(), "one out, one in: {res}");
+    // the zone's own writes count the same
+    let refused = arenaown::set_settings(
+        &mut t.zone,
+        "Duel",
+        "Alice",
+        &[("Cap".into(), "Another".into(), Some("v".into()))],
+    )
+    .expect_err("past the limit");
+    assert_eq!(refused.code, "limit_reached");
 }

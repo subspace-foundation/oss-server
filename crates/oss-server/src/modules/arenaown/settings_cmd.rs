@@ -58,7 +58,8 @@ pub fn parse(params: &str) -> Result<Ask, &'static str> {
 }
 
 /// The line `?ownerset` ends its list with when every setting that is not
-/// locked is an owner setting (`OwnerSettings = all`).
+/// locked is an owner setting (`OwnerSettings = all`, and the arena's
+/// modules are known).
 pub const ALL_LINE: &str =
     "Any other setting that is not locked may be set too: ?ownerset <section>:<key> <value>.";
 
@@ -150,12 +151,12 @@ pub fn c_ownerset(zone: &mut Zone, inv: &Invocation<'_>) {
             let mine = super::owner::arena_dir(zone, &arena.to_ascii_lowercase())
                 .map(|d| super::owner::load(&d).settings)
                 .unwrap_or_default();
-            let content = super::owner::content(zone, &arena.to_ascii_lowercase());
+            let content = super::owner::settings_content(zone, &arena.to_ascii_lowercase());
             let owned = ArenaOwnerSettings::new(&policy, content.as_ref());
             let cfg = zone.cfg.open_arena(&arena).ok();
             let lines = list_lines(
                 &owned,
-                policy.settings_all,
+                owned.all_open(),
                 |s, k| cfg.as_ref().and_then(|c| c.get(s, k)).map(str::to_owned),
                 &mine,
             );
@@ -225,13 +226,16 @@ mod tests {
 
     #[test]
     fn the_list_marks_the_owners_values() {
-        use crate::modules::zonelink::writes::{Content, OwnerPolicy};
+        use crate::modules::zonelink::writes::{Content, LockModules, OwnerPolicy};
         let (p, _) = OwnerPolicy::from_settings(|k| {
             (k == "OwnerSettings")
                 .then(|| "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000".to_owned())
         });
         let c = Content {
-            lock_modules: Some(vec!["ctf".to_owned()]),
+            lock_modules: Some(LockModules {
+                modules: vec!["ctf".to_owned()],
+                complete: true,
+            }),
             ..Content::default()
         };
         let mine = vec![(

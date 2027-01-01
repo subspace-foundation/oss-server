@@ -806,14 +806,15 @@ fn owner_lock_modules(
 /// running in each arena of that base name, the ones its `[Lua] Modules`
 /// and `NpcModules` name, and every module of the zone's own, as its owner
 /// scripts count them. `cfg` is the arena's configuration, (section, key,
-/// value). `None` when what runs can't be read now, so the caller offers no
-/// setting that only a lock list would let through.
+/// value). When what runs can't be read now, the rest, marked not
+/// complete, so `all` opens nothing while they still lock their sections.
 pub fn owner_settings_lock_modules(
     zone: &Zone,
     base: &str,
     cfg: &[(String, String, String)],
-) -> Option<Vec<String>> {
+) -> crate::modules::zonelink::writes::LockModules {
     let mut running = Vec::new();
+    let mut complete = true;
     if let Some(k) = key(zone) {
         let ids: Vec<ArenaId> = zone
             .arenas
@@ -821,7 +822,7 @@ pub fn owner_settings_lock_modules(
             .filter(|a| a.basename.eq_ignore_ascii_case(base))
             .map(|a| a.id)
             .collect();
-        let read = ZONES.with(|z| {
+        complete = ZONES.with(|z| {
             let Ok(z) = z.try_borrow() else {
                 return false;
             };
@@ -832,11 +833,11 @@ pub fn owner_settings_lock_modules(
             }
             true
         });
-        if !read {
-            return None;
-        }
     }
-    Some(owner_lock_modules(zone, cfg, &running))
+    crate::modules::zonelink::writes::LockModules {
+        modules: owner_lock_modules(zone, cfg, &running),
+        complete,
+    }
 }
 
 /// Whether an owner script may run in `arena`, one of the zone's or a
