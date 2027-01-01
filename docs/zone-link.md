@@ -221,6 +221,36 @@ checks and journal as any bundle, but nothing runs on the server:
 - `list_features` reports each arena `running` or `stopped`, as the arena
   is, and `feature_log` has no lines.
 
+### A pack's signature
+
+A bundle may carry its pack's signature (feature-bundle 0.13.0, "The pack's
+signature"). When it verifies against the pack's archive, the install or
+update writes it beside the archive as
+`packs/<pack id>-<version>.pack.sig`, in the same journaled transaction as
+the archive, and the feature's record says the feature **vouches** for it
+(zone-link 0.42.0). Players whose clients ask for signatures get that pack's
+entry signed.
+
+- **None, or one that fails:** the install or update still succeeds, and the
+  pack is sent unsigned. A failing signature is a warning in the log, under
+  `features`, with the reason. The file beside the archive is removed, unless
+  another installed feature that uses the same archive vouches for it. That
+  includes a file you placed there by hand, which a verified one also
+  replaces.
+- **Several features, one archive:** the file stays while any installed
+  feature that uses the archive vouches for it.
+- **Removing** a feature, or updating it to another pack or to none, ends
+  its vouching but leaves the file: the archive stays in `packs/`, and the
+  file stays beside it.
+- **Rollback:** a failed install or update puts the file back as it was, or
+  its absence, and the records with it, and so does a rollback at start.
+- **Adding an owner's arena** to an installed feature fetches nothing and
+  leaves the file alone.
+
+A pack the zone loads after the op, such as a new install's, is sent with
+the file as the op left it. A pack the zone had already loaded keeps the
+signature it loaded with until the zone restarts.
+
 ### NPC packs
 
 A bundle of kind `"npcs"` is an NPC pack (feature-bundle 0.9.0): NPCs,

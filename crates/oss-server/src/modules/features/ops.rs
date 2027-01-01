@@ -1020,6 +1020,7 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
             version: p.version.clone(),
             sha256: p.sha256.clone(),
             required: pack_required,
+            vouches: bundle::pack_signature(&c.bundle).signature.is_some(),
         }),
         scope: match scope {
             Scope::Zone => "zone".into(),
@@ -1301,6 +1302,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
     };
     let record = new_record(&c, &req.scope, req.pack_required);
     let unwritten = unwritten_arena_files(&c.bundle);
+    let sig_problem = bundle::pack_signature(&c.bundle).problem;
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     let plan = plan_for(&p, &c.bundle, &record, &old, records, Vec::new());
@@ -1322,6 +1324,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         Box::new(move |z, r| {
             if r.is_ok() {
                 warn_unwritten(&r2.id, &unwritten);
+                warn_pack_signature(&r2.id, sig_problem);
             }
             done(z, r.map(|()| r2))
         }),
@@ -1619,6 +1622,7 @@ pub fn update(
         }
     };
     let unwritten = unwritten_arena_files(&c.bundle);
+    let sig_problem = bundle::pack_signature(&c.bundle).problem;
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     // the old version's folder goes only once the new one runs
@@ -1645,6 +1649,7 @@ pub fn update(
                     super::note(z, &r2.id, &arena, "warn", text);
                 }
                 warn_unwritten(&r2.id, &unwritten);
+                warn_pack_signature(&r2.id, sig_problem);
             }
             done(z, r.map(|()| (r2, migrated)))
         }),
@@ -2715,6 +2720,12 @@ pub fn owner_install(
     let old = records.clone();
     let arena = req.arena.clone();
     let next = next_order(&records, &arena);
+    // a first install fetched the bundle and keeps its pack's signature; one
+    // more arena for an installed feature fetched nothing and leaves it
+    let sig_problem = installed
+        .is_none()
+        .then(|| bundle::pack_signature(&checked).problem)
+        .flatten();
     let (record, plan) = match &installed {
         None => {
             let c = Checked {
@@ -2763,7 +2774,12 @@ pub fn owner_install(
         p,
         tx,
         plan,
-        Box::new(move |z, r| done(z, r.map(|()| r2))),
+        Box::new(move |z, r| {
+            if r.is_ok() {
+                warn_pack_signature(&r2.id, sig_problem);
+            }
+            done(z, r.map(|()| r2))
+        }),
     );
 }
 
@@ -3394,8 +3410,8 @@ struct Plan {
     records: Records,
     /// The bundle to unpack, and where.
     unpack: Option<Unpack>,
-    /// The pack archive to add, and where.
-    archive: Option<(PathBuf, Vec<u8>)>,
+    /// The pack archive to add, and its signature file.
+    archive: Option<PackWrite>,
     /// Live copies to set: module → the unpacked `server/` folder, or
     /// `None` to remove it.
     live: Vec<(String, Option<PathBuf>)>,
@@ -3412,6 +3428,57 @@ struct Plan {
 
 /// Config files' new own text (without the store's block), by path.
 type Edits = BTreeMap<PathBuf, Vec<u8>>;
+
+/// An install's or update's pack archive, and what becomes of the pack
+/// signature file beside it (zone-link 0.42.0).
+struct PackWrite {
+    /// Where the archive goes, and its bytes.
+    path: PathBuf,
+    bytes: Vec<u8>,
+    /// The signature file's write: its path, and its new bytes or `None` to
+    /// remove it, or `None` to leave it as it is. Journaled and snapshotted
+    /// with the config writes, so a rollback puts the file back as it was.
+    signature: Option<(PathBuf, Option<Vec<u8>>)>,
+}
+
+/// The signature file write for `b`'s pack, with `records` the installed
+/// features after the op: the verified signature the bundle carries,
+/// replacing the file there; otherwise the file's removal, unless another
+/// installed feature using the archive vouches for it. The op's own record
+/// in `records` vouches only when the bundle's signature verified, so it
+/// never keeps a file its bundle didn't bring.
+fn signature_write(
+    p: &Paths,
+    b: &CheckedBundle,
+    records: &Records,
+) -> Option<(PathBuf, Option<Vec<u8>>)> {
+    let m = &b.pack.as_ref()?.checked.manifest;
+    let path = p.pack_signature(&m.pack_id, &m.version);
+    if let Some(text) = bundle::pack_signature(b).signature {
+        return Some((path, Some(text.into_bytes())));
+    }
+    let vouched = records.values().any(|r| {
+        r.pack
+            .as_ref()
+            .is_some_and(|pk| pk.vouches && pk.id == m.pack_id && pk.version == m.version)
+    });
+    (!vouched).then_some((path, None))
+}
+
+/// Once an install or update of `id` is done: says in the log why the pack
+/// signature its bundle carried was not kept (`problem`, from
+/// [`bundle::pack_signature`]), so an operator knows its pack is sent
+/// unsigned. The op is never refused for it.
+fn warn_pack_signature(id: &str, problem: Option<pack_archive::PackError>) {
+    if let Some(problem) = problem {
+        tracing::warn!(
+            target: "features",
+            id,
+            "the bundle's pack signature is not kept beside the pack, which is sent unsigned: {}",
+            problem.message
+        );
+    }
+}
 
 /// Where the live copies of `live`'s modules came from under `old`.
 fn old_live(
@@ -3447,7 +3514,11 @@ fn plan_for(
         .collect();
     let archive = b.pack.as_ref().map(|pk| {
         let m = &pk.checked.manifest;
-        (p.pack_archive(&m.pack_id, &m.version), pk.archive.clone())
+        PackWrite {
+            path: p.pack_archive(&m.pack_id, &m.version),
+            bytes: pk.archive.clone(),
+            signature: signature_write(p, b, &records),
+        }
     });
     Plan {
         edits: Edits::new(),
@@ -4505,7 +4576,8 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     const STAGE: Option<&str> = Some("installing");
     stage(zone, "installing");
     let prepared = (|| {
-        let writes = render(zone, &p, &plan.records, &plan.edits, plan.unpack.as_ref())?;
+        let mut writes = render(zone, &p, &plan.records, &plan.edits, plan.unpack.as_ref())?;
+        writes.extend(plan.archive.as_ref().and_then(|a| a.signature.clone()));
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
@@ -4548,7 +4620,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
             added_archive: plan
                 .archive
                 .as_ref()
-                .map(|(a, _)| a.clone())
+                .map(|a| a.path.clone())
                 .filter(|a| !a.exists()),
             stores: store_files(zone, writes.iter().map(|(path, _)| path.clone())),
         };
@@ -4575,10 +4647,10 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
         if let Some((dir, files)) = &plan.unpack {
             store::write_tree(dir, files)?;
         }
-        if let Some((path, bytes)) = &plan.archive
+        if let Some(a) = &plan.archive
             && journal.added_archive.is_some()
         {
-            store::write_durably(path, bytes)?;
+            store::write_durably(&a.path, &a.bytes)?;
         }
         for (m, from) in &plan.live {
             store::set_live(&p.live(m), from.as_deref())?;

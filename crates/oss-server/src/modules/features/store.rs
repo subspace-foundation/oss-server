@@ -73,6 +73,11 @@ impl Paths {
     pub fn pack_archive(&self, id: &str, version: &str) -> PathBuf {
         self.pack_dir.join(format!("{id}-{version}.zip"))
     }
+    /// The pack signature file beside [`Paths::pack_archive`] (zone-link
+    /// 0.42.0).
+    pub fn pack_signature(&self, id: &str, version: &str) -> PathBuf {
+        self.pack_dir.join(format!("{id}-{version}.pack.sig"))
+    }
 }
 
 /// The bundle's pack, as installed.
@@ -82,6 +87,12 @@ pub struct PackRecord {
     pub version: String,
     pub sha256: String,
     pub required: bool,
+    /// The feature vouches for the pack signature file beside the archive
+    /// (zone-link 0.42.0): its bundle carried the signature, and it
+    /// verified, when it was installed or updated. The file stays while any
+    /// installed feature using the archive vouches for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vouches: bool,
 }
 
 /// An installed feature.

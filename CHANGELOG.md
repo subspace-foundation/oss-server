@@ -5,6 +5,21 @@ notes on GitHub cover what is listed under its version here.
 
 ## Unreleased
 
+### Added
+
+- **Feature installs keep the pack's signature beside the archive**
+  (oss-server#577). A bundle that carries its pack's signature, when it
+  verifies, now has it written as `packs/<pack id>-<version>.pack.sig` in
+  the install's or update's transaction, so clients that ask for signatures
+  get that pack's entry signed (zone-link 0.42.0 to 0.42.2). One that fails
+  is a warning in the log and the install still succeeds. An install or
+  update that brings none removes the file there, one you placed by hand
+  included, unless another installed feature using the same archive
+  vouches for it. Removing a feature leaves the file, as it leaves the
+  archive. A rollback puts the file back as it was. A pack the zone had
+  already loaded keeps its signature until restart, and so does a
+  `.pack.sig` put beside a pack by hand.
+
 ### Changed
 
 - **Built against oss-core d9d551d** (oss-server#653). The new oss-core brings:
