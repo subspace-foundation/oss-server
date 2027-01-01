@@ -16,7 +16,7 @@
 //! Templates = default      ; folders in zone/arena-templates; the first is the default
 //! ArchiveAfterDays = 30    ; 0 never archives
 //! Reserved =               ; names nobody may request, besides the built-in ones
-//! OwnerControls =          ; arena controls allowed: privacy, restart, messages
+//! OwnerControls =          ; arena controls allowed: privacy, restart, messages, discard
 //! InvitesMax = 50          ; invite list size, 0-1000
 //! MessagesMax = 5          ; timed messages per arena, 0-16
 //! MessageMinSecs = 300     ; shortest time between sendings, 60-86400
