@@ -18,7 +18,8 @@
 //!   loop again once they are back in the arena in a ship while the
 //!   encounter is engaged (of several encounters of the pack, only the
 //!   latest loop). The defeat's `victory` goes to the audience in the arena
-//!   and not spectating. One who leaves the zone is forgotten, so a player
+//!   and not spectating. A quest's `music` reaching one who is away means
+//!   no loop is given back to them. One who leaves the zone is forgotten, so a player
 //!   given their id later is no one's audience.
 //! - **Despawns and dropped worlds.** An NPC removed without a death
 //!   ([`gone`]), or its world going ([`gone_all`]), ends its encounter at
@@ -35,7 +36,8 @@
 //!   a second for a player and pack: a cue due sooner waits, and when the
 //!   pace allows only the latest waiting one is sent ([`flush`], wherever
 //!   the player is by then), though a `stop` never takes a waiting fight
-//!   loop's place. A reset or a defeat, or the player leaving the arena or
+//!   loop's place. If that loop is then dropped, the `stop` it stood in for
+//!   goes after all. A reset or a defeat, or the player leaving the arena or
 //!   spectating, drops a loop of that encounter still waiting for them. The
 //!   encounters of one pack share its one track: a later encounter's cue
 //!   replaces an earlier's.
@@ -187,7 +189,10 @@ impl ArenaMusic {
 enum Source {
     /// A fight loop of the encounter of NPC `npc` in `arena`.
     Loop(ArenaId, usize),
-    /// Anything else: a `stop`, a `victory`, a quest's `music`.
+    /// A quest's `music`: it replaced the NPCs' music of the pack, so no
+    /// encounter gives its loop back to a player it reached while away.
+    Quest,
+    /// Anything else: a `stop`, a `victory`.
     Other,
 }
 
@@ -368,8 +373,8 @@ pub fn gone_all(zone: &mut Zone, st: &mut ArenaNpcs) {
 /// those of it who listen.
 fn stop_now(zone: &mut Zone, music: &ArenaMusic, n: usize, pack: &str, audience: &[PlayerId]) {
     for &p in audience {
-        drop_waiting(zone, music.arena, n, p, pack);
-        if stops(zone, music, n, p, pack) {
+        let owed = drop_waiting(zone, music, n, p, pack);
+        if stops(zone, music, n, p, pack) || owed.is_some() {
             deliver(zone, p, pack, stop(), Source::Other);
         }
     }
@@ -401,6 +406,15 @@ fn listens(zone: &Zone, arena: ArenaId, n: usize, p: PlayerId, pack: &str) -> bo
         == Some(&Source::Loop(arena, n))
 }
 
+/// Who sent `p` their last cue of `pack`, if anyone.
+fn last(zone: &Zone, p: PlayerId, pack: &str) -> Option<Source> {
+    zone.players
+        .get(p)
+        .and_then(|x| x.ext.get::<PlayerMusic>())
+        .and_then(|m| m.last.get(pack))
+        .copied()
+}
+
 /// The source of the cue of `pack` waiting for `p`, if any.
 fn waiting(zone: &Zone, p: PlayerId, pack: &str) -> Option<Source> {
     zone.players
@@ -419,18 +433,39 @@ fn stops(zone: &Zone, music: &ArenaMusic, n: usize, p: PlayerId, pack: &str) -> 
         && waiting(zone, p, pack).is_none()
 }
 
-/// Drops a loop of encounter `n` of `arena` waiting for `p`.
-fn drop_waiting(zone: &mut Zone, arena: ArenaId, n: usize, p: PlayerId, pack: &str) {
-    if let Some(m) = zone
+/// Drops a loop of encounter `n` waiting for `p`. If that leaves `p` on the
+/// loop of another encounter of the arena that has ended or that `p` left
+/// (whose `stop` gave way to the loop dropped), with nothing else of the
+/// pack due, returns that encounter: it owes `p` a `stop`.
+fn drop_waiting(
+    zone: &mut Zone,
+    music: &ArenaMusic,
+    n: usize,
+    p: PlayerId,
+    pack: &str,
+) -> Option<usize> {
+    let arena = music.arena;
+    let m = zone
         .players
         .get_mut(p)
-        .and_then(|x| x.ext.get_mut::<PlayerMusic>())
-        && m.waiting
-            .get(pack)
-            .is_some_and(|(_, s)| *s == Source::Loop(arena, n))
+        .and_then(|x| x.ext.get_mut::<PlayerMusic>())?;
+    if !m
+        .waiting
+        .get(pack)
+        .is_some_and(|(_, s)| *s == Source::Loop(arena, n))
     {
-        m.waiting.remove(pack);
+        return None;
     }
+    m.waiting.remove(pack);
+    let Some(Source::Loop(a, k)) = m.last.get(pack).copied() else {
+        return None;
+    };
+    let over = music
+        .encounters
+        .get(&k)
+        .is_none_or(|e| e.away.contains_key(&p));
+    let due = music.due.iter().any(|(_, q, c, _)| *q == p && c == pack);
+    (a == arena && k != n && over && !due).then_some(k)
 }
 
 /// A quest's `music` was sent `p` for `pack`: it replaces any NPC's music
@@ -441,7 +476,7 @@ pub fn replaced(zone: &mut Zone, p: PlayerId, pack: &str) {
         .get_mut(p)
         .and_then(|x| x.ext.get_mut::<PlayerMusic>())
     {
-        m.last.insert(pack.to_owned(), Source::Other);
+        m.last.insert(pack.to_owned(), Source::Quest);
         m.waiting.remove(pack);
     }
 }
@@ -539,14 +574,16 @@ pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
     for e in std::mem::take(&mut st.music.ending) {
         for &p in &e.audience {
             st.music.unqueue(e.npc, p);
-            drop_waiting(zone, arena, e.npc, p, &e.pack);
+            let owed = drop_waiting(zone, &st.music, e.npc, p, &e.pack);
             let cue = match &e.victory {
                 Some(t) if present(zone, arena, p) => Some(play(CueOp::Play, t)),
                 Some(_) => None,
                 None => stops(zone, &st.music, e.npc, p, &e.pack).then(stop),
             };
-            if let Some(cue) = cue {
-                st.music.queue(e.npc, p, &e.pack, cue);
+            match (cue, owed) {
+                (Some(cue), _) => st.music.queue(e.npc, p, &e.pack, cue),
+                (None, Some(k)) => st.music.queue(k, p, &e.pack, stop()),
+                (None, None) => {}
             }
         }
     }
@@ -579,6 +616,7 @@ pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
                 // only a listener when they went gets the loop back, and of
                 // several encounters of the pack only the latest
                 if away == Some(true)
+                    && last(zone, p, &pack) != Some(Source::Quest)
                     && let Some(t) = &current
                     && back
                         .get(&(p, pack.clone()))
@@ -599,9 +637,11 @@ pub fn tick(zone: &mut Zone, st: &mut ArenaNpcs) {
                     e.away.insert(p, listened);
                 }
                 st.music.unqueue(n, p);
-                drop_waiting(zone, arena, n, p, &pack);
+                let owed = drop_waiting(zone, &st.music, n, p, &pack);
                 if stops(zone, &st.music, n, p, &pack) {
                     st.music.queue(n, p, &pack, stop());
+                } else if let Some(k) = owed {
+                    st.music.queue(k, p, &pack, stop());
                 }
             }
         }

@@ -979,3 +979,116 @@ fn coming_back_restores_only_the_loop_they_were_hearing() {
     assert_eq!(h.cues(ann), vec![lp("duet")], "B's loop alone");
     assert_eq!(h.cues(cy), vec![], "nothing back");
 }
+
+/// How B's waiting loop is dropped before it is sent.
+#[derive(Clone, Copy)]
+enum Dropped {
+    /// The world goes (`end_all`).
+    World,
+    /// Ann spectates.
+    Spectate,
+}
+
+/// Encounter A (the quartet, the lower NPC index) ends while B's newer loop
+/// waits for Ann, so A's `stop` gives way; then B's loop is dropped before
+/// it is sent. Ann would hear A's loop on, so A's `stop` goes after all.
+fn a_stop_that_gave_way_goes_when_the_newer_loop_is_dropped(how: Dropped) {
+    let mut h = H::new("Spawn1 = quartet 8192 8192\nSpawn2 = duet 3000 3000\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_COURT);
+    h.run(50);
+    assert_eq!(h.cues(ann), vec![lp("one")]);
+    h.cues(bo);
+    h.next_second();
+    for _ in 0..2 {
+        h.hit(ann, 2000);
+        h.run(2);
+    }
+    assert_eq!(
+        h.cues(ann),
+        vec![lp("two"), lp("three")],
+        "the pace is full"
+    );
+    h.hit_npc(1, ann, 10);
+    h.run(2);
+    h.hit(ann, 10000);
+    h.run(2);
+    assert_eq!(h.cues(ann), vec![], "A's stop gave way to B's waiting loop");
+    match how {
+        Dropped::World => {
+            let a = h.arena();
+            let mut npcs = npc::take(&h.zone).expect("loaded");
+            let mut st = npcs.arenas.remove(&a).expect("a world");
+            npc::world::end_all(&mut h.zone, &mut st);
+            npc::put(&mut h.zone, npcs);
+        }
+        Dropped::Spectate => h.ship(ann, 8),
+    }
+    h.next_second();
+    h.run(1);
+    let got = h.cues(ann);
+    assert_eq!(got.first(), Some(&stop()), "{got:?}");
+    assert!(!got.contains(&lp("duet")), "{got:?}");
+}
+
+#[test]
+fn a_stop_that_gave_way_goes_when_the_world_drops_the_newer_loop() {
+    a_stop_that_gave_way_goes_when_the_newer_loop_is_dropped(Dropped::World);
+}
+
+#[test]
+fn a_stop_that_gave_way_goes_when_spectating_drops_the_newer_loop() {
+    a_stop_that_gave_way_goes_when_the_newer_loop_is_dropped(Dropped::Spectate);
+}
+
+/// A quest's music that reaches a listener while they are away replaces the
+/// NPC's loop for them: coming back restores nothing.
+#[test]
+fn a_quest_s_music_while_away_means_no_loop_back() {
+    let mut h = H::new("Spawn1 = drummer 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_YARD);
+    h.run(50);
+    h.hit(bo, 10);
+    h.run(5);
+    assert_eq!(h.cues(bo), vec![lp("drums")]);
+    h.cues(ann);
+    h.next_second();
+    h.ship(bo, 8);
+    h.run(2);
+    assert_eq!(h.cues(bo), vec![stop()], "spectating");
+    h.anthem(ann);
+    assert_eq!(h.cues(bo), vec![play("anthem")], "reaches the spectator");
+    h.next_second();
+    h.ship(bo, 0);
+    h.keep(bo, IN_YARD);
+    h.run(5);
+    assert_eq!(h.cues(bo), vec![], "the quest's track plays on");
+}
+
+/// A player's leaving the zone seen while the worlds are taken is applied
+/// when they are put back: the player is no one's audience, so spectating
+/// sends no `stop`.
+#[test]
+fn a_zone_leaver_seen_while_the_worlds_are_taken_is_forgotten_when_they_are_back() {
+    let mut h = H::new("Spawn1 = drummer 8192 8192\n");
+    let ann = h.join("Ann", FULL, IN_YARD);
+    let bo = h.join("Bo", FULL, IN_YARD);
+    h.run(50);
+    h.hit(bo, 10);
+    h.run(5);
+    assert_eq!(h.cues(bo), vec![lp("drums")]);
+    h.cues(ann);
+    let taken = npc::take(&h.zone).expect("loaded");
+    // as a handler running during a tick reports it
+    h.zone.fire(&core_mod::PlayerAction {
+        player: bo,
+        action: core_mod::Action::Disconnect,
+        arena: None,
+    });
+    npc::put(&mut h.zone, taken);
+    h.next_second();
+    h.ship(bo, 8);
+    h.run(5);
+    assert_eq!(h.cues(bo), vec![], "forgotten: not a listener of anything");
+}
