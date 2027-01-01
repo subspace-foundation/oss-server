@@ -154,7 +154,8 @@ fn bare_graphics(v: &Value) -> Value {
 /// its `ops`, wherever it stands in the result. Those cases also predate
 /// the owner scripts (zone-link 0.27.0), so the seven script ops are left
 /// out of `ops` too, and `owner_scripts` and `script_store_max_bytes` out
-/// of `arenas`.
+/// of `arenas`, and so are zone-link 0.41.0's `arena_zone_packs` and
+/// `set_arena_zone_pack`.
 fn before_my_rights(v: &Value) -> Value {
     match v {
         Value::Object(o) => {
@@ -168,14 +169,18 @@ fn before_my_rights(v: &Value) -> Value {
                                     .into_iter()
                                     .flatten()
                                     .filter(|op| {
-                                        op.as_str() != Some("my_rights")
-                                            && op.as_str() != Some("set_arena_feature_graphics")
-                                            && !op.as_str().is_some_and(|o| {
-                                                oss_server::modules::zonelink::writes::OPS
-                                                    .contains(&o)
-                                                    && (o.contains("script")
-                                                        || o.contains("timers"))
-                                            })
+                                        !matches!(
+                                            op.as_str(),
+                                            Some(
+                                                "my_rights"
+                                                    | "set_arena_feature_graphics"
+                                                    | "arena_zone_packs"
+                                                    | "set_arena_zone_pack"
+                                            )
+                                        ) && !op.as_str().is_some_and(|o| {
+                                            oss_server::modules::zonelink::writes::OPS.contains(&o)
+                                                && (o.contains("script") || o.contains("timers"))
+                                        })
                                     })
                                     .cloned()
                                     .collect(),
@@ -343,6 +348,10 @@ fn zone_dir(i: &Value) -> TempDir {
         if let Some(v) = i["policy"][k].as_u64() {
             arenas += &format!("{key} = {v}\n");
         }
+    }
+    // zone-link 0.41.0: `look` allows set_arena_zone_pack
+    if let Some(v) = i["policy"]["owner_writes"].as_str() {
+        arenas += &format!("OwnerWrites = {v}\n");
     }
     if !arenas.is_empty() {
         global += &format!("[Arenas]\n{arenas}");
@@ -1737,6 +1746,94 @@ const NEEDS_MIGRATED: &[&str] = &["gfx-update"];
 #[test]
 fn zone_packs_vectors() {
     run_all(load("zone-packs"), 31);
+}
+
+/// zone-link 0.41.0, Zone packs for owners: `arena_zone_packs` and
+/// `set_arena_zone_pack`, and since 0.44.0 none in a numbered arena.
+#[test]
+fn zone_packs_owner_vectors() {
+    let mut cases = load("zone-packs-owner");
+    for c in &mut cases {
+        grouped_stores(&mut c["expect"]["ok"]["after"]["stores"]);
+    }
+    run_all(cases, 30);
+}
+
+/// zone-link 0.41.0: an arena that exists with only a declined record is a
+/// zone arena, where zone-wide `zonelink_arenas` alone may neither read nor
+/// set zone pack looks, and the declined record grants its owner nothing.
+/// The two `zonelink_arenas` cases on the zone arena `pub`, run again with
+/// a declined record for it, then again sent by that record's owner.
+#[test]
+fn a_declined_record_leaves_a_zone_arena_to_zonelink_features() {
+    let ids = [
+        "zone-packs-owner-zone-arena-read-arenas-staff",
+        "zone-packs-owner-zone-arena-set-arenas-staff",
+    ];
+    let staff: Vec<Value> = load("zone-packs-owner")
+        .into_iter()
+        .filter(|c| c["id"].as_str().is_some_and(|id| ids.contains(&id)))
+        .collect();
+    assert_eq!(staff.len(), 2);
+    // the same requests from the declined record's owner, a player with no
+    // group of note
+    let asker: Vec<Value> = staff
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            c["id"] = format!("{}-declined-owner", c["id"].as_str().unwrap_or("?")).into();
+            c["input"]["request"]["binding"] = json!("b_none");
+            c
+        })
+        .collect();
+    let mut cases: Vec<Value> = staff.into_iter().chain(asker).collect();
+    let declined = json!({
+        "name": "pub",
+        "owner": "some player",
+        "state": "declined",
+        "template": "default",
+        "pitch": "A busy square.",
+        "reason": "Name kept for the zone."
+    });
+    for c in &mut cases {
+        for path in ["/input/records", "/expect/ok/after/records"] {
+            let list = c
+                .pointer_mut(path)
+                .and_then(Value::as_array_mut)
+                .expect("records");
+            list.push(declined.clone());
+            list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        }
+        grouped_stores(&mut c["expect"]["ok"]["after"]["stores"]);
+        let code = c["expect"]["ok"]["frames"][0]["error"]["code"].clone();
+        assert_eq!(code, "forbidden");
+    }
+    run_all(cases, 4);
+}
+
+/// An expected `stores` as this server keeps them: it groups arenas by base
+/// name, so an arena whose name ends in digits (`duel2`) loads its base
+/// name's configuration and wears its store (zone-link 0.44.0, Numbered
+/// arenas, allows this), where the file's model keeps one per arena name.
+fn grouped_stores(stores: &mut Value) {
+    let Some(by_arena) = stores.as_object_mut() else {
+        return;
+    };
+    let names: Vec<String> = by_arena.keys().cloned().collect();
+    for name in names {
+        let base = oss_server::arena::basename(&name);
+        if base == name || base == oss_server::arena::PUBLIC_BASENAME {
+            continue;
+        }
+        match by_arena.get(&base).cloned() {
+            Some(v) => {
+                by_arena.insert(name, v);
+            }
+            None => {
+                by_arena.remove(&name);
+            }
+        }
+    }
 }
 
 fn run_all(cases: Vec<Value>, count: usize) {

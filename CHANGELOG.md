@@ -7,6 +7,27 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Built against oss-core d9d551d** (oss-server#653). The new oss-core brings:
+  - in an arena running several NPC packs, a title or look that a second
+    pack's quest grants is now that pack's reward of the id, not the first
+    pack's (npc 0.36.0). A banner named by a bare key still comes from the
+    first pack's rewards (subspace-extensions#497);
+  - spectators (ship 9) are out of the NPC world (npc 0.35.0);
+  - the damage host call and host loot rolls (npc 0.37.0), which no module
+    can make yet (oss-server#649);
+  - the `CUE` message and the `pack_cues` capability (extension-packet
+    0.20.0), which the server doesn't grant yet (oss-server#663).
+
+  No server code change was needed.
+- **Graphics files: one plan for every folder, and the public arenas'
+  folder counts while no public arena runs** (oss-server#589). After a
+  feature change settles, the zone works out every arena folder's graphics
+  files in one pass instead of one pass a folder. A public arena made while
+  a change is under way now gets the public arenas' graphics files as they
+  were before the change began, even when no public arena ran then. When
+  the `features` module unloads, an arena that loads its level files from
+  then on serves no graphics files, as before live swap.
+
 - **Built against oss-core b58b6bb** (oss-server#645). The new oss-core brings:
   - NPC host calls at run time (npc 0.29.0–0.32.0), which no module can make yet;
   - spawn points bound to the map;
@@ -22,6 +43,21 @@ notes on GitHub cover what is listed under its version here.
   `invalid` warning always names the setting as the pack declares it.
 
 ### Added
+
+- **Owners set their arena's look for the zone's own packs** (oss-server#589,
+  zone-link 0.41.0). With `look` on `[Arenas] OwnerWrites`,
+  `arena_zone_packs` lists the zone's packs that declare a look, with the
+  zone's and the arena's values, and `set_arena_zone_pack` sets the arena's
+  values for one of them, checked as `configure_zone_pack` checks an
+  arena's, with a dry run. `zone_info` lists both ops and `look`. See
+  [Zone pack looks](docs/arenaown.md#zone-pack-looks).
+- **Live swap of graphics files** (oss-server#608, zone-link 0.45.0). A
+  client that offers `level_file_swap` gets a change to its arena's
+  graphics files at once, without entering again, once the change can no
+  longer be rolled back: at most one send a second per arena, the latest
+  of each file. Until a change settles, players entering an arena get its
+  graphics files as they were before it. Other clients keep the files they
+  got on entry until they next enter.
 
 - **`[Rpg] EntryFlag` can name any of the arena's NPC packs' flags**
   (oss-server#630). In an arena running several NPC packs,
@@ -197,6 +233,10 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A declined record grants no owner capabilities** (oss-server#589). On
+  an arena that exists, a record that was declined no longer gives its
+  owner any of an owner's capabilities there: the arena is a zone arena,
+  which only staff run.
 - **Quests see a player go into spectator mode** (oss-server#574, npc
   0.27.0). Going into spectator mode is now a `ship_change` to ship 9, the
   spectator ship, so it ends the player's quest carries even when they keep

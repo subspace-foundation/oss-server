@@ -213,6 +213,7 @@ impl Module for FeaturesModule {
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<Store>();
+        super::mapnewsdl::forget_graphics(zone);
     }
 }
 

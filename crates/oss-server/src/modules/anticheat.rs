@@ -82,12 +82,19 @@
 //! comes out in a spawn area is excused as a brick warp, costing no portal,
 //! when the ship, flown on from its last position at its reported velocity
 //! (cut to the fastest an honest ship can report) for up to 30 ticks before
-//! the jump, overlapped a tile of another team's
+//! the jump, and no longer than the motion checks let its clock claim,
+//! overlapped a tile of another team's
 //! brick that dropped less than the ship's grace before that position
 //! arrived and at most those 30 ticks after it. A server with no `[Spawn]`
 //! areas and `Radar:RadarMode` 0 makes the spawn area a circle of
 //! `Misc:WarpRadiusLimit` round the middle of the map, which can be most of
 //! it: there the landing test narrows this excuse little.
+//!
+//! What the excuse still allows: a ship within about 30 ticks, at honest
+//! top speed, of another team's fresh brick may flash to a spawn area once
+//! unflagged, whether or not the brick reached it. And a repel the client
+//! reports near the ship raises the speed it is flown on at to
+//! `Repel:Speed`, the most a repelled ship can move.
 //!
 //! **Two kinds of check.** All eleven feed one score, but they are not one
 //! kind of evidence, and which kind a check is decides what its weight
@@ -1375,11 +1382,12 @@ fn flash_excuse(
 /// after that position's arrival such a brick may have dropped.
 const WARP_SWEEP: u32 = 30;
 
-/// The fastest a ship can honestly report moving, in pixels per 10 s, as
-/// oss-sim's speed check works it out: its top speed (gravity's on a map
-/// with wormholes, a repel's when one was near), plus a bomb's recoil, times
-/// what a wall bounce can gain, with `percent` the margin over that which a
-/// reading may show before the check counts it.
+/// The fastest a ship can report moving, in pixels per 10 s, before
+/// oss-sim's speed check counts it: its top speed (gravity's on a map with
+/// wormholes, a repel's when one was near), plus a bomb's recoil, times what
+/// a wall bounce can gain, plus the check's own [`Tolerance`] percent, and
+/// then `percent`, the margin over that which a reading may show before the
+/// finding counts (`MotionMargin`).
 fn honest_speed(limits: &Limits, map: &MotionMap, repelled: bool, percent: u32) -> i64 {
     let mut top = i64::from(limits.speed);
     if map.has_wormholes() {
@@ -1389,7 +1397,8 @@ fn honest_speed(limits: &Limits, map: &MotionMap, repelled: bool, percent: u32) 
         top = top.max(i64::from(limits.repel_speed));
     }
     let travel = top + i64::from(limits.recoil);
-    travel * i64::from(limits.bounce_gain) / 256 * i64::from(percent) / 100
+    let tolerance = 100 + i64::from(Tolerance::default().percent);
+    travel * i64::from(limits.bounce_gain) / 256 * tolerance / 100 * i64::from(percent) / 100
 }
 
 /// Whether `p`'s ship, of team `freq` with radius `radius`, could have
@@ -1400,7 +1409,13 @@ fn honest_speed(limits: &Limits, map: &MotionMap, repelled: bool, percent: u32) 
 /// Clients test the overlap where the ship is when the brick arrives, which
 /// is after `prev`, so the ship is flown on from `prev` at its reported
 /// velocity, a tick at a time, for the ticks up to `next`, at most
-/// [`WARP_SWEEP`], and its box at any of those ticks counts. The velocity
+/// `max_ticks` and the motion check's [`Tolerance`] ticks (what the motion
+/// checks allow the time between the two, so a client's clock can't
+/// stretch it) and at most [`WARP_SWEEP`], and its box at any of those
+/// ticks counts. The tolerance ticks are the check's own allowance for
+/// timestamp jitter on the same segment: without them, a drained clock
+/// budget would cut an honest warp shorter than the motion check judges
+/// its flight. The velocity
 /// is first cut to `top_speed` (see [`honest_speed`]) keeping its
 /// direction: a reading no honest ship can show would otherwise reach any
 /// brick for many tiles round. The brick must have dropped less than
@@ -1420,6 +1435,7 @@ fn under_new_brick(
     next: &Sample,
     from: u32,
     top_speed: i64,
+    max_ticks: u32,
 ) -> bool {
     let Some(m) = super::mapdata::arena_map(zone, arena) else {
         return false;
@@ -1448,7 +1464,8 @@ fn under_new_brick(
     let ticks = if dt >= 0x8000_0000 {
         0
     } else {
-        i64::from(dt.min(WARP_SWEEP))
+        let allowed = max_ticks.saturating_add(Tolerance::default().ticks);
+        i64::from(dt.min(allowed).min(WARP_SWEEP))
     };
     let (mut vx, mut vy) = (i64::from(prev.x_speed), i64::from(prev.y_speed));
     let speed = (vx * vx + vy * vy).isqrt();
@@ -1595,6 +1612,7 @@ fn motion_checks(
             &next,
             seg_from,
             honest_speed(&lim.motion, &map, repelled, over),
+            max_ticks,
         )
     {
         Some("a brick warp".to_owned())

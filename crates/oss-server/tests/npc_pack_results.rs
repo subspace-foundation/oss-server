@@ -24,7 +24,7 @@ use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::store;
-use oss_server::modules::{arenaman, npc, persist};
+use oss_server::modules::{arenaman, grants, npc, packrewards, persist};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -104,6 +104,45 @@ id = "s"
 on_enter = [ { do = "complete" } ]
 [rewards]
 on_complete = [ { do = "set_flag", flag = "pass" }, { do = "standing", faction = "dock", amount = 5 } ]
+"#;
+
+/// The second pack's quest that grants a title and a look of its own
+/// rewards, ids the first pack's rewards also have.
+const MEDAL: &str = r#"format = 1
+id = "medal"
+name = "Medal"
+repeat = "always"
+start = { on = "signal", name = "medal" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "title", id = "champion" }, { do = "look", id = "gilded" } ]
+"#;
+
+/// The first pack's quest that grants the same title and look of its own.
+const CREST: &str = r#"format = 1
+id = "crest"
+name = "Crest"
+repeat = "always"
+start = { on = "signal", name = "crest" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "title", id = "champion" }, { do = "look", id = "gilded" } ]
+"#;
+
+/// A title and a look with the same ids, which both packs' `rewards.toml`
+/// register.
+const REWARDS: &str = r#"
+[[titles]]
+id = "champion"
+name = "Champion"
+[[looks]]
+id = "gilded"
+name = "Gilded"
+sheet = 1
 "#;
 
 /// The first pack's quest that keeps a time on its `time` board.
@@ -219,6 +258,14 @@ fn zone(beta_feature: Option<&str>) -> TempDir {
             PASS.into(),
         ),
         (
+            format!("packs/{BETA}/server/quests/medal.quest.toml"),
+            MEDAL.into(),
+        ),
+        (
+            format!("packs/{ALPHA}/server/quests/crest.quest.toml"),
+            CREST.into(),
+        ),
+        (
             format!("packs/{ALPHA}/server/quests/lap.quest.toml"),
             LAP.into(),
         ),
@@ -282,7 +329,17 @@ fn zone(beta_feature: Option<&str>) -> TempDir {
 
 fn modules() -> Vec<&'static str> {
     let mut m: Vec<&str> = DEFAULT_MODULES.to_vec();
-    m.extend(["extension", "lua", "fake", "npc", "rpg"]);
+    m.extend([
+        "extension",
+        "lua",
+        "fake",
+        "npc",
+        "rpg",
+        "shipvisual",
+        "grants",
+        "skins",
+        "titles",
+    ]);
     m
 }
 
@@ -606,6 +663,43 @@ fn a_quest_of_the_second_pack_keeps_its_flag_standing_and_state_under_that_pack(
     assert!(beta["run"]["last_end"]["pass"].is_i64(), "{beta}");
     let alpha = h.stored("dock-pilot", ALPHA);
     assert_eq!(alpha["quests"], serde_json::json!({}), "{alpha}");
+}
+
+#[test]
+fn a_quest_of_the_second_pack_grants_that_pack_s_title_and_look() {
+    let mut h = H::new();
+    for pack in [ALPHA, BETA] {
+        packrewards::register_pack_rewards(&mut h.zone, pack, REWARDS).expect("registered");
+    }
+    let p = h.join("dock-pilot", "duo");
+    let id = |zone: &Zone, pack: &str, kind: &str, local: &str| {
+        u32::from(packrewards::id(zone, pack, kind, local).expect("registered"))
+    };
+    let kinds = [("title", "champion"), ("skin", "gilded")];
+    let mut want = Vec::new();
+    for (kind, local) in kinds {
+        let (alpha, beta) = (
+            id(&h.zone, ALPHA, kind, local),
+            id(&h.zone, BETA, kind, local),
+        );
+        assert_ne!(alpha, beta, "{kind}");
+        want.push((kind, alpha, beta));
+    }
+    h.start_quest(p, "medal");
+    // the second pack's items, not the first pack's of the same id: the
+    // engine names them beta.npcs:champion and beta.npcs:gilded
+    for &(kind, _, beta) in &want {
+        assert_eq!(grants::held(&h.zone, p, kind), vec![beta], "{kind}");
+    }
+    // the first pack's quest still grants the first pack's, by the bare id
+    h.start_quest(p, "crest");
+    for &(kind, alpha, beta) in &want {
+        let mut held = grants::held(&h.zone, p, kind);
+        held.sort_unstable();
+        let mut both = vec![alpha, beta];
+        both.sort_unstable();
+        assert_eq!(held, both, "{kind}");
+    }
 }
 
 #[test]

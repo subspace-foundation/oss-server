@@ -18,7 +18,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::features::ops::{
     self, Bundle, Install, OpError, Remove, Scope, Update, Who,
 };
-use oss_server::modules::features::{ModuleState, ModuleStatus, StatusSource};
+use oss_server::modules::features::{ModuleState, ModuleStatus, StatusSource, bundle};
 use oss_server::modules::level_swap::ArenaGraphics;
 use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
@@ -300,7 +300,40 @@ impl H {
     /// Starts the install of 1.0.0 in `arenas`; its answer goes in the slot
     /// returned.
     fn start_install(&mut self, arenas: &[&str]) -> Arc<Mutex<Option<Result<(), OpError>>>> {
-        let bytes = std::fs::read(BUNDLE).expect("bundle");
+        self.start_install_scope(
+            std::fs::read(BUNDLE).expect("bundle"),
+            Scope::Arenas(arenas.iter().map(|a| a.to_string()).collect()),
+        )
+    }
+
+    /// Sends `p` to `arena`.
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            optional_graphics: Some(1),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.ticks(20);
+    }
+
+    fn running(&self, arena: &str) -> bool {
+        self.zone.arenas.iter().any(|a| a.name == arena)
+    }
+
+    /// Starts the install of 1.0.0, `bytes`, with `scope`; its answer goes
+    /// in the slot returned.
+    fn start_install_scope(
+        &mut self,
+        bytes: Vec<u8>,
+        scope: Scope,
+    ) -> Arc<Mutex<Option<Result<(), OpError>>>> {
         let req = Install {
             id: ID.into(),
             version: "1.0.0".into(),
@@ -309,7 +342,7 @@ impl H {
                 signature: sign(&bytes),
                 bytes,
             },
-            scope: Scope::Arenas(arenas.iter().map(|a| a.to_string()).collect()),
+            scope,
             settings: BTreeMap::new(),
             pack_required: false,
         };
@@ -331,7 +364,12 @@ impl H {
 
     /// Starts the update to 1.1.0; its answer goes in the slot returned.
     fn start_update(&mut self) -> Arc<Mutex<Option<Result<(), OpError>>>> {
-        let bytes = std::fs::read(BUNDLE_1_1).expect("bundle");
+        self.start_update_with(std::fs::read(BUNDLE_1_1).expect("bundle"))
+    }
+
+    /// Starts the update to 1.1.0, `bytes`; its answer goes in the slot
+    /// returned.
+    fn start_update_with(&mut self, bytes: Vec<u8>) -> Arc<Mutex<Option<Result<(), OpError>>>> {
         let req = Update {
             id: ID.into(),
             version: "1.1.0".into(),
@@ -384,6 +422,27 @@ impl H {
         );
         self.run_op(watch, slot)
     }
+}
+
+/// The bundle at `path`, made to run zone-wide too.
+fn zone_wide(path: &str) -> Vec<u8> {
+    let checked = bundle::check_feature(&std::fs::read(path).expect("bundle")).expect("bundle");
+    let feature = String::from_utf8(checked.files["feature.toml"].clone())
+        .expect("text")
+        .replace("scope = [\"arena\"]", "scope = [\"arena\", \"zone\"]");
+    let files: Vec<(&str, &[u8])> = checked
+        .files
+        .iter()
+        .map(|(k, v)| {
+            let v = if k == "feature.toml" {
+                feature.as_bytes()
+            } else {
+                v.as_slice()
+            };
+            (k.as_str(), v)
+        })
+        .collect();
+    pack_archive::stored_zip(&files)
 }
 
 /// The `zlgfx-` file in `arenas/turf`, by name, with its bytes.
@@ -565,4 +624,91 @@ fn a_folder_without_graphics_files_when_an_op_began_has_none_until_it_settles() 
     assert!(h.served("turf").is_empty());
     assert!(h.swaps(dan).is_empty());
     assert!(h.swaps(ann).is_empty());
+}
+
+#[test]
+fn the_public_arenas_files_stay_settled_while_no_public_arena_runs() {
+    let sha = |b: &[u8]| -> [u8; 32] { sha2::Sha256::digest(b).into() };
+    let on_disk = |dir: &TempDir| -> BTreeMap<String, [u8; 32]> {
+        std::fs::read_dir(dir.0.join("arenas/(public)"))
+            .expect("dir")
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("zlgfx-")
+                    .then(|| (name, sha(&std::fs::read(e.path()).expect("read"))))
+            })
+            .collect()
+    };
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+
+    // installed for the whole zone while a public arena runs: its folder
+    // gets a graphics file, and no arena.conf of its own
+    let ann = h.join("ann", true, "0");
+    let slot = h.start_install_scope(zone_wide(BUNDLE), Scope::Zone);
+    h.answer(&slot).expect("the install succeeds");
+    h.ticks(2);
+    let public = on_disk(&dir);
+    assert_eq!(public.len(), 1);
+    assert_eq!(h.served("0"), public);
+    assert!(!dir.0.join("arenas/(public)/arena.conf").exists());
+
+    // the public arena empties and goes; its file stays, and stays settled
+    // through a settle made while no public arena runs (journal recovery,
+    // `?features unblock`)
+    h.go(ann, "turf");
+    h.ticks(200);
+    assert!(!h.running("0"));
+    assert_eq!(on_disk(&dir), public);
+    oss_server::modules::mapnewsdl::settle_graphics(&mut h.zone);
+    h.swaps(ann);
+
+    // the update waits for its module to start, and never hears that it
+    // did; meanwhile it has taken the public arenas' file away, since no
+    // public arena runs
+    h.silent.store(u32::MAX, Ordering::Relaxed);
+    let slot = h.start_update_with(zone_wide(BUNDLE_1_1));
+    h.ticks(1);
+    assert!(h.journal(), "the update waits with its journal on disk");
+    assert_ne!(on_disk(&dir), public);
+
+    // a public arena made now serves the file as it was when the op began,
+    // as one made just before it would have
+    let cy = h.join("cy", true, "0");
+    assert!(h.journal(), "still waiting");
+    assert_eq!(h.served("0"), public);
+
+    // the module never reports: the update rolls back
+    let r = h.answer(&slot);
+    assert!(r.is_err(), "the update fails");
+    h.silent.store(0, Ordering::Relaxed);
+    h.ticks(2);
+    assert!(!h.journal());
+    assert_eq!(on_disk(&dir), public, "the file is put back");
+    assert_eq!(h.served("0"), public);
+    assert!(h.swaps(cy).is_empty(), "cy holds the settled file");
+}
+
+#[test]
+fn an_arena_loaded_after_the_features_module_unloads_serves_no_graphics_files() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let ann = h.join("ann", true, "turf");
+    h.install(ann);
+    h.ticks(2);
+    assert!(!h.served("turf").is_empty());
+
+    oss_server::module::unload(&mut h.zone, "features").expect("unload");
+    // an arena already running keeps what it loaded
+    assert!(!h.served("turf").is_empty());
+
+    // turf empties, goes, and is made again: a zone without the features
+    // module builds no graphics files, and serves none
+    h.go(ann, "hall");
+    h.ticks(200);
+    assert!(!h.running("turf"));
+    h.join("bob", true, "turf");
+    assert!(h.running("turf"));
+    assert!(h.served("turf").is_empty());
 }
