@@ -46,7 +46,8 @@ MaxGroupSize = 8         ; 1–8
 SubPrioritySeconds = 10  ; an open slot goes to the queue's searchers first
 Pack = example.matchmaking ; the matchmaking pack the module serves
 RatingGap = 100          ; the widest gap between teams' average ratings, at first
-RatingGapPerSecond = 2   ; how much that widens per second the oldest has waited
+RatingGapPerSecond = 2   ; how much that widens per second the match's longest-waiting entry has waited
+PatienceSeconds = 120    ; seconds until an entry's wait outranks the gap (0–3600)
 MonthlySeasons = 2v2     ; rating groups that start a new season each month (none by default)
 Database = data/matchmaking.db ; ratings, matches and holds, relative to the zone (with -wal and -shm files beside it)
 
@@ -83,12 +84,29 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 
 ## Teams, ratings and holds
 
-**Picking teams:** the module takes the longest-waiting entries (solo players and groups) that fill every team exactly.
-- It splits them into teams so the gap between the strongest and weakest team's average rating is as small as it can be, keeping each group on one team.
-- It makes the match only if that gap is within `RatingGap`, plus `RatingGapPerSecond` for each second the oldest entry has waited. Until then they keep searching, and the allowed gap widens.
+**Picking teams:** the module chooses, from every entry waiting (solo players and groups), a set that fills every team exactly. See [How matches are picked](#how-matches-are-picked).
+- It splits the set into teams so the gap between the strongest and weakest team's average rating is as small as it can be, keeping each group on one team.
+- It makes the match only if that gap is within `RatingGap`, plus `RatingGapPerSecond` for each second the match's longest-waiting entry has waited. Until then they keep searching, and the allowed gap widens.
 - A player with no rating to show yet counts as 500.
-- The search is bounded: every queue together searches at most about a millisecond a tick, each queue getting an equal share, so one that never matches can't hold up the others. A queue that finds its share spent tries again on the next tick.
 - **Wait estimate:** the average of the queue's last 10 waits; none until there is one.
+
+### How matches are picked
+
+Of the matches within their allowed gap, the module prefers, in order:
+
+1. **More of the queue:** matches that use more players. Teams have a fixed size, so every match uses as many players, and this never decides between them.
+2. **The longest wait:** the match whose longest-waiting entry has waited longest. An entry that can't be matched within the gap (it is far from everyone, say, or a group that doesn't fit) doesn't hold up the entries behind it.
+3. **The smallest gap** between the teams. Of matches that are just as good, the one with the longer-waiting entries goes.
+
+**Patience:** an entry that has waited `PatienceSeconds` (in `[Matchmaking]`; default 120, from 0 to 3600) is out of patience. Its wait then outranks every other preference: the match made holds every entry out of patience that it can, the longest-waiting first, even if a closer match leaves one out. It is never put in a match past the allowed gap. With 0, every entry's wait comes first.
+
+**The budget:** the search is bounded. The module picks teams once a second. Each time, all queues together search for at most about a millisecond, and each queue gets an equal share of that, so a queue that never matches can't hold up the others. A search that runs out of its share goes on where it stopped a second later.
+- It works on a snapshot of the queue. A player who joins waits for the search in progress to finish before it counts them. If the search has already taken about 10 seconds, it gives way to a new one with the newcomers. A player who leaves is forgotten by the search, which goes on without them.
+- It goes through the matches by their longest-waiting entry, the longest first. The matches of one entry may take half of what is left of about 5 seconds of searching (about 2.5 seconds for the first); the last entry that can still fill the teams may take all of it. In practice a queue of 64 players for 10v10 is matched in a few seconds.
+- An entry whose matches can't all be tried in that time is left for the next. So one hopeless entry in a large queue costs a few seconds, not the whole queue, even while players come and go. A search that finds nothing is only done again when the queue changes, or when the widening gap could change the answer.
+- A search keeps the patience it started with: an entry that runs out of patience while one is under way counts from the next search, at most about 10 seconds later.
+
+The way the search chooses entries (the preference order, patience, and going through the matches by their longest-waiting entry) uses ideas and code from Match Engine by Reclamation Labs, under the MIT License. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 **Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
 - Updated when a rated match ends: a win, or a time limit the mode breaks. Draws, forfeits and cancelled matches aren't rated.

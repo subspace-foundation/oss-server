@@ -89,6 +89,10 @@ RUN groupadd --system --gid 10001 oss \
 
 COPY --from=build /src/oss-server/target/release/oss-server /usr/local/bin/oss-server
 
+# The licence, and the notices of source code ported from other projects
+# (THIRD-PARTY-NOTICES.md), go with the binary wherever the image does.
+COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/oss-server/
+
 # The game port, its ping port (game port + 1, UDP), and the text chat
 # protocol, which listens on TCP on the *same* number as the game port.
 EXPOSE 5000/udp
