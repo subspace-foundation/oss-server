@@ -101,7 +101,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   through 0.4.0): `decode`, `encode`, `check_name`, `room` and `who_plays` through
   the oss-proto functions `oss_server::modules::bots` uses, and each
   `who_plays` case again through a zone with real pilots and bots;
-  `tests/bots.rs` runs them and checks the case counts.
+  `tests/bots.rs` runs them and checks the case counts. `messages.json` and
+  `room.json` were copied again, with `fill.json` new, at bots 0.5.1: see
+  that entry below.
 - `zone-link/answer.json`, `arenas.json`, `features.json` and
   `owner-features.json`, `fixtures/zone-link/*.feature.zip`, the
   `feature-bundle/` vectors and their fixtures, and
