@@ -2428,3 +2428,193 @@ fn a_malformed_personal_packs_list_is_dropped_with_its_caps() {
     h.send(p, &caps_with_scopes([ALL, HUD_STYLE]));
     assert_eq!(only_ack(&mut h, p).caps.personal_packs, [ALL]);
 }
+
+// ---- hud_layout and HUD_POLICY ------------------------------------------------
+
+use oss_proto::ext::HudPolicy;
+
+/// A zone whose `hud` arena sets `[HUD]` to `hud` (the default arena sets
+/// nothing).
+fn hud_zone(hud: &str) -> TempDir {
+    let mut files: Files = base_files()
+        .into_iter()
+        .map(|(p, d)| (p.to_owned(), d.to_vec()))
+        .collect();
+    files.push(("arenas/hud/arena.conf".into(), hud.as_bytes().to_vec()));
+    temp_zone_owned(&files)
+}
+
+/// The `HUD_POLICY` frames among `packets`, in order.
+fn hud_policies(packets: &[Vec<u8>]) -> Vec<HudPolicy> {
+    ext_frames(packets)
+        .into_iter()
+        .filter_map(|f| match f.message {
+            Message::HudPolicy(p) => {
+                assert_eq!(f.pack_idx, ext::CONTROL, "a control message");
+                Some(p)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn policy(pack_slots: u16, personal_styles: bool) -> HudPolicy {
+    HudPolicy {
+        version: 0,
+        pack_slots,
+        personal_styles,
+    }
+}
+
+const RADAR: u16 = 1 << 6;
+const STAT_BOX: u16 = 1 << 7;
+const CHAT: u16 = 1 << 8;
+
+/// A client offering `hud_layout` is granted it, and each arena entry brings
+/// that arena's `HUD_POLICY`: the default arena's with no `[HUD]` settings
+/// (every slot, personal styles on), the `hud` arena's from its settings.
+#[test]
+fn hud_layout_is_granted_and_each_entry_brings_the_arenas_policy() {
+    let dir = hud_zone("[HUD]\nPackSlots = Radar , chat, minimap\nPlayerStyles = off\n");
+    let mut h = H::new(&dir);
+    let p = h.login("hud-pilot");
+    let (ack, _) = handshake(
+        &mut h,
+        p,
+        Capabilities {
+            hud_layout: true,
+            ..Capabilities::default()
+        },
+    );
+    assert!(ack.caps.hud_layout);
+    h.go(p, None);
+    assert_eq!(hud_policies(&h.packets(p)), [policy(0x03ff, true)]);
+    h.go(p, Some("hud"));
+    assert_eq!(h.arena_name(p).as_deref(), Some("hud"));
+    assert_eq!(hud_policies(&h.packets(p)), [policy(RADAR | CHAT, false)]);
+    h.tick(20);
+    assert!(hud_policies(&h.packets(p)).is_empty(), "once per entry");
+}
+
+/// A reload of the arena's settings sends its players the new policy, and
+/// nothing to a granted player in another arena whose settings didn't change.
+#[test]
+fn a_reload_sends_the_policy_again() {
+    let dir = hud_zone("[HUD]\nPackSlots = chat\n");
+    let mut h = H::new(&dir);
+    let grant = Capabilities {
+        hud_layout: true,
+        ..Capabilities::default()
+    };
+    let p = h.login("hud-pilot");
+    handshake(&mut h, p, grant.clone());
+    h.go(p, Some("hud"));
+    assert_eq!(hud_policies(&h.packets(p)), [policy(CHAT, true)]);
+    let q = h.login("public-pilot");
+    handshake(&mut h, q, grant);
+    h.go(q, None);
+    assert_eq!(hud_policies(&h.packets(q)), [policy(0x03ff, true)]);
+
+    std::fs::write(
+        dir.0.join("arenas/hud/arena.conf"),
+        "[HUD]\nPackSlots = stat_box, radar\nPlayerStyles = no\n",
+    )
+    .expect("write arena.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(5);
+    assert_eq!(
+        hud_policies(&h.packets(p)),
+        [policy(STAT_BOX | RADAR, false)]
+    );
+    assert!(hud_policies(&h.packets(q)).is_empty(), "another arena");
+
+    std::fs::write(
+        dir.0.join("arenas/hud/arena.conf"),
+        "[HUD]\nPackSlots = none\n",
+    )
+    .expect("write arena.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(5);
+    assert_eq!(hud_policies(&h.packets(p)), [policy(0, true)]);
+    assert!(hud_policies(&h.packets(q)).is_empty(), "another arena");
+}
+
+/// Without `hud_layout`, no `HUD_POLICY` is ever sent: not to a client that
+/// did the handshake without offering it, nor to a classic client, on entry
+/// or on a reload.
+#[test]
+fn no_policy_without_the_capability() {
+    let dir = hud_zone("[HUD]\nPackSlots = none\nPlayerStyles = off\n");
+    let mut h = H::new(&dir);
+    let p = h.login("caps-pilot");
+    let (ack, _) = handshake(
+        &mut h,
+        p,
+        Capabilities {
+            compress: vec![ext::compression::ZSTD],
+            ..Capabilities::default()
+        },
+    );
+    assert!(!ack.caps.hud_layout);
+    let c = h.login("classic-pilot");
+    for who in [p, c] {
+        h.go(who, None);
+        h.go(who, Some("hud"));
+        assert_eq!(h.arena_name(who).as_deref(), Some("hud"));
+    }
+    std::fs::write(
+        dir.0.join("arenas/hud/arena.conf"),
+        "[HUD]\nPackSlots = chat\n",
+    )
+    .expect("write arena.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(5);
+    assert!(hud_policies(&h.packets(p)).is_empty());
+    assert!(
+        ext_frames(&h.packets(c)).is_empty(),
+        "a classic client sees no extension frame"
+    );
+}
+
+/// A player already in an arena when its `CAPS` with `hud_layout` arrives
+/// gets that arena's policy at once, after the `CAPS_ACK` and its pack list,
+/// and no second one on a later tick.
+#[test]
+fn caps_from_a_player_already_in_an_arena_brings_its_policy() {
+    let dir = hud_zone("[HUD]\nPackSlots = radar\nPlayerStyles = off\n");
+    let mut h = H::new(&dir);
+    let p = h.login("late-caps-pilot");
+    h.go(p, Some("hud"));
+    assert_eq!(h.arena_name(p).as_deref(), Some("hud"));
+    assert!(ext_frames(&h.packets(p)).is_empty(), "classic so far");
+
+    h.frame(
+        p,
+        caps_with(Capabilities {
+            hud_layout: true,
+            pack_list: true,
+            ..Capabilities::default()
+        }),
+    );
+    let frames = ext_frames(&h.packets(p));
+    let kinds: Vec<u8> = frames.iter().map(|f| f.message.msg()).collect();
+    let Some(Message::CapsAck(ack)) = frames.first().map(|f| &f.message) else {
+        panic!("the first frame is not CAPS_ACK: {kinds:?}");
+    };
+    assert!(ack.caps.hud_layout);
+    assert_eq!(
+        kinds.last(),
+        Some(&ext::msg::HUD_POLICY),
+        "the policy comes after the pack list: {kinds:?}"
+    );
+    let policies: Vec<HudPolicy> = frames
+        .iter()
+        .filter_map(|f| match f.message {
+            Message::HudPolicy(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(policies, [policy(RADAR, false)]);
+    h.tick(20);
+    assert!(hud_policies(&h.packets(p)).is_empty(), "sent once");
+}
