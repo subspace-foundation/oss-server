@@ -866,7 +866,10 @@ struct Probe<'a> {
     /// Resolving as an arena with no folder of its own does: the search
     /// path's entries in the arena's folder are left out.
     folderless: bool,
-    seen: &'a RefCell<HashMap<PathBuf, Probed>>,
+    /// What each path held, by the path exactly as it was looked at:
+    /// paths compare by their components, which takes `x.conf/` for
+    /// `x.conf`, and the file system does not.
+    seen: &'a RefCell<HashMap<std::ffi::OsString, Probed>>,
     /// The first path that could not be read.
     failed: &'a RefCell<Option<PathBuf>>,
     /// Every path this resolution looked at, in order, found or not.
@@ -877,7 +880,7 @@ impl Probe<'_> {
     /// Whether `path` is a file to read, looking at it the first time.
     fn check(&self, path: &Path) -> bool {
         self.looked.borrow_mut().push(path.to_owned());
-        if let Some(p) = self.seen.borrow().get(path) {
+        if let Some(p) = self.seen.borrow().get(path.as_os_str()) {
             return matches!(p, Probed::File(_));
         }
         let probed = match std::fs::metadata(path) {
@@ -899,7 +902,9 @@ impl Probe<'_> {
                 .get_or_insert_with(|| path.to_owned());
         }
         let file = matches!(probed, Probed::File(_));
-        self.seen.borrow_mut().insert(path.to_owned(), probed);
+        self.seen
+            .borrow_mut()
+            .insert(path.as_os_str().to_owned(), probed);
         file
     }
 }
@@ -938,7 +943,7 @@ impl crate::config::ConfSource for Probe<'_> {
     }
 
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        match self.seen.borrow().get(path) {
+        match self.seen.borrow().get(path.as_os_str()) {
             Some(Probed::File(data)) => Some(data.as_ref().clone()),
             _ => None,
         }
@@ -992,6 +997,9 @@ fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
     let Some(root) = zone.dir.as_ref().map(|d| d.root().to_owned()) else {
         return Ok(groups);
     };
+    // what the last clean read resolved, taken out so that a read that
+    // fails, here or below, leaves nothing kept
+    let known = with_lua(zone, |zl| std::mem::take(&mut zl.score_resolved)).unwrap_or_default();
     let arenas = root.join("arenas");
     let mut folders = Vec::new();
     match std::fs::read_dir(&arenas) {
@@ -1026,7 +1034,6 @@ fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
         failed: &failed,
         looked: RefCell::new(Vec::new()),
     };
-    let known = with_lua(zone, |zl| std::mem::take(&mut zl.score_resolved)).unwrap_or_default();
     let mut resolved = HashMap::new();
     // `arena`'s ScoreGroup, resolved as `folderless` says: as before when
     // every path the last clean resolution looked at holds the same again
@@ -1036,7 +1043,7 @@ fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
         if let Some(prev) = known.get(&key)
             && prev.looked.iter().all(|(path, was)| {
                 p.check(path);
-                match seen.borrow().get(path) {
+                match seen.borrow().get(path.as_os_str()) {
                     Some(Probed::File(now)) => was.as_deref() == Some(now.as_ref()),
                     Some(Probed::Missing) => was.is_none(),
                     _ => false,
@@ -1058,7 +1065,7 @@ fn score_groups(zone: &mut Zone) -> Result<ScoreGroups, PathBuf> {
             .into_inner()
             .into_iter()
             .map(|path| {
-                let was = match seen.borrow().get(&path) {
+                let was = match seen.borrow().get(path.as_os_str()) {
                     Some(Probed::File(data)) => Some(data.clone()),
                     _ => None,
                 };

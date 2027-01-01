@@ -924,6 +924,24 @@ fn score_groups_follow_the_search_path_and_fail_closed() {
         assert!(added(&mut t), "read again");
     }
 
+    // an arena.conf that can't be opened (unix: no permissions), unless
+    // this runs as a user that reads it anyway
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        write(&t.dir, "arenas/other/arena.conf", duel);
+        let conf = t.dir.join("arenas/other/arena.conf");
+        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::read(&conf).is_err() {
+            t.next_second();
+            assert!(!added(&mut t), "an arena.conf that can't be opened");
+        }
+        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        rm(&t, "arenas/other");
+        t.next_second();
+        assert!(added(&mut t), "read again");
+    }
+
     // an arena.conf too large to read
     let mut big = b"[General]\n".to_vec();
     big.resize((1 << 20) + 1, b';');
@@ -933,6 +951,20 @@ fn score_groups_follow_the_search_path_and_fail_closed() {
     rm(&t, "arenas/other");
     t.next_second();
     assert!(added(&mut t), "read again");
+
+    // an include named with a trailing slash is another path than the file
+    // it names without one: looking at it first does not hide the file
+    write(
+        &t.dir,
+        "arenas/other/arena.conf",
+        b"#include x.conf/\n#include x.conf\n",
+    );
+    write(&t.dir, "arenas/other/x.conf", duel);
+    t.next_second();
+    assert!(!added(&mut t), "x.conf after x.conf/");
+    rm(&t, "arenas/other");
+    t.next_second();
+    assert!(added(&mut t), "its own again");
 
     // an include that can't be read, then isn't there
     write(&t.dir, "arenas/other/arena.conf", b"#include inc.conf\n");
