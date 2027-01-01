@@ -35,8 +35,9 @@ name: Release
 #   * `oss-biller` -- the local user database that speaks the SSC billing
 #     protocol, for a zone that wants accounts.
 #   * `LICENSE`, `LICENSE-oss-biller` -- the GPL-2.0-or-later text.
-#   * `THIRD-PARTY-NOTICES.txt` -- the crates compiled in and their licences
-#     (the `notices` job below).
+#   * `THIRD-PARTY-NOTICES.txt` -- the crates compiled in and their licences,
+#     then the repository's `THIRD-PARTY-NOTICES.md` (source ported from
+#     other projects, with their licences) (the `notices` job below).
 #   * `ABOUT.txt` -- which download this is, its version, and its licence.
 #   * `README.md` -- the full server documentation.
 #
@@ -437,6 +438,37 @@ jobs:
           done
           wc -c ../notices/*/*.txt
 
+      # Source ported from other projects is in every program too, so each
+      # list ends with the repository's THIRD-PARTY-NOTICES.md: which files
+      # hold it, and the licence notices those projects require.
+      - name: Add the ported-source notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in notices/*/THIRD-PARTY-NOTICES.txt; do
+            {
+              printf '\n\n%s\n\n' "========================================================================"
+              cat oss-server/THIRD-PARTY-NOTICES.md
+            } >> "$f"
+          done
+      - name: Check every list holds the ported-source notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          lines=$(grep '^Copyright' oss-server/THIRD-PARTY-NOTICES.md || true)
+          if [ -z "$lines" ]; then
+            echo "::error::THIRD-PARTY-NOTICES.md holds no copyright notice"
+            exit 1
+          fi
+          n=0
+          for f in notices/*/THIRD-PARTY-NOTICES.txt; do
+            n=$((n + 1))
+            while IFS= read -r line; do
+              grep -qxF -- "$line" "$f" || { echo "::error::$f lacks \"$line\""; exit 1; }
+            done <<< "$lines"
+          done
+          [ "$n" -eq 4 ] || { echo "::error::expected 4 lists, found $n"; exit 1; }
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: notices
@@ -554,6 +586,10 @@ jobs:
           cp LICENSE "$d/LICENSE-oss-biller"
           cp README.md "$d/"
           cp "../notices-download/${{ matrix.platform }}/THIRD-PARTY-NOTICES.txt" "$d/"
+          # the download's notices end with the ported-source notices
+          grep '^Copyright' THIRD-PARTY-NOTICES.md | while IFS= read -r line; do
+            grep -qxF -- "$line" "$d/THIRD-PARTY-NOTICES.txt" || { echo "::error::$d/THIRD-PARTY-NOTICES.txt lacks \"$line\""; exit 1; }
+          done
           {
             echo "SubSpace Foundation Server ${VERSION} (${{ matrix.platform }})"
             echo
