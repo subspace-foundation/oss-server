@@ -36,7 +36,7 @@ use oss_server::modules::stats::{Stats, stat};
 use oss_server::modules::{arenaman, items, persist};
 use oss_server::modules::{npc, pack_archive};
 use oss_server::net::Loopback;
-use oss_server::player::{ClientKind, PlayerId};
+use oss_server::player::{ClientKind, PlayerId, Ship};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
@@ -738,6 +738,59 @@ fn contributors_share_a_kill_with_the_group_bonus() {
         assert_eq!(
             h.progress(p),
             vec![shown(1, 33, 100, 33, Reason::Kill, false)]
+        );
+    }
+}
+
+#[test]
+fn a_contributor_who_went_into_spectator_mode_gets_no_share() {
+    let mut h = H::new(&["rpg1"], None);
+    let a = h.join("lamp-pilot", true, "rpg1");
+    let b = h.join("dock-pilot", true, "rpg1");
+    h.got(a);
+    h.got(b);
+    let n = h.npcs(a, "drone")[0];
+    // a drone has 100 hp: neither hit kills it
+    h.hit(a, n, 20);
+    h.hit(b, n, 20);
+    h.tick(1);
+    h.zone.players.get_mut(b).expect("b").ship = Ship(8);
+    h.tick(1);
+    h.hit(a, n, 1000);
+    h.tick(3);
+    assert!(!h.npcs(a, "drone").contains(&n), "died");
+    assert_eq!(h.progress(b), vec![], "the spectator gets no share");
+    assert!(
+        h.progress(a).iter().any(|p| p.reason == Reason::Kill),
+        "the player on a ship is paid"
+    );
+}
+
+#[test]
+fn a_spectator_back_in_the_fight_gets_their_share_again() {
+    let mut h = H::new(&["rpg1"], None);
+    let a = h.join("lamp-pilot", true, "rpg1");
+    let b = h.join("dock-pilot", true, "rpg1");
+    h.got(a);
+    h.got(b);
+    let n = h.npcs(a, "drone")[0];
+    // a drone has 100 hp: neither hit kills it
+    h.hit(a, n, 20);
+    h.hit(b, n, 20);
+    h.tick(1);
+    h.zone.players.get_mut(b).expect("b").ship = Ship(8);
+    h.tick(1);
+    h.zone.players.get_mut(b).expect("b").ship = Ship(0);
+    h.tick(1);
+    h.hit(b, n, 10);
+    h.tick(1);
+    h.hit(a, n, 1000);
+    h.tick(3);
+    assert!(!h.npcs(a, "drone").contains(&n), "died");
+    for p in [a, b] {
+        assert!(
+            h.progress(p).iter().any(|pr| pr.reason == Reason::Kill),
+            "both paid"
         );
     }
 }

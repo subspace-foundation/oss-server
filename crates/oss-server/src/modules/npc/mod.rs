@@ -535,6 +535,10 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
         for by in st.damage.values_mut() {
             by.remove(&pid);
         }
+        st.spectating.remove(&pid);
+        for f in st.forfeit.values_mut() {
+            f.remove(&pid);
+        }
     }
 }
 

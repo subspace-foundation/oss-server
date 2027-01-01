@@ -149,9 +149,16 @@ fn in_arena(zone: &Zone, arena: ArenaId, pid: i64) -> Option<PlayerId> {
         .map(|p| p.id)
 }
 
-/// Who a death is credited to: the player in the arena who did the NPC the
-/// most damage (the lower pid on a tie), else the engine's `killer`. `None`
-/// for a death without a killer.
+/// A real player in `arena` with pid `pid` on a ship: not spectating, so in
+/// the NPC world (npc 0.35.0) and one a kill may be credited to (#688).
+fn on_ship(zone: &Zone, arena: ArenaId, pid: i64) -> Option<PlayerId> {
+    in_arena(zone, arena, pid).filter(|&p| zone.players.get(p).is_some_and(|p| !p.ship.is_spec()))
+}
+
+/// Who a death is credited to: the player in the arena on a ship who did
+/// the NPC the most damage (the lower pid on a tie), else the engine's
+/// `killer` if on a ship. A spectator is passed over (#688). `None` for a
+/// death without a killer, or with no one to credit.
 pub fn credit(
     zone: &Zone,
     arena: ArenaId,
@@ -161,7 +168,7 @@ pub fn credit(
     let killer = killer?;
     let top = tally.and_then(|t| {
         t.iter()
-            .filter(|(pid, _)| in_arena(zone, arena, **pid).is_some())
+            .filter(|(pid, _)| on_ship(zone, arena, **pid).is_some())
             // the most damage; among equals, the lower pid (iteration order)
             .fold(None::<(i64, i64)>, |best, (&pid, &dmg)| match best {
                 Some((_, b)) if b >= dmg => best,
@@ -169,8 +176,8 @@ pub fn credit(
             })
             .map(|(pid, _)| pid)
     });
-    top.and_then(|pid| in_arena(zone, arena, pid))
-        .or_else(|| in_arena(zone, arena, killer))
+    top.and_then(|pid| on_ship(zone, arena, pid))
+        .or_else(|| on_ship(zone, arena, killer))
 }
 
 /// Sends the kill packet of NPC `f`'s death, credited as [`credit`] says,
