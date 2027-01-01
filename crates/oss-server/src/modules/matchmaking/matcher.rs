@@ -49,14 +49,20 @@
 //! one that can't be matched, or a group that doesn't fit, no longer waits
 //! for it.
 //!
-//! The search spends at most [`QUEUE_STEPS`] a tick (and [`TICK_STEPS`]
-//! across every queue), and goes on where it stopped on the next tick while
-//! the queue is the same. It goes through the matches by their
+//! The module picks once a second, and each pick searches at most
+//! [`QUEUE_STEPS`] steps (and [`TICK_STEPS`] across every queue), going on
+//! where the last one stopped. A search works on a snapshot of the queue:
+//! a player who joins waits for it to finish (at most [`SNAPSHOT_STEPS`],
+//! about 10 seconds, when it has taken that long), and one who leaves is
+//! forgotten by it, which goes on. It goes through the matches by their
 //! longest-waiting entry, and a level it can't finish within its share of
-//! [`PICK_STEPS`] is left for the next, so one hopeless entry costs a few
-//! ticks, not the queue. Its estimate of the wait is the average of the last
-//! [`RECENT_WAITS`] waits in the queue, and none until there is one.
-//! [`FirstCome`] ignores ratings.
+//! [`PICK_STEPS`] (the first about 2.5 seconds, each after it half what is
+//! left of about 5) is left for the next, so one hopeless entry costs a
+//! few seconds, not the queue. A search keeps the rule it started with: an
+//! entry that runs out of patience during one counts from the next search.
+//! Its estimate of the wait is the average of the last [`RECENT_WAITS`]
+//! waits in the queue, and none until there is one. [`FirstCome`] ignores
+//! ratings.
 //!
 //! [`StoredRatings`], installed with it, are OpenSkill ratings
 //! (`oss_mm::rating`), updated when a rated match ends and kept in the
@@ -98,7 +104,7 @@
 //! `?mm rating <name> [group]` shows a player's rating; `?mm season new
 //! <group>` starts a new season.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use oss_mm::rating::{self, Model, PLACEMENT_MATCHES, Rating, Seasons};
@@ -178,12 +184,29 @@ pub struct RatingMatcher {
 /// A queue's search, kept between ticks.
 struct Paused {
     /// The entries it chooses from, exactly, longest-waiting first: each
-    /// entry's start, players and rating sum. A search is resumed only for
-    /// the same entries, so it never picks an entry that has left.
+    /// entry's start, players and rating sum: a snapshot of the queue. A
+    /// search goes on only while every entry of its snapshot is still
+    /// waiting with the same rating, so it never picks an entry that has
+    /// left; one that joins waits for the next search.
     of: Vec<(Ticks, Vec<PlayerId>, u64)>,
     /// The teams and their size it fills.
     shape: (usize, usize),
     search: Picking,
+}
+
+impl Paused {
+    fn new(
+        of: Vec<(Ticks, Vec<PlayerId>, u64)>,
+        shape: (usize, usize),
+        entries: Vec<(usize, f64)>,
+        rule: Rule,
+    ) -> Self {
+        Self {
+            of,
+            shape,
+            search: Picking::new(entries, shape.0, shape.1, rule),
+        }
+    }
 }
 
 impl RatingMatcher {
@@ -345,29 +368,66 @@ impl Matcher for RatingMatcher {
         let mut paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
         // the same entries as last tick: go on from there, unless that
         // search found nothing and the longer waits since could change it
+        let patience = self.patience_secs;
+        let mut grown = false;
         let mut p = match paused.remove(&key) {
-            Some(p)
-                if p.of == of
-                    && p.shape == (teams, size)
-                    && !(p.search.done() && p.search.reopens(&rule)) =>
-            {
-                p
+            Some(mut p) if p.shape == (teams, size) => {
+                // an entry of the search's snapshot that has left (or whose
+                // rating changed) is forgotten by the search, which goes on
+                let here: HashSet<&(Ticks, Vec<PlayerId>, u64)> = of.iter().collect();
+                for k in 0..p.of.len() {
+                    if !p.search.gone[k] && !here.contains(&p.of[k]) {
+                        p.search.forget(k);
+                    }
+                }
+                let live = p.search.gone.iter().filter(|g| !**g).count();
+                grown = of.len() > live;
+                // it goes on unless it is done (a search with the newcomers,
+                // or again if the longer waits could change its answer), or
+                // has kept newcomers or entries out of patience waiting long
+                // enough
+                let patient_now =
+                    p.of.iter()
+                        .take_while(|e| wait_secs(now, e.0) >= patience)
+                        .count();
+                let redo = live == 0
+                    || if p.search.done() {
+                        grown || live < p.of.len() || p.search.reopens(&rule)
+                    } else {
+                        p.search.spent >= SNAPSHOT_STEPS
+                            && (grown || patient_now > p.search.rule.patient)
+                    };
+                if redo {
+                    grown = false;
+                    Paused::new(of.clone(), (teams, size), es.clone(), rule.clone())
+                } else {
+                    p
+                }
             }
-            _ => Paused {
-                of,
-                shape: (teams, size),
-                search: Picking::new(es, teams, size, rule),
-            },
+            _ => Paused::new(of.clone(), (teams, size), es.clone(), rule.clone()),
         };
         p.search.run(&mut budget);
+        // a snapshot done without a match gives way to the queue as it is
+        if p.search.done() && p.search.found().is_none() && grown {
+            p = Paused::new(of.clone(), (teams, size), es, rule);
+            p.search.run(&mut budget);
+        }
         *used.1.entry(key.clone()).or_default() += start - budget;
         drop(used);
         let Some(found) = p.search.found() else {
             paused.insert(key, p);
             return None;
         };
-        // matched: these entries are leaving the queue
-        let picked: Vec<usize> = found.chosen.iter().map(|&k| pool[k]).collect();
+        // matched: these entries are leaving the queue (the snapshot's
+        // entries are all still waiting, as checked above)
+        let index: HashMap<&(Ticks, Vec<PlayerId>, u64), usize> =
+            of.iter().zip(&pool).map(|(e, &i)| (e, i)).collect();
+        let picked: Option<Vec<usize>> = found
+            .chosen
+            .iter()
+            .map(|&k| index.get(&p.of[k]).copied())
+            .collect();
+        let picked = picked?;
         let assign = found.assign.clone();
         drop(paused);
         let mut waits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
@@ -562,11 +622,20 @@ impl Search {
 /// The steps a pick's search may spend on its levels before it settles for
 /// the best match it has found: a level (the matches of one longest-waiting
 /// entry) may spend half of what is left of this, and the last level that
-/// can fill the teams all of it. Spread over ticks by [`QUEUE_STEPS`].
-pub const PICK_STEPS: usize = 100_000;
+/// can fill the teams all of it. A queue gets [`QUEUE_STEPS`] a second (the
+/// module picks once a second), so this is 5 seconds of its searching, and
+/// the first level's share 2.5 seconds.
+pub const PICK_STEPS: usize = 5 * QUEUE_STEPS;
 
-/// A level's share of [`PICK_STEPS`] is never less than this.
-const MIN_LEVEL_STEPS: usize = PICK_STEPS / 64;
+/// A level's share of [`PICK_STEPS`] is never less than this (a tenth of a
+/// second's steps).
+const MIN_LEVEL_STEPS: usize = QUEUE_STEPS / 10;
+
+/// After this many steps (10 seconds of a queue's searching) a search in
+/// progress gives way to one of the queue as it is now, if entries have
+/// joined or run out of patience since it started; until then they wait
+/// for it to finish.
+pub const SNAPSHOT_STEPS: usize = 2 * PICK_STEPS;
 
 /// In a level with more than one set of entries to split, each split may
 /// take this share of the level's steps; past that its best so far counts.
@@ -646,6 +715,9 @@ struct Picking {
     next: usize,
     split: Option<Search>,
     best: Option<Found>,
+    /// Every match of this level within its allowed gap, in the order found,
+    /// so a best that loses an entry gives way to the best of the rest.
+    found: Vec<Found>,
     spent: usize,
     level_from: usize,
     level_steps: usize,
@@ -663,6 +735,8 @@ struct Picking {
     reopen: Vec<f64>,
     /// A level was left unfinished.
     unproven: bool,
+    /// Entries of the snapshot that have left since, never picked.
+    gone: Vec<bool>,
 }
 
 impl Picking {
@@ -685,6 +759,7 @@ impl Picking {
             next: 0,
             split: None,
             best: None,
+            found: Vec::new(),
             spent: 0,
             level_from: 0,
             level_steps: 0,
@@ -694,6 +769,7 @@ impl Picking {
             settle: false,
             reopen: vec![f64::INFINITY; entries.len()],
             unproven: false,
+            gone: vec![false; entries.len()],
             entries,
             rule,
         }
@@ -721,6 +797,62 @@ impl Picking {
                 .iter()
                 .zip(&self.reopen)
                 .any(|(&a, &r)| a + 1e-9 >= r)
+    }
+
+    /// Entry `k` has left the queue (or its rating changed): it is never
+    /// picked, and the search goes on where it was. A best match or a split
+    /// holding it is dropped, and the sets holding it are passed over.
+    fn forget(&mut self, k: usize) {
+        if self.gone[k] {
+            return;
+        }
+        self.gone[k] = true;
+        self.eligible[k] = false;
+        let n = self.entries[k].0;
+        for left in self.all_left.iter_mut().take(k + 1) {
+            *left -= n;
+        }
+        let m = self.entries.len();
+        for j in (self.level.min(m)..m).rev() {
+            self.left[j] = self.left[j + 1]
+                + if self.eligible[j] {
+                    self.entries[j].0
+                } else {
+                    0
+                };
+        }
+        self.found.retain(|m| !m.chosen.contains(&k));
+        if self.best.as_ref().is_some_and(|b| b.chosen.contains(&k)) {
+            self.best = None;
+            for m in &self.found {
+                if Self::better(m, self.best.as_ref()) {
+                    self.best = Some(m.clone());
+                }
+            }
+        }
+        if matches!(self.phase, Phase::Level | Phase::Done) || k < self.level {
+            return;
+        }
+        if k == self.level {
+            // every set of this level holds it: the level is over
+            self.split = None;
+            self.stack.clear();
+            self.phase = Phase::Back;
+        } else if self.stack.iter().any(|&(j, t)| j == k && t) {
+            // the set being built holds it: on to the sets without it
+            self.split = None;
+            while let Some((j, t)) = self.stack.pop() {
+                if t {
+                    self.players -= self.entries[j].0;
+                }
+                if j == k {
+                    break;
+                }
+            }
+            self.stack.push((k, false));
+            self.next = k + 1;
+            self.phase = Phase::Down;
+        }
     }
 
     /// The least gap any match holding entry `k` can have, from the other
@@ -771,8 +903,8 @@ impl Picking {
             } else {
                 self.bound(k, l, h)
             };
-            self.eligible[k] = bound <= allowed + 1e-6;
-            if !self.eligible[k] {
+            self.eligible[k] = !self.gone[k] && bound <= allowed + 1e-6;
+            if !self.gone[k] && !self.eligible[k] {
                 self.reopen[f] = self.reopen[f].min(bound);
             }
         }
@@ -787,6 +919,7 @@ impl Picking {
         }
         self.stack.clear();
         self.split = None;
+        self.found.clear();
         self.players = self.entries[f].0;
         self.next = f + 1;
         self.last = self.all_left[f + 1] < self.need;
@@ -848,11 +981,15 @@ impl Picking {
             match self.phase {
                 Phase::Done => return false,
                 Phase::Level => {
-                    if *budget == 0 {
+                    let m = self.entries.len();
+                    // a level's set-up looks at each entry from it on: a
+                    // step for every four, at most 64
+                    let cost = (1 + m.saturating_sub(self.level) / 4).min(64);
+                    if *budget < cost {
                         return true;
                     }
-                    *budget -= 1;
-                    self.spent += 1;
+                    *budget -= cost;
+                    self.spent += cost;
                     if !self.start_level() {
                         self.phase = Phase::Done;
                     } else if !self.eligible[self.level] {
@@ -909,8 +1046,22 @@ impl Picking {
                 }
                 Phase::Split => {
                     if self.share_spent() {
-                        self.evaluate();
-                        self.out_of_steps(true);
+                        let f = self.level;
+                        let within = |s: &Search| {
+                            s.best
+                                .as_ref()
+                                .is_some_and(|b| b.1 <= self.rule.allowed[f] + 1e-9)
+                        };
+                        if self.last
+                            && self.best.is_none()
+                            && !self.split.as_ref().is_some_and(within)
+                        {
+                            // the last level settles: this split goes on
+                            self.out_of_steps(false);
+                        } else {
+                            self.evaluate();
+                            self.out_of_steps(true);
+                        }
                         continue;
                     }
                     if self.split.is_none() {
@@ -979,19 +1130,22 @@ impl Picking {
             self.reopen[f] = self.reopen[f].min(gap);
             return;
         }
-        let patience = self.patience();
-        let better = self
-            .best
-            .as_ref()
-            .is_none_or(|b| patience > b.patience || (patience == b.patience && gap < b.gap));
-        if better {
-            self.best = Some(Found {
-                chosen: self.chosen(),
-                assign,
-                gap,
-                patience,
-            });
+        let m = Found {
+            chosen: self.chosen(),
+            assign,
+            gap,
+            patience: self.patience(),
+        };
+        if Self::better(&m, self.best.as_ref()) {
+            self.best = Some(m.clone());
         }
+        self.found.push(m);
+    }
+
+    /// Whether `m` beats `best`: it holds more entries out of patience, or
+    /// as many with a smaller gap (of matches as good, the first found).
+    fn better(m: &Found, best: Option<&Found>) -> bool {
+        best.is_none_or(|b| m.patience > b.patience || (m.patience == b.patience && m.gap < b.gap))
     }
 
     /// Which entries out of patience after the level's first the set taken
@@ -1838,5 +1992,66 @@ mod tests {
         }
         assert!(slices > 1);
         assert_eq!(s.best, Some(whole));
+    }
+
+    /// A search that forgets an entry part-way (it left the queue) ends
+    /// where a search of the queue without it ends, under the same rule.
+    #[test]
+    fn forgetting_an_entry_mid_search_is_searching_without_it() {
+        let mut seed: u64 = 0x1ea7e;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed >> 33
+        };
+        let mut compared = 0;
+        for case in 0..600 {
+            let (teams, size) = [(2, 1), (2, 2), (2, 3), (3, 2)][case % 4];
+            let n = 3 + next() as usize % 8;
+            let entries: Vec<(usize, f64)> = (0..n)
+                .map(|_| {
+                    let p = if size > 1 && next() % 4 == 0 { 2 } else { 1 };
+                    (p, (0..p).map(|_| (200 + next() % 1200) as f64).sum())
+                })
+                .collect();
+            let allowed: Vec<f64> = (0..n).map(|i| 150.0 - i as f64 * 10.0).collect();
+            let patient = next() as usize % (n + 1);
+            let rule = Rule { allowed, patient };
+            let gone = next() as usize % n;
+            let slices = next() % 40;
+            let mut s = Picking::new(entries.clone(), teams, size, rule.clone());
+            for _ in 0..slices {
+                let mut b = 3;
+                s.run(&mut b);
+            }
+            if s.done() && s.found().is_some() {
+                continue;
+            }
+            s.forget(gone);
+            s.run(&mut usize::MAX.clone());
+            let kept: Vec<usize> = (0..n).filter(|&k| k != gone).collect();
+            let mut fresh = Picking::new(
+                kept.iter().map(|&k| entries[k]).collect(),
+                teams,
+                size,
+                Rule {
+                    allowed: kept.iter().map(|&k| rule.allowed[k]).collect(),
+                    patient: kept.iter().filter(|&&k| k < patient).count(),
+                },
+            );
+            fresh.run(&mut usize::MAX.clone());
+            assert!(!s.unproven && !fresh.unproven);
+            let got = s.found().map(|f| (f.chosen.clone(), f.gap));
+            let want = fresh
+                .found()
+                .map(|f| (f.chosen.iter().map(|&j| kept[j]).collect::<Vec<_>>(), f.gap));
+            assert_eq!(
+                got, want,
+                "case {case}: {entries:?} {teams}x{size}, gone {gone}"
+            );
+            compared += 1;
+        }
+        assert!(compared > 300, "{compared}");
     }
 }

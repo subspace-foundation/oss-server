@@ -2027,9 +2027,10 @@ fn patience_is_read_from_the_settings_and_kept_in_range() {
     );
 }
 
-/// 64 players waiting for 10v10: the search keeps to its share of every
-/// tick and finds a match within a bounded number of ticks. In a release
-/// build (`cargo test --release`) each tick's search must also be quick.
+/// 64 players waiting for 10v10, picked once a second as the module does:
+/// the search keeps to its share each time and finds a match within 10
+/// seconds. In a release build (`cargo test --release`) each pick's search
+/// must also be quick.
 #[test]
 fn sixty_four_players_for_ten_a_side_within_the_budget() {
     let mut rng = Lcg(64);
@@ -2046,20 +2047,20 @@ fn sixty_four_players_for_ten_a_side_within_the_budget() {
     let start = Ticks(10_000);
     let mut slowest = Duration::ZERO;
     let mut matched = None;
-    for tick in 0..200 {
-        let now = Ticks(start.0 + tick);
+    for second in 0..60 {
+        let now = Ticks(start.0 + second * oss_server::time::TICKS_PER_SECOND);
         let t = std::time::Instant::now();
         let got = m.pick(now, "10v10", 2, 10, &waiting, &ratings);
         slowest = slowest.max(t.elapsed());
         let used = m.steps_used(now);
-        assert!(used <= QUEUE_STEPS, "tick {tick}: {used} steps");
+        assert!(used <= QUEUE_STEPS, "second {second}: {used} steps");
         if let Some(teams) = got {
-            matched = Some((tick, teams));
+            matched = Some((second, teams));
             break;
         }
     }
-    let (tick, teams) = matched.expect("a match");
-    assert!(tick <= 60, "within 60 ticks: {tick}");
+    let (second, teams) = matched.expect("a match");
+    assert!(second <= 10, "within 10 seconds: {second}");
     assert!(teams.iter().all(|t| t.len() == 10));
     assert!(
         teams.concat().contains(&0),
@@ -2070,7 +2071,7 @@ fn sixty_four_players_for_ten_a_side_within_the_budget() {
     if !cfg!(debug_assertions) {
         assert!(
             slowest < Duration::from_millis(5),
-            "the slowest tick's search took {slowest:?}"
+            "the slowest pick's search took {slowest:?}"
         );
     }
 }
@@ -2078,7 +2079,8 @@ fn sixty_four_players_for_ten_a_side_within_the_budget() {
 /// The longest-waiting entry is odd and everyone else even, so no 3v3 with
 /// it is ever even, yet no rating bound rules it out: its level has far
 /// more sets than its share of steps can try. The search leaves that level
-/// and matches the entries behind it within a bounded number of ticks.
+/// and, picked once a second, matches the entries behind it within 10
+/// seconds.
 #[test]
 fn a_level_that_cannot_finish_in_its_share_is_left_for_the_next() {
     let mut rng = Lcg(3);
@@ -2099,17 +2101,75 @@ fn a_level_that_cannot_finish_in_its_share_is_left_for_the_next() {
     assert!(!complete, "the first level was left unfinished");
     assert!(!choice.expect("a match").entries.contains(&0));
     let mut matched = None;
-    for tick in 0..200 {
-        let now = Ticks(500_000 + tick);
+    for second in 0..60 {
+        let now = Ticks(500_000 + second * oss_server::time::TICKS_PER_SECOND);
         let got = m.pick(now, "3v3", 2, 3, &waiting, &ratings);
         assert!(m.steps_used(now) <= QUEUE_STEPS);
         if let Some(teams) = got {
-            matched = Some((tick, teams));
+            matched = Some((second, teams));
             break;
         }
     }
-    let (tick, teams) = matched.expect("a match behind the first entry");
-    assert!(tick > 0 && tick <= 60, "{tick}");
+    let (second, teams) = matched.expect("a match behind the first entry");
+    assert!(second > 0 && second <= 10, "within 10 seconds: {second}");
     assert!(!teams.concat().contains(&0));
+    assert_eq!(real_gap_of(&teams, &ratings, 3), 0.0);
+}
+
+/// A busy queue, picked once a second: a player joins every second and one
+/// leaves every other, while the search works through a first level that
+/// takes seconds to leave (the odd player first, as above). Joins wait for
+/// the search in progress, and the search forgets one who leaves and goes on, so
+/// the players behind the first are matched within 15 seconds.
+#[test]
+fn joins_and_leaves_during_a_long_search_still_match_in_bounded_time() {
+    let mut rng = Lcg(5);
+    let mut next_id = 1u16;
+    let mut player = |since: u64, rating: u16| {
+        next_id += 1;
+        (
+            Waiting {
+                players: vec![PlayerId(next_id)],
+                since: Ticks(since),
+            },
+            vec![Some(rating)],
+        )
+    };
+    let (odd, odd_rating) = player(0, 1001);
+    let first = odd.players[0];
+    let mut queue = vec![(odd, odd_rating)];
+    for i in 1..31 {
+        queue.push(player(i, 2 * (250 + (rng.next() % 500) as u16)));
+    }
+    let m = RatingMatcher::new(0.0, 0.0);
+    let start = 600_000;
+    let mut matched = None;
+    for second in 0..60u64 {
+        let now = Ticks(start + second * oss_server::time::TICKS_PER_SECOND);
+        if second > 0 {
+            queue.push(player(now.0, 2 * (250 + (rng.next() % 500) as u16)));
+        }
+        if second % 2 == 1 {
+            // someone behind the first leaves
+            queue.remove(1 + (rng.next() as usize % (queue.len() - 1)));
+        }
+        let waiting: Vec<Waiting> = queue.iter().map(|q| q.0.clone()).collect();
+        let ratings: Vec<Vec<Option<u16>>> = queue.iter().map(|q| q.1.clone()).collect();
+        let got = m.pick(now, "3v3", 2, 3, &waiting, &ratings);
+        assert!(m.steps_used(now) <= QUEUE_STEPS, "second {second}");
+        if let Some(teams) = got {
+            matched = Some((second, teams, waiting, ratings));
+            break;
+        }
+    }
+    let (second, teams, waiting, ratings) = matched.expect("a match in a busy queue");
+    assert!(second <= 15, "within 15 seconds: {second}");
+    let picked: Vec<PlayerId> = teams
+        .concat()
+        .iter()
+        .map(|&i| waiting[i].players[0])
+        .collect();
+    assert_eq!(picked.len(), 6);
+    assert!(!picked.contains(&first), "never the odd player");
     assert_eq!(real_gap_of(&teams, &ratings, 3), 0.0);
 }
