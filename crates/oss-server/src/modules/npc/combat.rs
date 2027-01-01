@@ -346,7 +346,7 @@ impl Tap {
     /// another module's `set_tile`, or a brick that left the list clearing
     /// its tiles, and is written in too (oss-server#672). oss-sim writes its
     /// bricks into the copy's map, but a brick leaving the list changes it,
-    /// so [`Tap::place_bricks`], after the tiles are written, clears the
+    /// so `place_bricks`, after the tiles are written, clears the
     /// copy's bricks and places those clients still keep again.
     pub fn sync(&mut self, grid: &Arc<TileGrid>, bricks: &LiveBricks) {
         if !Arc::ptr_eq(&self.grid, grid) {
