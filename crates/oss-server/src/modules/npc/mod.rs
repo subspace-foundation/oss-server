@@ -81,6 +81,7 @@ pub mod dialogue;
 pub mod encounter;
 pub mod hud;
 pub mod limits;
+pub mod music;
 pub mod outputs;
 pub mod players;
 pub mod quest;
@@ -117,6 +118,8 @@ pub struct Npcs {
     drops: Vec<ArenaId>,
     /// Players who left while the worlds were taken.
     leaves: Vec<PlayerId>,
+    /// Players who left the zone while the worlds were taken.
+    disconnects: Vec<PlayerId>,
     /// The zone's spawn queue: spawns waiting for room, first come first
     /// served across its arenas ([`limits::Places`]).
     pub queue: Vec<limits::Queued>,
@@ -188,6 +191,9 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
         .unwrap_or_default();
     for player in stand_in.leaves {
         remove_player(&mut npcs, player);
+    }
+    for player in stand_in.disconnects {
+        forget_player(&mut npcs, player);
     }
     npcs.arenas.extend(stand_in.arenas);
     npcs.packs.extend(stand_in.packs);
@@ -507,6 +513,14 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
     }
 }
 
+/// Forgets a player who left the zone where more than an arena's stay is
+/// kept: their id may be given to someone else (#674).
+fn forget_player(npcs: &mut Npcs, player: PlayerId) {
+    for st in npcs.arenas.values_mut() {
+        st.music.forget(player);
+    }
+}
+
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     match (ev.action, ev.arena) {
         (Action::EnterArena, Some(a)) => quest::enter(zone, a, ev.player),
@@ -518,6 +532,15 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
             remove_player(npcs, ev.player);
             if npcs.taken {
                 npcs.leaves.push(ev.player);
+            }
+        });
+    }
+    if ev.action == Action::Disconnect {
+        music::disconnected(zone, ev.player);
+        with(zone, |npcs| {
+            forget_player(npcs, ev.player);
+            if npcs.taken {
+                npcs.disconnects.push(ev.player);
             }
         });
     }
@@ -591,6 +614,7 @@ fn reserve_warning(lim: &limits::Limits) -> Option<String> {
 /// every arena's quests.
 fn tick(zone: &mut Zone) {
     step_worlds(zone);
+    music::flush(zone);
     quest::tick(zone);
 }
 

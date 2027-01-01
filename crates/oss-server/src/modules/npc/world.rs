@@ -35,6 +35,7 @@ use super::dialogue;
 use super::encounter;
 use super::hud;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
+use super::music;
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
 use super::quest;
@@ -82,6 +83,8 @@ pub struct ArenaNpcs {
     pub hud: hud::ArenaHud,
     /// The bricks of encounters' locks and of `bricks` steps.
     pub bricks: encounter::ArenaBricks,
+    /// NPCs' `[music]`, played from their encounters' events.
+    pub music: music::ArenaMusic,
     /// The ids its spawners spawned at its last step, for the spawn queue.
     pub tried: BTreeSet<String>,
     /// NPCs the host spawned since its last step, whose fake players come
@@ -799,6 +802,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         talk: dialogue::talkers(&pack.files),
         hud: hud::ArenaHud::new(arena, hud::defs(&pack.files, &ps)),
         bricks: encounter::ArenaBricks::new(arena),
+        music: music::ArenaMusic::new(arena, music::defs(&pack.files)),
         tried: BTreeSet::new(),
         pending: 0,
         spawners_retry: spawners_retry(&ps.values),
@@ -1004,6 +1008,7 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
         if let Some(n) = npc {
             hud::on_event(zone, arena, st, n, &ev);
             encounter::on_event(zone, st, n, &ev);
+            music::on_event(st, n, &ev);
             quest::on_world_event(zone, arena, st, n, &ev, &mut hp_changed);
         }
         if ev.ev == "spawn" && ev.get("by").as_int().is_none() && ev.get("respawn").is_null() {
@@ -1101,6 +1106,7 @@ fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhe
     quest::hp_changes(zone, arena, st, &hp_changed);
     rpg::settle(zone, arena, spoils);
     encounter::tick(zone, st);
+    music::tick(zone, st);
     hud::refresh(zone, arena, st);
 }
 
@@ -1184,6 +1190,7 @@ pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
     quest::npc_gone(zone, arena, st, n);
     st.world.despawn(n);
     hud::gone(zone, st, n);
+    music::gone(zone, st, n);
     encounter::lift(zone, st, n);
     st.at.remove(&n);
     st.quest_spawns.remove(&n);
@@ -1196,6 +1203,7 @@ pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
 /// Ends every fake player of the arena's NPCs.
 pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     hud::gone_all(zone, st);
+    music::gone_all(zone, st);
     encounter::lift_all(zone, st);
     for (_, f) in std::mem::take(&mut st.fakes) {
         dialogue::npc_gone(zone, f.body);
