@@ -1843,55 +1843,22 @@ fn zone_packs_owner_vectors() {
     run_all(cases, 30);
 }
 
-/// zone-link 0.41.0: an arena that exists with only a declined record is a
-/// zone arena, where zone-wide `zonelink_arenas` alone may neither read nor
-/// set zone pack looks, and the declined record grants its owner nothing.
-/// The two `zonelink_arenas` cases on the zone arena `pub`, run again with
-/// a declined record for it, then again sent by that record's owner.
 /// The pack signature files beside the pack archives (zone-link 0.42.0 to
-/// 0.42.2).
+/// 0.42.2; the vectors as of 0.47.4).
 #[test]
 fn pack_signature_file_vectors() {
     let cases: Vec<Value> = load("pack-signature-files")
         .iter()
         .map(without_unbuilt)
-        .map(|c| signature_files_as_specified(&c))
         .collect();
     run_all(cases, 23);
 }
 
-/// A slip in pack-signature-files.json at spec version 0.42.2
-/// (subspace-extensions#502), put right as the spec has it in the cases it
-/// is in and no other: `list_features` lists the features sorted by id, and
-/// [`NEEDS_SORTED_SIGNATURE_FEATURES`] list them in the order installed, so
-/// their `after.features` is sorted by id. A listed case that no longer
-/// needs it fails the test, so a vector fixed upstream is noticed and the
-/// correction taken out.
-fn signature_files_as_specified(c: &Value) -> Value {
-    let mut c = c.clone();
-    let id = c["id"].as_str().unwrap_or_default().to_owned();
-    if NEEDS_SORTED_SIGNATURE_FEATURES.contains(&id.as_str()) {
-        let f = c
-            .pointer_mut("/expect/ok/after/features")
-            .and_then(Value::as_array_mut);
-        let changed = f.is_some_and(|f| {
-            let before = f.clone();
-            f.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-            *f != before
-        });
-        assert!(
-            changed,
-            "pack-signature-files.json case {id} no longer needs after.features sorted by id: take it out"
-        );
-    }
-    c
-}
-
-/// The pack-signature-files.json cases whose `after.features` is in install
-/// order.
-const NEEDS_SORTED_SIGNATURE_FEATURES: &[&str] =
-    &["psf-update-none-shared", "psf-update-bad-shared"];
-
+/// zone-link 0.41.0: an arena that exists with only a declined record is a
+/// zone arena, where zone-wide `zonelink_arenas` alone may neither read nor
+/// set zone pack looks, and the declined record grants its owner nothing.
+/// The two `zonelink_arenas` cases on the zone arena `pub`, run again with
+/// a declined record for it, then again sent by that record's owner.
 #[test]
 fn a_declined_record_leaves_a_zone_arena_to_zonelink_features() {
     let ids = [

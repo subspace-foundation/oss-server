@@ -15,10 +15,12 @@ notes on GitHub cover what is listed under its version here.
   is a warning in the log and the install still succeeds. An install or
   update that brings none removes the file there, one you placed by hand
   included, unless another installed feature using the same archive
-  vouches for it. Removing a feature leaves the file, as it leaves the
-  archive. A rollback puts the file back as it was. A pack the zone had
-  already loaded keeps its signature until restart, and so does a
-  `.pack.sig` put beside a pack by hand.
+  vouches for it. Removing a feature, or updating it to another pack,
+  leaves the file until restart, as it leaves the archive; at the next
+  start the file goes with its archive when nothing names it. A rollback
+  puts the file back as it was. A pack the zone had already loaded keeps
+  its signature until restart, and so does a `.pack.sig` put beside a pack
+  by hand.
 
 ### Changed
 

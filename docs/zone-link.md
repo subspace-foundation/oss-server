@@ -240,8 +240,10 @@ entry signed.
 - **Several features, one archive:** the file stays while any installed
   feature that uses the archive vouches for it.
 - **Removing** a feature, or updating it to another pack or to none, ends
-  its vouching but leaves the file: the archive stays in `packs/`, and the
-  file stays beside it.
+  its vouching but leaves the file, as it leaves the archive, while the zone
+  runs (a connected player may still be fetching it). At the next start, an
+  archive in `packs/` that no installed feature and no `[Packs]` entry names
+  is deleted, and its signature file with it.
 - **Rollback:** a failed install or update puts the file back as it was, or
   its absence, and the records with it, and so does a rollback at start.
 - **Adding an owner's arena** to an installed feature fetches nothing and

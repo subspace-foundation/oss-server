@@ -5961,7 +5961,7 @@ pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
 /// Deletes unpacked folders under `features/` that no installed feature
 /// uses, and, with `archives` (at start only), `.zip` archives in the pack
 /// folder that no installed feature and no `[Packs]` entry (global or any
-/// arena) names.
+/// arena) names, each with its `.pack.sig` (zone-link 0.42.0).
 fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> {
     let records = store::read_records(p)?;
     // pack archives no feature and no [Packs] entry names: those an update
@@ -5998,8 +5998,15 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
         .flatten()
     {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".zip") && e.path().is_file() && !named.contains(&name) {
+        let Some(stem) = name.strip_suffix(".zip") else {
+            continue;
+        };
+        if e.path().is_file() && !named.contains(&name) {
             tracing::info!(target: "features", archive = %name, "deleting a pack archive nothing names");
+            // its signature goes with it (zone-link 0.42.0, Applying), and
+            // first: a crash between the two leaves an archive nothing names,
+            // which the next start deletes, never a signature without one
+            store::remove_durably(&e.path().with_file_name(format!("{stem}.pack.sig")))?;
             store::remove_durably(&e.path())?;
         }
     }

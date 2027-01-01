@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.42.2",
+  "spec_version": "0.47.4",
   "description": "The pack signature files beside the zone's pack archives: which installs, updates and removals write, keep or remove them, which features vouch for each, and rollback putting each back.",
   "cases": [
     {
@@ -3403,41 +3403,6 @@
           "after": {
             "features": [
               {
-                "id": "example.beacon-skin",
-                "version": "1.1.0",
-                "sha256": "e237a9094889ce30fcca800b5f693260cabad5fd939e1b7dd38e85ff40ac63cb",
-                "name": "Beacon skin",
-                "module": null,
-                "pack": {
-                  "id": "example.beacon-hud",
-                  "version": "1.1.0",
-                  "sha256": "a1556886451297f72cd37e7438f5895a01d06bfbff6c6596e3577eaccb20384e",
-                  "required": true
-                },
-                "scope": "arena",
-                "arenas": [
-                  "duel"
-                ],
-                "uses": {
-                  "ledger": null,
-                  "store": "none",
-                  "scope": [
-                    "zone",
-                    "arena"
-                  ]
-                },
-                "settings": {
-                  "duel": {}
-                },
-                "status": [
-                  {
-                    "arena": "duel",
-                    "state": "running",
-                    "error": null
-                  }
-                ]
-              },
-              {
                 "id": "example.beacon-glow",
                 "version": "1.0.0",
                 "sha256": "19f143600d24e82c66e5bf19567183c89841b47e640a31e87ae6a06a2b1ce451",
@@ -3467,6 +3432,41 @@
                 "status": [
                   {
                     "arena": "0",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.beacon-skin",
+                "version": "1.1.0",
+                "sha256": "e237a9094889ce30fcca800b5f693260cabad5fd939e1b7dd38e85ff40ac63cb",
+                "name": "Beacon skin",
+                "module": null,
+                "pack": {
+                  "id": "example.beacon-hud",
+                  "version": "1.1.0",
+                  "sha256": "a1556886451297f72cd37e7438f5895a01d06bfbff6c6596e3577eaccb20384e",
+                  "required": true
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
                     "state": "running",
                     "error": null
                   }
@@ -3719,41 +3719,6 @@
           "after": {
             "features": [
               {
-                "id": "example.beacon-skin",
-                "version": "1.1.0",
-                "sha256": "335b2e7de47f72bed3c6294e7a6b9e80d34f3151ffeaa7ee8d88cebfa920bc40",
-                "name": "Beacon skin",
-                "module": null,
-                "pack": {
-                  "id": "example.beacon-hud",
-                  "version": "1.1.0",
-                  "sha256": "a1556886451297f72cd37e7438f5895a01d06bfbff6c6596e3577eaccb20384e",
-                  "required": true
-                },
-                "scope": "arena",
-                "arenas": [
-                  "duel"
-                ],
-                "uses": {
-                  "ledger": null,
-                  "store": "none",
-                  "scope": [
-                    "zone",
-                    "arena"
-                  ]
-                },
-                "settings": {
-                  "duel": {}
-                },
-                "status": [
-                  {
-                    "arena": "duel",
-                    "state": "running",
-                    "error": null
-                  }
-                ]
-              },
-              {
                 "id": "example.beacon-glow",
                 "version": "1.0.0",
                 "sha256": "19f143600d24e82c66e5bf19567183c89841b47e640a31e87ae6a06a2b1ce451",
@@ -3783,6 +3748,41 @@
                 "status": [
                   {
                     "arena": "0",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              },
+              {
+                "id": "example.beacon-skin",
+                "version": "1.1.0",
+                "sha256": "335b2e7de47f72bed3c6294e7a6b9e80d34f3151ffeaa7ee8d88cebfa920bc40",
+                "name": "Beacon skin",
+                "module": null,
+                "pack": {
+                  "id": "example.beacon-hud",
+                  "version": "1.1.0",
+                  "sha256": "a1556886451297f72cd37e7438f5895a01d06bfbff6c6596e3577eaccb20384e",
+                  "required": true
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
                     "state": "running",
                     "error": null
                   }
