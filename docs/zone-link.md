@@ -598,9 +598,11 @@ on `OwnerWrites`), the owner, and staff, may also keep up to 8 Lua scripts
 in an arena (`set_arena_script`, `remove_arena_script`,
 `set_arena_script_enabled`, `wipe_arena_script_data`); anyone with
 `arena_settings` there, co-mods included, reads them (`list_arena_scripts`,
-`get_arena_script`, `arena_script_log`). This server keeps and checks the
-scripts but does not run them yet, so every enabled one is `stopped`. See
-[Owner scripts](arenaown.md#owner-scripts).
+`get_arena_script`, `arena_script_log`). A zone that loads `lua` runs
+them; a script's state is `off` while owner scripts are off, or while the
+zone's staff have stopped them with `?ownerscripts`, which lasts until the
+zone restarts. See [Owner scripts](arenaown.md#owner-scripts) and
+[Stopping them](arenaown.md#stopping-them).
 
 The owner, or staff, may also name co-moderators (`add_arena_comod`,
 `remove_arena_comod`), who change the arena's settings, feature settings and

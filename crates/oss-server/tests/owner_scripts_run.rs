@@ -6,7 +6,10 @@
 //! away, holds too much memory or keeps its thread too long fails alone; a
 //! suspended arena, owner scripts turned off, or a zone that can't keep up
 //! stops them. Scripts read no locked setting, get events
-//! after the arena's modules with `game` first, and at most eight run.
+//! after the arena's modules with `game` first, and at most eight run. The
+//! operator's `?ownerscripts` stops them for the zone or one arena until
+//! `on`, never runs one that anything else keeps off, and lists them, as
+//! `?luastatus` lists an arena's.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -84,12 +87,18 @@ impl T {
         w("conf/global.conf", global(ON).as_bytes());
         w(
             "conf/groupdef.conf",
-            b"[default]\ncmd_go\ncmd_dance\n[sysop]\ncmd_go\nzonelink_arenas\n",
+            b"[default]\ncmd_go\ncmd_dance\n[sysop]\ncmd_go\nzonelink_arenas\ncmd_ownerscripts\ncmd_luastatus\n",
         );
         w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
+        // the operator signs in with a password, so the zone gives them
+        // their group
         w(
             "conf/passwd.conf",
-            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+            format!(
+                "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nZone Op = {}\n",
+                oss_server::modules::auth_file::hash_password("Zone Op", "x")
+            )
+            .as_bytes(),
         );
         w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
         w(
@@ -1290,4 +1299,201 @@ fn an_owner_script_s_load_is_held_to_a_call_s_time() {
     t.join("Alice");
     t.set("game", "for i = 1, 1000 do end\n");
     assert_eq!(t.state("game"), "failed");
+}
+
+/// `p` says `text` and gets back the lines it was sent.
+fn says(t: &mut T, p: PlayerId, text: &str) -> Vec<String> {
+    t.texts(p);
+    t.chat(p, text);
+    t.texts(p)
+}
+
+#[test]
+fn the_operator_switch_stops_every_owner_script_until_on() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    let op = t.join("Zone Op");
+    t.set("game", GREET);
+    assert!(t.runs("game"));
+
+    let r = says(&mut t, op, "?ownerscripts off");
+    assert!(
+        r.iter().any(|l| l.contains("stopped in every arena")),
+        "{r:?}"
+    );
+    assert!(!t.runs("game"), "stopped at once");
+    assert_eq!(t.state("game"), "off", "zone-link says off");
+    t.texts(alice);
+    t.join("Bob");
+    assert!(!t.texts(alice).iter().any(|l| l == "hi Bob"), "off");
+    // a write is still taken, and kept, while they are stopped
+    t.set("tools", GREET);
+    assert!(!t.runs("tools"));
+    assert_eq!(t.kept()["scripts"][0]["enabled"], true, "kept as it was");
+    let r = says(&mut t, op, "?ownerscripts off");
+    assert!(r.iter().any(|l| l.contains("already stopped")), "{r:?}");
+    // the next check keeps them stopped
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"));
+
+    let r = says(&mut t, op, "?ownerscripts on");
+    assert!(r.iter().any(|l| l.contains("may run again")), "{r:?}");
+    assert!(t.runs("game") && t.runs("tools"));
+    assert_eq!(t.state("game"), "running");
+    t.texts(alice);
+    t.join("Carol");
+    assert!(t.texts(alice).iter().any(|l| l == "hi Carol"), "on again");
+}
+
+#[test]
+fn the_operator_switch_for_one_arena_stops_only_that_arena() {
+    let mut t = T::new();
+    let op = t.join("Zone Op");
+    t.set("game", GREET);
+    // another arena's switch leaves duel's scripts alone
+    let r = says(&mut t, op, "?ownerscripts off meadow");
+    assert!(r.iter().any(|l| l.contains("stopped in meadow")), "{r:?}");
+    assert!(t.runs("game"));
+
+    let r = says(&mut t, op, "?ownerscripts off DUEL");
+    assert!(r.iter().any(|l| l.contains("stopped in duel")), "{r:?}");
+    assert!(!t.runs("game"));
+    assert_eq!(t.state("game"), "off");
+    // the zone's switch does not lift an arena's
+    says(&mut t, op, "?ownerscripts off");
+    let r = says(&mut t, op, "?ownerscripts on");
+    assert!(r.iter().any(|l| l.contains("duel, meadow")), "{r:?}");
+    assert!(!t.runs("game"), "still stopped one by one");
+
+    let r = says(&mut t, op, "?ownerscripts on duel");
+    assert!(
+        r.iter().any(|l| l.contains("may run again in duel")),
+        "{r:?}"
+    );
+    assert!(t.runs("game"));
+    let r = says(&mut t, op, "?ownerscripts on duel");
+    assert!(r.iter().any(|l| l.contains("had not stopped")), "{r:?}");
+
+    for bad in [
+        "?ownerscripts off a/b",
+        "?ownerscripts maybe",
+        "?ownerscripts off duel now",
+    ] {
+        let r = says(&mut t, op, bad);
+        assert!(
+            r.iter()
+                .any(|l| l.contains("not an arena name") || l.starts_with("Use ?ownerscripts")),
+            "{bad}: {r:?}"
+        );
+    }
+    assert!(t.runs("game"));
+}
+
+#[test]
+fn the_operator_switch_never_starts_what_else_keeps_off() {
+    let mut t = T::new();
+    let op = t.join("Zone Op");
+    t.set("game", GREET);
+    // off in the configuration: on from the command starts nothing
+    t.set_owner_scripts(OFF);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"));
+    let r = says(&mut t, op, "?ownerscripts on");
+    assert!(r.iter().any(|l| l.contains("had not stopped")), "{r:?}");
+    says(&mut t, op, "?ownerscripts off duel");
+    says(&mut t, op, "?ownerscripts on duel");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"), "the configuration keeps them off");
+    assert_eq!(t.state("game"), "off");
+    t.set_owner_scripts(ON);
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(t.runs("game"));
+
+    // a suspended arena
+    let r = t.answer(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert!(r["error"].is_null(), "{r}");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    says(&mut t, op, "?ownerscripts off");
+    says(&mut t, op, "?ownerscripts on");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(!t.runs("game"), "the record keeps them stopped");
+    assert_eq!(t.state("game"), "stopped");
+
+    // a disabled script
+    let r = t.answer("b_op", "revive_arena", json!({"name": "duel"}));
+    assert!(r["error"].is_null(), "{r}");
+    t.enable("game", false);
+    says(&mut t, op, "?ownerscripts off duel");
+    says(&mut t, op, "?ownerscripts on duel");
+    assert!(!t.runs("game"), "still disabled");
+    assert_eq!(t.state("game"), "disabled");
+}
+
+#[test]
+fn only_staff_may_use_the_operator_switch() {
+    let mut t = T::new();
+    let alice = t.join("Alice");
+    t.set("game", GREET);
+    says(&mut t, alice, "?ownerscripts off");
+    says(&mut t, alice, "?ownerscripts off duel");
+    t.ticks(oss_server::lua::host::OWNER_CHECK);
+    assert!(t.runs("game"), "Alice owns the arena and is not staff");
+    assert_eq!(t.state("game"), "running");
+}
+
+#[test]
+fn ownerscripts_and_luastatus_list_owner_scripts_with_their_state() {
+    let mut t = T::new();
+    let op = t.join("Zone Op");
+    let r = says(&mut t, op, "?ownerscripts");
+    assert_eq!(
+        r,
+        [
+            "Owner scripts are on in the configuration.",
+            "?ownerscripts has stopped none.",
+            "No running arena has owner scripts.",
+        ],
+        "{r:?}"
+    );
+    t.set("game", GREET);
+    t.set("tools", "error('broken')\n");
+    t.set("quiet", GREET);
+    t.enable("quiet", false);
+    let r = says(&mut t, op, "?ownerscripts");
+    assert!(r.contains(&"duel game: running".to_owned()), "{r:?}");
+    assert!(r.contains(&"duel quiet: disabled".to_owned()), "{r:?}");
+    assert!(r.contains(&"duel tools: failed".to_owned()), "{r:?}");
+    let r = says(&mut t, op, "?luastatus");
+    assert!(
+        r.contains(&"owner script game: running".to_owned()),
+        "{r:?}"
+    );
+    assert!(
+        r.contains(&"owner script quiet: disabled".to_owned()),
+        "{r:?}"
+    );
+    assert!(
+        !r.iter().any(|l| l.starts_with("@game")),
+        "listed once: {r:?}"
+    );
+
+    says(&mut t, op, "?ownerscripts off duel");
+    let r = says(&mut t, op, "?ownerscripts");
+    assert!(
+        r.contains(&"?ownerscripts has stopped them in: duel.".to_owned()),
+        "{r:?}"
+    );
+    assert!(r.contains(&"duel game: off".to_owned()), "{r:?}");
+    says(&mut t, op, "?ownerscripts off");
+    let r = says(&mut t, op, "?ownerscripts");
+    assert!(
+        r.contains(&"?ownerscripts has stopped them in every arena.".to_owned()),
+        "{r:?}"
+    );
+    let r = says(&mut t, op, "?luastatus");
+    assert!(r.contains(&"owner script game: off".to_owned()), "{r:?}");
 }

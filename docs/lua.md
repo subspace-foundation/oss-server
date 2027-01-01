@@ -62,7 +62,8 @@ bytes); any other name runs without saved data.
 - A reload that fails to load keeps the version that was running.
 - `?luareload [name]` reloads the arena's modules, or just the named one.
 - `?luastatus` lists each module with its state, its last error and its
-  settings' warnings.
+  settings' warnings, then the arena's owner scripts with their state and
+  last error ([Stopping them](arenaown.md#stopping-them)).
 
 Both commands are for staff: a player needs the capability
 `cmd_luareload` or `cmd_luastatus` (`privcmd_…` when sent privately), as for

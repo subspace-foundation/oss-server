@@ -7,6 +7,25 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Owner scripts run** (oss-server#312, zone-link 0.27.0 "Owner
+  scripts"). A zone that loads `lua` runs an arena's enabled owner scripts
+  while owner scripts are on, its record is active (or it is a zone arena)
+  and the arena is running, each in its own sandbox, reading no locked
+  setting. Script writes take effect at once; suspending the arena or
+  turning owner scripts off stops them without a restart. An arena's
+  scripts share one store and one budget a second, hold 2 MiB each (at
+  most eight run), and fail alone after 3 overruns in a minute; a zone
+  that loses 10 ticks in a second stops the costliest arena's owner
+  scripts first (oss-server#675). An owner script adds no points in an
+  arena whose score group another arena also has, running or not
+  (oss-server#682). Staff stop every owner script, or one arena's, with
+  `?ownerscripts off [arena]` until `?ownerscripts on` or a restart, and
+  list them with `?ownerscripts`; `?luastatus` lists an arena's. The
+  bundled zone gives `cmd_ownerscripts` to `smod` and above.
+  `OwnerScripts` stays `off` by default; to keep owner scripts off for
+  good, leave it `off`. See docs/arenaown.md#running and
+  docs/arenaown.md#stopping-them.
+
 - **A quest's `music` action plays its track** (oss-server#663, pack-cues
   0.1.0, npc 0.37.2). The zone now grants `pack_cues` to a client that
   offers it, and a quest's `music` action is sent as a `CUE` (play, music)

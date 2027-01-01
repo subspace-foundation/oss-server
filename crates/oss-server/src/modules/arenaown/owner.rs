@@ -855,6 +855,9 @@ impl OwnerWorld for Live<'_> {
     fn runs_scripts(&mut self) -> bool {
         crate::lua::host::runs_owner_scripts(self.w.zone)
     }
+    fn scripts_switched_off(&mut self, arena: &str) -> bool {
+        crate::lua::host::owner_scripts_switched_off(self.w.zone, arena)
+    }
     fn timers(&mut self, arena: &str) -> Result<Vec<Timer>, String> {
         timers_of(self.w.zone, arena)
     }
