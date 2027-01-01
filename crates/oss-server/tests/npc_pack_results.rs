@@ -948,6 +948,20 @@ on_enter = [ { do = "complete" } ]
 on_complete = [ { do = "grant_banner", banner = "laurel" } ]
 "#;
 
+/// The second pack's quest that grants a banner by a bare key, `thistle`,
+/// that no banner pack has.
+const THISTLE: &str = r#"format = 1
+id = "thistle"
+name = "Thistle"
+repeat = "always"
+start = { on = "signal", name = "thistle" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "grant_banner", banner = "thistle" } ]
+"#;
+
 /// The title and look the packs' quests grant, as an NPC pack's
 /// `server/rewards.toml` lists them.
 const NPC_REWARDS: &str = r#"
@@ -977,7 +991,7 @@ impl H {
     /// `server/rewards.toml` listing `uses` in its `uses_banners` (and the
     /// title and look of [`NPC_REWARDS`], which the merged pack's quests
     /// name), and its
-    /// quest `pennant`. The first NPC pack has no
+    /// quests `pennant` and `thistle`. The first NPC pack has no
     /// `rewards.toml`, so the merged pack's `uses_banners` are the second
     /// pack's.
     fn with_banner_packs(uses: &[&str]) -> Self {
@@ -1010,6 +1024,10 @@ impl H {
             (
                 "server/quests/pennant.quest.toml".to_owned(),
                 PENNANT.into(),
+            ),
+            (
+                "server/quests/thistle.quest.toml".to_owned(),
+                THISTLE.into(),
             ),
         ] {
             std::fs::write(dir.0.join(format!("packs/{BETA}/{path}")), text).expect("write");
@@ -1044,6 +1062,21 @@ impl H {
         out.sort_unstable();
         out
     }
+
+    /// The banner `p` wears, as the banners module keeps it: 0 their own,
+    /// else a banner pack banner's id; `None` before any choice.
+    fn worn(&self, p: PlayerId) -> Option<i64> {
+        let name = self.zone.players.get(p).expect("there").name.clone();
+        persist::with_db(&self.zone, |db| {
+            db.query_row(
+                "SELECT choice FROM banner_choices WHERE name = ?1",
+                [&name],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+        })
+        .expect("persist")
+    }
 }
 
 #[test]
@@ -1056,6 +1089,9 @@ fn a_quest_of_the_second_pack_grants_a_bare_banner_key_from_that_pack_s_banner_p
     // beta.banners, which has it
     h.start_quest(p, "pennant");
     assert_eq!(grants::held(&h.zone, p, "banner"), vec![beta]);
+    // worn, being the first, in the zone; the engine wore it too, and is
+    // not told otherwise
+    assert_eq!(h.worn(p), Some(i64::from(beta)));
     // the engine is given it by its reference, and as the second pack's
     // quests name it, so it is not granted again
     h.tick(150);
@@ -1063,4 +1099,40 @@ fn a_quest_of_the_second_pack_grants_a_bare_banner_key_from_that_pack_s_banner_p
         h.sent_banners(p),
         ["beta.banners/laurel", "beta.npcs:laurel"]
     );
+    assert_eq!(h.sent(p).get("wearing"), None);
+}
+
+#[test]
+fn a_bare_banner_key_several_or_none_of_the_pack_s_banner_packs_have_is_not_granted() {
+    // both banner packs the second pack uses have `laurel`: it names no
+    // banner (npc 0.39.0)
+    let mut h = H::with_banner_packs(&["alpha.banners", "beta.banners"]);
+    let p = h.join("dock-pilot", "duo");
+    h.start_quest(p, "pennant");
+    assert!(grants::held(&h.zone, p, "banner").is_empty());
+    assert_eq!(h.worn(p), None, "the choice changed");
+    // the engine wore it at once, being the first: it is taken off there
+    // too, and the engine holds no banner
+    h.tick(150);
+    assert_eq!(h.sent(p)["wearing"], "still");
+    assert!(h.sent_banners(p).is_empty());
+    // neither has `thistle`: no banner either, and not the pack's own
+    // reward of that key, as npc 0.38.0 fell back to
+    packrewards::register_pack_rewards(
+        &mut h.zone,
+        BETA,
+        "[[banners]]\nid = \"thistle\"\nname = \"Thistle\"\n",
+    )
+    .expect("registered");
+    assert!(packrewards::id(&h.zone, BETA, "banner", "thistle").is_some());
+    let q = h.join("kelp-pilot", "duo");
+    h.start_quest(q, "thistle");
+    assert!(grants::held(&h.zone, q, "banner").is_empty());
+    assert_eq!(h.worn(q), None, "the choice changed");
+    h.tick(150);
+    assert_eq!(h.sent(q)["wearing"], "still");
+    assert!(h.sent_banners(q).is_empty());
+    // what the engine was given of `wearing` stays across later ticks
+    h.tick(150);
+    assert_eq!(h.sent(p)["wearing"], "still");
 }
