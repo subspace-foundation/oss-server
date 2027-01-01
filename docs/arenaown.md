@@ -902,6 +902,13 @@ or have its scripts disabled.
   change is logged, with who made it.
 - An arena is named as the game names it (`duel`, `duel2`, `0`), and a
   name that isn't one is refused. An arena may be stopped before it runs.
+  It stops that arena only: the public arenas share their scripts, so
+  `?ownerscripts off 0` leaves them running in `1`, `2` and the others;
+  stop each, or the zone.
+- Sent privately, the command needs `privcmd_ownerscripts`, as every
+  command does ([docs/lua.md](lua.md)).
+- `?luastatus` gives an owner script's state and last error; its prints and
+  warnings are in the arena's script log.
 
 ## Owner timers
 

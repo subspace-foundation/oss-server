@@ -5427,7 +5427,7 @@ fn cmd_reload(zone: &mut Zone, inv: &Invocation<'_>) {
 fn cmd_status(zone: &mut Zone, inv: &Invocation<'_>) {
     let Some(arena) = inv.arena else { return };
     let Some(k) = key(zone) else { return };
-    let lines: Vec<String> = ZONES.with(|z| {
+    let mut lines: Vec<String> = ZONES.with(|z| {
         let z = z.borrow();
         let Some(mods) = z.get(&k).and_then(|zl| zl.arenas.get(&arena)) else {
             return Vec::new();
@@ -5457,7 +5457,6 @@ fn cmd_status(zone: &mut Zone, inv: &Invocation<'_>) {
         }
         out
     });
-    let mut lines = lines;
     for (script, state, error) in owner_script_states(zone, arena) {
         lines.push(format!("owner script {script}: {state}"));
         if let Some(e) = error {
@@ -5510,11 +5509,22 @@ fn owner_script_states(zone: &Zone, arena: ArenaId) -> Vec<(String, &'static str
                 } else {
                     crate::modules::zonelink::scripts::state(x, on, false)
                 };
-                (
-                    x.script.clone(),
-                    state,
-                    run.and_then(|r| r.last_error.clone()),
-                )
+                // a failed script is no longer loaded: its reason is in the
+                // script log, the error before the zone's "failed to load"
+                let error = run.and_then(|r| r.last_error.clone()).or_else(|| {
+                    if state != "failed" {
+                        return None;
+                    }
+                    let mut own = f.scripts.log.iter().rev().filter(|l| l.script == x.script);
+                    let last = own.next()?;
+                    if last.line == "stopped: it failed to load"
+                        && let Some(before) = own.next()
+                    {
+                        return Some(before.line.clone());
+                    }
+                    Some(last.line.clone())
+                });
+                (x.script.clone(), state, error)
             })
             .collect()
     })
@@ -5579,8 +5589,14 @@ fn cmd_ownerscripts(zone: &mut Zone, inv: &Invocation<'_>) {
     };
     if changed {
         let what = if on { "allowed again" } else { "stopped" };
-        let scope = arena.as_deref().unwrap_or("the zone");
-        tracing::warn!(target: "lua", by = %by, "owner scripts {what} in {scope} by ?ownerscripts");
+        match arena.as_deref() {
+            Some(a) => {
+                tracing::warn!(target: "lua", by = %by, arena = %a, "owner scripts {what} in the arena by ?ownerscripts")
+            }
+            None => {
+                tracing::warn!(target: "lua", by = %by, "owner scripts {what} in the zone by ?ownerscripts")
+            }
+        }
     }
     for a in zone.arenas.ids() {
         sync_owner(zone, a);

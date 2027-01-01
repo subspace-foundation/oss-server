@@ -1326,8 +1326,20 @@ fn the_operator_switch_stops_every_owner_script_until_on() {
     t.texts(alice);
     t.join("Bob");
     assert!(!t.texts(alice).iter().any(|l| l == "hi Bob"), "off");
-    // a write is still taken, and kept, while they are stopped
-    t.set("tools", GREET);
+    // a write is still taken, and kept, while they are stopped, and its
+    // result and get_arena_script say off
+    let ok = t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "tools", "source": GREET}),
+    );
+    assert_eq!(ok["script"]["state"], "off", "{ok}");
+    let got = t.ok(
+        "b_alice",
+        "get_arena_script",
+        json!({"name": "duel", "script": "game"}),
+    );
+    assert_eq!(got["script"]["state"], "off", "{got}");
     assert!(!t.runs("tools"));
     assert_eq!(t.kept()["scripts"][0]["enabled"], true, "kept as it was");
     let r = says(&mut t, op, "?ownerscripts off");
@@ -1466,7 +1478,12 @@ fn ownerscripts_and_luastatus_list_owner_scripts_with_their_state() {
     let r = says(&mut t, op, "?ownerscripts");
     assert!(r.contains(&"duel game: running".to_owned()), "{r:?}");
     assert!(r.contains(&"duel quiet: disabled".to_owned()), "{r:?}");
-    assert!(r.contains(&"duel tools: failed".to_owned()), "{r:?}");
+    let at = r.iter().position(|l| l == "duel tools: failed");
+    let reason = at.and_then(|i| r.get(i + 1));
+    assert!(
+        reason.is_some_and(|l| l.starts_with("  last error: ") && l.contains("broken")),
+        "a failed script says why: {r:?}"
+    );
     let r = says(&mut t, op, "?luastatus");
     assert!(
         r.contains(&"owner script game: running".to_owned()),

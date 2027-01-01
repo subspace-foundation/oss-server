@@ -23,12 +23,13 @@ printf '[Listen]\nPort = 5000\n\n[Packs]\n; Optional =\n' >"$2/conf/global.conf"
 printf 'chat\nlua\n' >"$2/conf/modules.conf"
 SH
 chmod +x "$T/oss-server"
-# one that writes the bundled zone's modules.conf, with arenaown commented out
+# one that writes the bundled zone's layout: [Arenas] and its keys commented
+# out in global.conf, arenaown commented out in modules.conf
 cat >"$T/oss-server-bundled" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = --init-zone ] || exit 2
 mkdir -p "$2/conf"
-printf '[Listen]\nPort = 5000\n\n[Arenas]\n; OwnerScripts = off\n' >"$2/conf/global.conf"
+printf '[Listen]\nPort = 5000\n\n; [Arenas]\n;; Which kinds of write\n; OwnerWrites =\n; OwnerSettings =\n\n[Misc]\nGreet = 1\n' >"$2/conf/global.conf"
 printf 'chat\n;; arenas players own\n; arenaown\n; assistant\nlua\n' >"$2/conf/modules.conf"
 SH
 chmod +x "$T/oss-server-bundled"
@@ -86,7 +87,8 @@ Z=$T/bundled
 bash "$prepare" --server "$T/oss-server-bundled" "$Z" >"$T/out" 2>&1
 check "the bundled zone's files make a zone" '[ $? = 0 ]'
 check "arenaown is loaded in its own place" '[ "$(sed -n 1,5p "$Z/conf/modules.conf" | tr "\n" "|")" = "chat|;; arenas players own|arenaown|; assistant|lua|" ] && [ "$(grep -cx arenaown "$Z/conf/modules.conf")" = 1 ]'
-check "its OwnerScripts line is set, once" '[ "$(arenas "$Z" | grep -c "OwnerScripts")" = 1 ] && arenas "$Z" | grep -qx "OwnerScripts = on"'
+check "it makes one live [Arenas] section, with the three keys" '[ "$(grep -cx "\[Arenas\]" "$Z/conf/global.conf")" = 1 ] && [ "$(arenas "$Z" | grep -c "^Owner")" = 3 ] && arenas "$Z" | grep -qx "OwnerScripts = on"'
+check "it leaves the commented lines and other sections as they were" 'grep -qx "; \[Arenas\]" "$Z/conf/global.conf" && grep -qx "; OwnerWrites =" "$Z/conf/global.conf" && sed -n "/^\[Misc\]/,/^\[/p" "$Z/conf/global.conf" | grep -qx "Greet = 1"'
 
 echo "$n cases, $fails failed"
 [ "$fails" = 0 ]
