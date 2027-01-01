@@ -47,6 +47,7 @@ SubPrioritySeconds = 10  ; an open slot goes to the queue's searchers first
 Pack = example.matchmaking ; the matchmaking pack the module serves
 RatingGap = 100          ; the widest gap between teams' average ratings, at first
 RatingGapPerSecond = 2   ; how much that widens per second the oldest has waited
+PatienceSeconds = 120    ; seconds until an entry's wait outranks the gap (0–3600)
 MonthlySeasons = 2v2     ; rating groups that start a new season each month (none by default)
 Database = data/matchmaking.db ; ratings, matches and holds, relative to the zone (with -wal and -shm files beside it)
 
@@ -83,12 +84,27 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 
 ## Teams, ratings and holds
 
-**Picking teams:** the module takes the longest-waiting entries (solo players and groups) that fill every team exactly.
-- It splits them into teams so the gap between the strongest and weakest team's average rating is as small as it can be, keeping each group on one team.
-- It makes the match only if that gap is within `RatingGap`, plus `RatingGapPerSecond` for each second the oldest entry has waited. Until then they keep searching, and the allowed gap widens.
+**Picking teams:** the module chooses, from every entry waiting (solo players and groups), a set that fills every team exactly. See [How matches are picked](#how-matches-are-picked).
+- It splits the set into teams so the gap between the strongest and weakest team's average rating is as small as it can be, keeping each group on one team.
+- It makes the match only if that gap is within `RatingGap`, plus `RatingGapPerSecond` for each second the match's longest-waiting entry has waited. Until then they keep searching, and the allowed gap widens.
 - A player with no rating to show yet counts as 500.
-- The search is bounded: every queue together searches at most about a millisecond a tick, each queue getting an equal share, so one that never matches can't hold up the others. A queue that finds its share spent tries again on the next tick.
 - **Wait estimate:** the average of the queue's last 10 waits; none until there is one.
+
+### How matches are picked
+
+Of the matches within their allowed gap, the module prefers, in order:
+
+1. **More of the queue:** matches that use more players. Teams have a fixed size, so every match uses as many players, and this never decides between them.
+2. **The longest wait:** the match whose longest-waiting entry has waited longest. An entry that can't be matched within the gap (it is far from everyone, say, or a group that doesn't fit) doesn't hold up the entries behind it.
+3. **The smallest gap** between the teams. Of matches that are just as good, the one with the longer-waiting entries goes.
+
+**Patience:** an entry that has waited `PatienceSeconds` (in `[Matchmaking]`; default 120, from 0 to 3600) is out of patience. Its wait then outranks every other preference: the match made holds every entry out of patience that it can, the longest-waiting first, even if a closer match leaves one out. It is never put in a match past the allowed gap. With 0, every entry's wait comes first.
+
+**The budget:** the search is bounded. All queues together search at most about a millisecond a tick, and each queue gets an equal share of that, so a queue that never matches can't hold up the others. A search that runs out of its share goes on where it stopped on the next tick, as long as the queue is the same.
+- It goes through the matches by their longest-waiting entry, the longest first. The matches of one entry may use half of the search's steps that are left (about 50,000 to start with, or 20 ticks of a queue's share); the last entry that can still fill the teams may use all of them.
+- An entry whose matches can't all be tried in that share is left for the next. So one hopeless entry in a large queue costs at most a few ticks, not the whole queue. A search that finds nothing is only done again when the queue changes, or when the widening gap could change the answer.
+
+The way the search chooses entries (the preference order, patience, and going through the matches by their longest-waiting entry) uses ideas and code from Match Engine by Reclamation Labs, under the MIT License. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 **Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
 - Updated when a rated match ends: a win, or a time limit the mode breaks. Draws, forfeits and cancelled matches aren't rated.

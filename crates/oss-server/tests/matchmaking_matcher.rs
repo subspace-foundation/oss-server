@@ -1705,3 +1705,411 @@ fn add_duel_keeps_the_best_rating_and_run() {
     );
     assert_eq!((d.streak, d.best_streak, d.best_rating), (0, 3, Some(560)));
 }
+
+// ---- choosing from the whole queue (#692) -------------------------------------
+
+/// A small random-number source, so each run draws the same cases.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+}
+
+/// Each team's sum for entries `chosen` split as `teams`, and the gap.
+fn split_gap(
+    es: &[matcher::Entry],
+    chosen: &[usize],
+    teams: &[usize],
+    n: usize,
+    size: usize,
+) -> f64 {
+    let mut sums = vec![0.0; n];
+    let mut fill = vec![0; n];
+    for (&e, &t) in chosen.iter().zip(teams) {
+        sums[t] += es[e].sum;
+        fill[t] += es[e].players;
+    }
+    assert!(fill.iter().all(|&f| f == size), "{fill:?}");
+    let hi = sums.iter().copied().fold(f64::MIN, f64::max);
+    let lo = sums.iter().copied().fold(f64::MAX, f64::min);
+    (hi - lo) / size as f64
+}
+
+/// The smallest gap of any split of these entries, groups whole.
+fn brute_split(es: &[matcher::Entry], chosen: &[usize], teams: usize, size: usize) -> Option<f64> {
+    let k = chosen.len();
+    let mut best: Option<f64> = None;
+    let mut assign = vec![0usize; k];
+    loop {
+        let mut fill = vec![0; teams];
+        let mut sums = vec![0.0; teams];
+        for (j, &t) in assign.iter().enumerate() {
+            fill[t] += es[chosen[j]].players;
+            sums[t] += es[chosen[j]].sum;
+        }
+        if fill.iter().all(|&f| f == size) {
+            let hi = sums.iter().copied().fold(f64::MIN, f64::max);
+            let lo = sums.iter().copied().fold(f64::MAX, f64::min);
+            let gap = (hi - lo) / size as f64;
+            best = Some(best.map_or(gap, |b: f64| b.min(gap)));
+        }
+        let mut j = 0;
+        while j < k {
+            assign[j] += 1;
+            if assign[j] < teams {
+                break;
+            }
+            assign[j] = 0;
+            j += 1;
+        }
+        if j == k {
+            return best;
+        }
+    }
+}
+
+/// The match the preference order picks, by trying every set of entries:
+/// the entries (longest-waiting first) and the gap. Entries are given
+/// longest-waiting first.
+fn brute_pick(
+    es: &[matcher::Entry],
+    teams: usize,
+    size: usize,
+    gap: f64,
+    per_second: f64,
+    patience: u64,
+) -> Option<(Vec<usize>, f64)> {
+    let n = es.len();
+    let patient = es.iter().take_while(|e| e.wait_secs >= patience).count();
+    // better: out-of-patience entries held (the longest-waiting first), then
+    // the longest-waiting entry, then the gap, then the longer-waiting entries
+    type Key = (Vec<bool>, std::cmp::Reverse<usize>, f64, Vec<bool>);
+    let mut best: Option<(Key, Vec<usize>, f64)> = None;
+    for mask in 1u32..(1 << n) {
+        let chosen: Vec<usize> = (0..n).filter(|&i| mask & (1 << i) != 0).collect();
+        if chosen
+            .iter()
+            .any(|&i| es[i].players == 0 || es[i].players > size)
+        {
+            continue;
+        }
+        if chosen.iter().map(|&i| es[i].players).sum::<usize>() != teams * size {
+            continue;
+        }
+        let Some(g) = brute_split(es, &chosen, teams, size) else {
+            continue;
+        };
+        let first = chosen[0];
+        if g > gap + per_second * es[first].wait_secs as f64 + 1e-9 {
+            continue;
+        }
+        let held = |p: usize| mask & (1 << p) != 0;
+        let key: Key = (
+            (0..patient).map(held).collect(),
+            std::cmp::Reverse(first),
+            -g,
+            (0..n).map(held).collect(),
+        );
+        let better = best
+            .as_ref()
+            .is_none_or(|(b, _, _)| key.partial_cmp(b) == Some(std::cmp::Ordering::Greater));
+        if better {
+            best = Some((key, chosen, g));
+        }
+    }
+    best.map(|(_, c, g)| (c, g))
+}
+
+/// Queues of up to ten entries, solos and groups, mixed ratings and waits.
+fn oracle_case(rng: &mut Lcg) -> (Vec<matcher::Entry>, usize, usize) {
+    let (teams, size) = [(2, 1), (2, 2), (2, 3), (3, 2), (2, 4), (3, 1)][rng.next() as usize % 6];
+    let n = 2 + rng.next() as usize % 9;
+    let mut wait = 60 + rng.next() % 400;
+    let es = (0..n)
+        .map(|_| {
+            let players = match rng.next() % 10 {
+                0..=5 => 1,
+                6..=8 => 2,
+                _ => 3,
+            };
+            let sum = (0..players).map(|_| (100 + rng.next() % 1500) as f64).sum();
+            let e = matcher::Entry {
+                players,
+                sum,
+                wait_secs: wait,
+            };
+            wait = wait.saturating_sub(rng.next() % 60);
+            e
+        })
+        .collect();
+    (es, teams, size)
+}
+
+#[test]
+fn the_pick_is_what_trying_every_set_of_entries_picks() {
+    let mut rng = Lcg(0x692);
+    let mut matched = 0;
+    for case in 0..1500 {
+        let (es, teams, size) = oracle_case(&mut rng);
+        let gap = [0.0, 50.0, 100.0, 250.0][case % 4];
+        let per_second = [0.0, 1.0, 2.0][case % 3];
+        let patience = [0, 120, 200, 3600][(case / 4) % 4];
+        let m = RatingMatcher::new(gap, per_second).with_patience(patience);
+        let (got, complete) = m.choose(&es, teams, size);
+        assert!(
+            complete,
+            "case {case}: a small queue is searched to the end"
+        );
+        let want = brute_pick(&es, teams, size, gap, per_second, patience);
+        match (want, got) {
+            (None, None) => {}
+            (Some((entries, g)), Some(c)) => {
+                assert_eq!(
+                    (&c.entries, c.gap),
+                    (&entries, g),
+                    "case {case}: {es:?} into {teams}x{size}, gap {gap} + {per_second}/s, patience {patience}"
+                );
+                assert_eq!(split_gap(&es, &c.entries, &c.teams, teams, size), c.gap);
+                matched += 1;
+            }
+            (w, g) => panic!(
+                "case {case}: {es:?} into {teams}x{size}, gap {gap} + {per_second}/s, patience {patience}: {g:?} vs {w:?}"
+            ),
+        }
+    }
+    assert!(matched > 500, "enough cases make a match: {matched}");
+}
+
+/// Waiting entries for `es` (longest-waiting first), at tick `now`.
+fn waiting_for(es: &[matcher::Entry], now: Ticks) -> (Vec<Waiting>, Vec<Vec<Option<u16>>>) {
+    let mut id = 0u16;
+    let mut waiting = Vec::new();
+    let mut ratings = Vec::new();
+    for e in es {
+        let players = (0..e.players)
+            .map(|_| {
+                id += 1;
+                PlayerId(id)
+            })
+            .collect();
+        waiting.push(Waiting {
+            players,
+            since: Ticks(now.0 - e.wait_secs * 100),
+        });
+        // the sum, spread as evenly as whole ratings allow
+        let each = e.sum as u16 / e.players as u16;
+        let extra = e.sum as u16 - each * e.players as u16;
+        ratings.push(
+            (0..e.players as u16)
+                .map(|k| Some(each + u16::from(k < extra)))
+                .collect(),
+        );
+    }
+    (waiting, ratings)
+}
+
+#[test]
+fn a_pick_over_ticks_is_the_searched_to_the_end_pick() {
+    let mut rng = Lcg(0xbeef);
+    for case in 0..300 {
+        let (es, teams, size) = oracle_case(&mut rng);
+        let m = RatingMatcher::new(100.0, 2.0);
+        let (want, _) = m.choose(&es, teams, size);
+        let now = Ticks(1_000_000);
+        let (waiting, ratings) = waiting_for(&es, now);
+        // within one second the rule stays the same
+        let got =
+            (0..99).find_map(|k| m.pick(Ticks(now.0 + k), "q", teams, size, &waiting, &ratings));
+        match (want, got) {
+            (None, None) => {}
+            (Some(c), Some(picked)) => {
+                let mut got: Vec<usize> = picked.concat();
+                got.sort_unstable();
+                assert_eq!(got, c.entries, "case {case}");
+                assert_eq!(real_gap_of(&picked, &ratings, size), c.gap, "case {case}");
+            }
+            (w, g) => panic!("case {case}: {g:?} vs {w:?}"),
+        }
+    }
+}
+
+/// [`real_gap`] for entries of any size.
+fn real_gap_of(teams: &[Vec<usize>], ratings: &[Vec<Option<u16>>], size: usize) -> f64 {
+    let sums: Vec<f64> = teams
+        .iter()
+        .map(|t| {
+            t.iter()
+                .flat_map(|&i| ratings[i].iter().map(|r| f64::from(r.unwrap())))
+                .sum()
+        })
+        .collect();
+    let hi = sums.iter().copied().fold(f64::MIN, f64::max);
+    let lo = sums.iter().copied().fold(f64::MAX, f64::min);
+    (hi - lo) / size as f64
+}
+
+#[test]
+fn an_entry_that_cannot_be_matched_holds_nobody_up() {
+    let m = RatingMatcher::new(100.0, 0.0);
+    // the longest-waiting player is far from everyone; the two behind match
+    let waiting = [entry(1, 0), entry(1, 1), entry(1, 2)];
+    let ratings = vec![vec![Some(2000)], vec![Some(500)], vec![Some(520)]];
+    let pick = m
+        .pick(Ticks(1000), "duel", 2, 1, &waiting, &ratings)
+        .expect("a match behind the first");
+    let mut got = pick.concat();
+    got.sort_unstable();
+    assert_eq!(got, [1, 2]);
+    // a strong pair first in a 2v2 queue: the solos and the pair behind it match
+    let waiting = [entry(2, 0), entry(1, 1), entry(2, 2), entry(1, 3)];
+    let ratings = vec![
+        vec![Some(2000); 2],
+        vec![Some(500)],
+        vec![Some(500); 2],
+        vec![Some(500)],
+    ];
+    let pick = m
+        .pick(Ticks(1000), "2v2", 2, 2, &waiting, &ratings)
+        .expect("a match behind the pair");
+    let mut got = pick.concat();
+    got.sort_unstable();
+    assert_eq!(got, [1, 2, 3]);
+    assert!(pick.contains(&vec![2]), "the pair on one team: {pick:?}");
+}
+
+#[test]
+fn an_entry_out_of_patience_goes_in_ahead_of_a_closer_gap() {
+    // A waited 300 s, B 200 s, C 10 s: A with C is even, A with B 90 apart
+    let waiting = [entry(1, 0), entry(1, 100), entry(1, 290)];
+    let ratings = vec![vec![Some(1000)], vec![Some(1090)], vec![Some(1000)]];
+    let now = Ticks(300 * 100);
+    let picked = |m: RatingMatcher| {
+        let mut got = m
+            .pick(now, "duel", 2, 1, &waiting, &ratings)
+            .expect("a match")
+            .concat();
+        got.sort_unstable();
+        got
+    };
+    assert_eq!(
+        picked(RatingMatcher::new(100.0, 0.0).with_patience(3600)),
+        [0, 2],
+        "with patience to spare, the closer gap"
+    );
+    assert_eq!(
+        picked(RatingMatcher::new(100.0, 0.0)),
+        [0, 1],
+        "past 120 s, B goes with A"
+    );
+    // but never past the allowed gap
+    let ratings = vec![vec![Some(1000)], vec![Some(1200)], vec![Some(1000)]];
+    let got = RatingMatcher::new(100.0, 0.0)
+        .pick(now, "duel", 2, 1, &waiting, &ratings)
+        .expect("a match")
+        .concat();
+    assert!(!got.contains(&1), "B is 200 apart: {got:?}");
+}
+
+#[test]
+fn patience_is_read_from_the_settings_and_kept_in_range() {
+    assert_eq!(RatingMatcher::new(100.0, 2.0).patience_secs, 120);
+    assert_eq!(
+        RatingMatcher::new(100.0, 2.0)
+            .with_patience(99_999)
+            .patience_secs,
+        3600
+    );
+}
+
+/// 64 players waiting for 10v10: the search keeps to its share of every
+/// tick and finds a match within a bounded number of ticks. In a release
+/// build (`cargo test --release`) each tick's search must also be quick.
+#[test]
+fn sixty_four_players_for_ten_a_side_within_the_budget() {
+    let mut rng = Lcg(64);
+    let waiting: Vec<Waiting> = (0..64)
+        .map(|i| Waiting {
+            players: vec![PlayerId(i + 1)],
+            since: Ticks(u64::from(i) * 50),
+        })
+        .collect();
+    let ratings: Vec<Vec<Option<u16>>> = (0..64)
+        .map(|_| vec![Some(700 + (rng.next() % 900) as u16)])
+        .collect();
+    let m = RatingMatcher::default();
+    let start = Ticks(10_000);
+    let mut slowest = Duration::ZERO;
+    let mut matched = None;
+    for tick in 0..200 {
+        let now = Ticks(start.0 + tick);
+        let t = std::time::Instant::now();
+        let got = m.pick(now, "10v10", 2, 10, &waiting, &ratings);
+        slowest = slowest.max(t.elapsed());
+        let used = m.steps_used(now);
+        assert!(used <= QUEUE_STEPS, "tick {tick}: {used} steps");
+        if let Some(teams) = got {
+            matched = Some((tick, teams));
+            break;
+        }
+    }
+    let (tick, teams) = matched.expect("a match");
+    assert!(tick <= 60, "within 60 ticks: {tick}");
+    assert!(teams.iter().all(|t| t.len() == 10));
+    assert!(
+        teams.concat().contains(&0),
+        "the longest-waiting player is in it"
+    );
+    let gap = real_gap_of(&teams, &ratings, 10);
+    assert!(gap <= 100.0 + 2.0 * 100.0, "within the allowed gap: {gap}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            slowest < Duration::from_millis(5),
+            "the slowest tick's search took {slowest:?}"
+        );
+    }
+}
+
+/// The longest-waiting entry is odd and everyone else even, so no 3v3 with
+/// it is ever even, yet no rating bound rules it out: its level has far
+/// more sets than its share of steps can try. The search leaves that level
+/// and matches the entries behind it within a bounded number of ticks.
+#[test]
+fn a_level_that_cannot_finish_in_its_share_is_left_for_the_next() {
+    let mut rng = Lcg(3);
+    let mut ratings = vec![vec![Some(1001)]];
+    ratings.extend((0..30).map(|_| vec![Some(2 * (250 + (rng.next() % 500) as u16))]));
+    let waiting: Vec<Waiting> = (0..31).map(|i| entry(1, i)).collect();
+    let m = RatingMatcher::new(0.0, 0.0);
+    let es: Vec<matcher::Entry> = ratings
+        .iter()
+        .enumerate()
+        .map(|(i, r)| matcher::Entry {
+            players: 1,
+            sum: f64::from(r[0].unwrap()),
+            wait_secs: 1000 - i as u64,
+        })
+        .collect();
+    let (choice, complete) = m.choose(&es, 2, 3);
+    assert!(!complete, "the first level was left unfinished");
+    assert!(!choice.expect("a match").entries.contains(&0));
+    let mut matched = None;
+    for tick in 0..200 {
+        let now = Ticks(500_000 + tick);
+        let got = m.pick(now, "3v3", 2, 3, &waiting, &ratings);
+        assert!(m.steps_used(now) <= QUEUE_STEPS);
+        if let Some(teams) = got {
+            matched = Some((tick, teams));
+            break;
+        }
+    }
+    let (tick, teams) = matched.expect("a match behind the first entry");
+    assert!(tick > 0 && tick <= 60, "{tick}");
+    assert!(!teams.concat().contains(&0));
+    assert_eq!(real_gap_of(&teams, &ratings, 3), 0.0);
+}
