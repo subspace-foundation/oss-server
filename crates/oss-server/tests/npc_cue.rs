@@ -1,8 +1,8 @@
 //! A quest's `music` action is a `CUE` (pack-cues 0.1.0, npc 0.37.2): a
 //! `play` of kind `music` on the `pack_idx` of the pack whose quest file it
 //! is in, to the players `to` names who hold that pack and were granted
-//! `pack_cues`. Others hear nothing. `pack_cues` is granted to a client that
-//! offers it.
+//! `pack_cues`, at most two a second to a player for one pack. Others hear
+//! nothing. `pack_cues` is granted to a client that offers it.
 //! Every name, pack and map here is invented for the test.
 
 use std::path::PathBuf;
@@ -31,6 +31,9 @@ use oss_server::zone::Zone;
 const ALPHA: &str = "alpha.npcs";
 /// The arena's second pack.
 const BETA: &str = "beta.npcs";
+
+/// Zone ticks in a second.
+const TICKS: u64 = oss_server::time::TICKS_PER_SECOND;
 
 /// The world pack's quest: its music to the attempt's own players.
 const ANTHEM: &str = r#"format = 1
@@ -437,4 +440,50 @@ fn the_world_pack_s_quest_music_goes_to_the_attempt_s_players_alone() {
     h.start_quest(runner, "anthem");
     assert_eq!(h.cues(runner), vec![(alpha_idx, play("anthem"))]);
     assert_eq!(h.cues(watcher), vec![], "not in the attempt");
+}
+
+/// At most two cues a second go to a player for one pack (pack cues' limit
+/// on music changes); one over it is dropped, another pack's still goes,
+/// and sending resumes in the next second.
+#[test]
+fn a_burst_of_quest_music_sends_a_player_at_most_two_cues_a_second_for_a_pack() {
+    let mut h = H::new();
+    let (p, f) = h.join(
+        "Vega",
+        &Client {
+            caps: true,
+            cues: true,
+            packs: &[ALPHA, BETA],
+        },
+    );
+    let beta_idx = ack(&f, BETA).1.expect("the second pack has a pack_idx");
+    let alpha_idx = ack(&f, ALPHA).1.expect("the world pack has a pack_idx");
+    // to the start of a second, so the burst (5 ticks a start) stays in it
+    let left = TICKS - h.t % TICKS;
+    h.tick(left);
+    h.cues(p);
+
+    for _ in 0..3 {
+        h.start_quest(p, "chorus");
+    }
+    assert_eq!(
+        h.cues(p),
+        vec![(beta_idx, play("chorus-2")); 2],
+        "three in a second: the third dropped"
+    );
+    h.start_quest(p, "anthem");
+    assert_eq!(
+        h.cues(p),
+        vec![(alpha_idx, play("anthem"))],
+        "another pack's cue in the same second"
+    );
+
+    let left = TICKS - h.t % TICKS;
+    h.tick(left);
+    h.start_quest(p, "chorus");
+    assert_eq!(
+        h.cues(p),
+        vec![(beta_idx, play("chorus-2"))],
+        "the next second"
+    );
 }

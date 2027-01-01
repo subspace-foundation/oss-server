@@ -158,7 +158,9 @@
 //!
 //! `pack_cues` is granted whenever the client offers it; a granted player is
 //! marked with [`PackCuesGranted`], and [`send_cue`] sends it a `CUE` on its
-//! `pack_idx` for a pack it holds (pack-cues 0.1.0). The quest `music`
+//! `pack_idx` for a pack it holds (pack-cues 0.1.0), at most
+//! [`CUES_PER_SECOND`] to a player for one pack in each whole second (pack
+//! cues' limit on music changes; one over it is dropped). The quest `music`
 //! action sends one ([`super::npc::quest`], npc 0.37.2).
 //!
 //! Nothing else the client offers is granted yet.
@@ -172,7 +174,7 @@
 //! Malformed frames are dropped and logged at debug level. Nothing here
 //! disconnects a player.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -187,7 +189,7 @@ use crate::module::{Module, ModuleError};
 use crate::net::SendFlags;
 use crate::player::PlayerId;
 use crate::registry::{Event, Owner, Scope};
-use crate::time::Ticks;
+use crate::time::{TICKS_PER_SECOND, Ticks};
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
@@ -1628,6 +1630,17 @@ pub struct StaffLevelsGranted;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackCuesGranted;
 
+/// The most `CUE`s [`send_cue`] sends a player for one pack in a whole
+/// second: pack cues' limit on music changes, past which a client drops them.
+pub const CUES_PER_SECOND: u8 = 2;
+
+/// The `CUE`s sent to a player in the current second, by `pack_idx`.
+#[derive(Debug, Default)]
+struct CuePace {
+    second: u64,
+    sent: HashMap<u16, u8>,
+}
+
 /// A `CMD_LIST_REQ` from a client granted `commands`, for the module that
 /// answers it (`cmdlist`).
 #[derive(Debug, Clone)]
@@ -1869,7 +1882,8 @@ pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8
 /// Sends `player` `cue` on its `pack_idx` for `pack_id`, in a reliable
 /// datagram (pack-cues: never a sized transfer). Returns false, sending
 /// nothing, unless the player was granted `pack_cues` and holds (or was
-/// sent) the pack, or if the cue can't be encoded.
+/// sent) the pack; if it was already sent [`CUES_PER_SECOND`] cues for that
+/// pack in this whole second; or if the cue can't be encoded.
 pub fn send_cue(zone: &mut Zone, player: PlayerId, pack_id: &str, cue: Cue) -> bool {
     let granted = zone
         .players
@@ -1881,6 +1895,26 @@ pub fn send_cue(zone: &mut Zone, player: PlayerId, pack_id: &str, cue: Cue) -> b
     let Some(idx) = held_pack_idx(zone, player, pack_id) else {
         return false;
     };
+    let second = zone.now().0 / TICKS_PER_SECOND;
+    let Some(p) = zone.players.get_mut(player) else {
+        return false;
+    };
+    if p.ext.get::<CuePace>().is_none() {
+        p.ext.insert(CuePace::default());
+    }
+    let Some(pace) = p.ext.get_mut::<CuePace>() else {
+        return false;
+    };
+    if pace.second != second {
+        pace.second = second;
+        pace.sent.clear();
+    }
+    let sent = pace.sent.entry(idx).or_insert(0);
+    if *sent >= CUES_PER_SECOND {
+        tracing::debug!(target: "extension", pid = player.0, pack = pack_id, "CUE dropped: over the pack's cues a second");
+        return false;
+    }
+    *sent += 1;
     let frame = Frame {
         pack_idx: idx,
         long: false,
@@ -2067,6 +2101,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<StaffLevelsGranted>();
                 p.ext.remove::<LevelFileSwapGranted>();
                 p.ext.remove::<PackCuesGranted>();
+                p.ext.remove::<CuePace>();
             }
         }
     }
