@@ -3827,8 +3827,10 @@ fn owner_snapshot(
     wait: bool,
 ) -> Option<crate::modules::zonelink::scripts::Scripts> {
     let now = now_ms(zone);
-    let failed = super::owner::take_failed(dir);
+    // whether a write is under way is read first: one that fails after it
+    // is then seen as failed below, never taken for a write that went well
     let pending = super::owner::pending(dir);
+    let failed = super::owner::take_failed(dir);
     with_lua(zone, |zl| {
         let Some(f) = zl.owner_folders.get_mut(dir) else {
             if let Some(e) = &failed {
