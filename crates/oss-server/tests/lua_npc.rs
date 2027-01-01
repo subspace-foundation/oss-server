@@ -161,6 +161,18 @@ local z = {
     local r = rows[1]
     say(p, #rows, r.kind, r.amount, r.won, r.roll <= r.need, won)
   end,
+  -- two rolls in one call: `rl2 <pid>`
+  rl2 = function(p, args)
+    local a = npc.roll_loot('cache', { pid = tonumber(args) })
+    local b = npc.roll_loot('cache', { pid = tonumber(args) })
+    local won = 0
+    for _, rows in ipairs({ a, b }) do
+      for _, r in ipairs(rows) do
+        if r.won then won = won + r.amount end
+      end
+    end
+    say(p, #a, #b, won)
+  end,
   rk = function(p) roll_on_level = true; say(p, 'armed') end,
   gr = function(p, args)
     local hs, g = npc.spawn_group('drone', { at = 'home', count = tonumber(args) })
@@ -1546,4 +1558,41 @@ fn npc_roll_loot_is_not_paid_to_another_player_with_the_id() {
         .expect("an answer");
     assert!(answer.starts_with("2 credits 30 "), "rolled: {answer}");
     assert_eq!(money(&h, q), before, "not paid to another");
+}
+
+#[test]
+fn two_rolls_in_one_tick_are_paid_and_shown_apart() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let before = money(&h, p);
+    let lines = h.say(p, &format!("?riftz rl2 {}", p.0));
+    let answer = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("probe: "))
+        .expect("an answer");
+    let won = won_of(answer);
+    assert!(answer.starts_with("2 2 "), "{answer}");
+    h.tick(2);
+    let lines = [lines, h.chat(p)].concat();
+    let shown: Vec<&String> = lines.iter().filter(|l| l.starts_with("cache: ")).collect();
+    assert_eq!(shown.len(), 2, "one loot line for each roll: {lines:?}");
+    assert_eq!(money(&h, p), before + won, "both paid");
+}
+
+#[test]
+fn h_damage_for_a_player_is_not_made_for_another_with_the_id() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let q = h.join("Moss");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    assert_eq!(h.alive(p)[0].3, 300);
+    h.chat_now(p, &format!("?riftz dmg 40 {}", q.0));
+    h.zone.players.get_mut(q).expect("Moss").name = "Fern".to_owned();
+    h.tick(3);
+    assert_eq!(h.alive(p)[0].3, 300, "not made: the id is another's");
+    h.zone.players.get_mut(q).expect("Moss").name = "Moss".to_owned();
+    assert_eq!(h.probe(p, &format!("?riftz dmg 40 {}", q.0)), "true nil");
+    h.tick(3);
+    assert_eq!(h.alive(p)[0].3, 260, "made for the player who asked");
 }

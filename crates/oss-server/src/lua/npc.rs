@@ -335,6 +335,8 @@ pub struct NpcView {
     pub serial: u64,
     /// The arena's loot roller: `None` while it has no world.
     pub roller: Option<Rc<dyn LootRoller>>,
+    /// The rolls made, for each roll's number.
+    pub rolls: u64,
 }
 
 /// A host that spawns at once: what a spawned NPC gets.
@@ -1347,6 +1349,11 @@ fn roll_loot(
             ));
         }
     };
+    let roll = {
+        let mut v = view.borrow_mut();
+        v.rolls += 1;
+        v.rolls
+    };
     let out = lua.create_table()?;
     for (i, row) in rows.into_iter().enumerate() {
         let t = lua.create_table()?;
@@ -1363,6 +1370,7 @@ fn roll_loot(
             Out::NpcLoot {
                 pid,
                 table: table.clone(),
+                roll,
                 row,
             },
         );

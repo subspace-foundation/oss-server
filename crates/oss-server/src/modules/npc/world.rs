@@ -999,21 +999,18 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
             (i64::from(p.pos.x), i64::from(p.pos.y)),
             (i64::from(p.pos.xspeed), i64::from(p.pos.yspeed)),
         );
-        st.world.run(|eng| {
-            eng.set_player(
-                pid,
-                PlayerState {
-                    name: p.name.clone(),
-                    x: i64::from(p.pos.x),
-                    y: i64::from(p.pos.y),
-                    ship: world_ship(p.ship),
-                    freq: i64::from(p.freq),
-                    level: dialogue::level_with(prog.as_deref(), zone, p.id),
-                    alive: !super::is_dead(zone, p.id),
-                    present: true,
-                },
-            )
-        });
+        // read from the zone first: the engine call reads nothing else
+        let state = PlayerState {
+            name: p.name.clone(),
+            x: i64::from(p.pos.x),
+            y: i64::from(p.pos.y),
+            ship: world_ship(p.ship),
+            freq: i64::from(p.freq),
+            level: dialogue::level_with(prog.as_deref(), zone, p.id),
+            alive: !super::is_dead(zone, p.id),
+            present: true,
+        };
+        st.world.run(|eng| eng.set_player(pid, state));
     }
     for gone in st.players.difference(&now) {
         st.world.run(|eng| eng.remove_player(*gone));

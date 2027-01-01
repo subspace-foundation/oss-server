@@ -517,6 +517,9 @@ pub enum Out {
         pid: u16,
         /// `<pack_id>/<id>`.
         table: String,
+        /// The roll's number among the module version's rolls, so two
+        /// rolls in one tick are paid and shown apart.
+        roll: u64,
         /// The drop.
         row: super::npc::LootRoll,
     },

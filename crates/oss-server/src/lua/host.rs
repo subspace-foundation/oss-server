@@ -147,8 +147,9 @@ struct Later {
     /// The module's view when it asked: a spawn or an action of a module
     /// reloaded or stopped since is not made.
     view: std::rc::Weak<RefCell<npc::NpcView>>,
-    /// For a grant or flag, the player's name when it asked: a player who
-    /// left since, or another who took their id, is not paid.
+    /// For a grant, a flag, a loot roll's pay or a damage with a `pid`, the
+    /// player's name when it asked: a player who left since, or another who
+    /// took their id, is not paid or credited.
     player: Option<String>,
     out: Out,
 }
@@ -2197,18 +2198,32 @@ fn npc_later(zone: &mut Zone) {
                 tracing::info!(target: "lua", arena = %arena_name, module = %l.module, number, "npc spawner stopped");
             }
             Out::NpcAction { handle, act, .. } => {
+                // a hit credited to a player who left since, or whose id
+                // another took, is not made
+                if let NpcAct::Damage { pid: Some(pid), .. } = &act
+                    && !here_as(zone, l.arena, *pid, l.player.as_deref())
+                {
+                    tracing::info!(target: "lua", arena = %arena_name, module = %l.module, handle, pid, "npc damage not made: the player left before it was made");
+                    continue;
+                }
                 if let Some(view) = l.view.upgrade() {
                     npc_act(zone, l.arena, &view, handle, &act);
                 }
             }
-            Out::NpcLoot { pid, table, row } => {
-                // one roll's rows come together, from one call
+            Out::NpcLoot {
+                pid,
+                table,
+                roll,
+                row,
+            } => {
+                // one roll's rows come together; each roll is paid and
+                // shown on its own
                 let mut rows = vec![row];
                 while later.peek().is_some_and(|n| {
                     n.arena == l.arena
                         && std::rc::Weak::ptr_eq(&n.view, &l.view)
                         && n.player == l.player
-                        && matches!(&n.out, Out::NpcLoot { pid: p, table: t, .. } if *p == pid && *t == table)
+                        && matches!(&n.out, Out::NpcLoot { roll: r, .. } if *r == roll)
                 }) {
                     if let Some(Later {
                         out: Out::NpcLoot { row, .. },
@@ -2495,11 +2510,7 @@ fn rpg_apply(
     let (Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. }) = out else {
         return;
     };
-    let here = zone
-        .players
-        .get(PlayerId(*pid))
-        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player);
-    if !here {
+    if !here_as(zone, arena, *pid, player) {
         tracing::info!(target: "lua", arena = arena_name, module, pid, "rpg: the player left before the change was made");
         return;
     }
@@ -2519,6 +2530,15 @@ fn rpg_apply(
     }
 }
 
+/// Whether player `pid` is in `arena` under the name `player`, the one they
+/// had when a call asked for a change of theirs: not someone who left since,
+/// or another who took their id.
+fn here_as(zone: &Zone, arena: ArenaId, pid: u16, player: Option<&str>) -> bool {
+    zone.players
+        .get(PlayerId(pid))
+        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player)
+}
+
 /// Pays what `npc.roll_loot` won for player `pid` from `table` (0.18.0),
 /// the rows of one roll, through the NPC module's loot payment: not to a
 /// player who left the arena since the call, or another who took their id.
@@ -2531,11 +2551,7 @@ fn loot_apply(
     (pid, table): (u16, &str),
     rows: &[npc::LootRoll],
 ) {
-    let here = zone
-        .players
-        .get(PlayerId(pid))
-        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player);
-    if !here {
+    if !here_as(zone, arena, pid, player) {
         tracing::info!(target: "lua", arena = arena_name, module, pid, table, "npc.roll_loot: the player left before the loot was paid");
         return;
     }
@@ -2940,9 +2956,11 @@ fn apply(zone: &mut Zone, mut d: Done) {
                 let player = match &out {
                     Out::RpgGrant { pid, .. }
                     | Out::RpgFlag { pid, .. }
-                    | Out::NpcLoot { pid, .. } => {
-                        zone.players.get(PlayerId(*pid)).map(|p| p.name.clone())
-                    }
+                    | Out::NpcLoot { pid, .. }
+                    | Out::NpcAction {
+                        act: NpcAct::Damage { pid: Some(pid), .. },
+                        ..
+                    } => zone.players.get(PlayerId(*pid)).map(|p| p.name.clone()),
                     _ => None,
                 };
                 with_zone(zone, |zl| {

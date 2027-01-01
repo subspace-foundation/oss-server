@@ -303,7 +303,9 @@ fn out_json(o: &Out) -> Json {
             }
             json!({ "npc_action": m })
         }
-        Out::NpcLoot { pid, table, row } => json!({ "loot": {
+        Out::NpcLoot {
+            pid, table, row, ..
+        } => json!({ "loot": {
             "pid": pid,
             "table": table,
             "kind": row.kind,
@@ -862,14 +864,14 @@ fn npc_view(host: &Json, manifest: Option<&str>) -> Option<NpcView> {
     Some(view)
 }
 
+/// A table's drops: kind, amount, item and chance.
+type Drops = Vec<(String, i64, Option<String>, i64)>;
+
 /// The test host's loot rolls (lua-server-api 0.18.0): each pack's `loot`
 /// tables, `<pack_id>/<id>` → its drops (kind, amount, item, chance), and
 /// the draws `rolls` gives, taken one a drop in order: a drop is won when
 /// its draw is at most its chance. `busy` answers every roll as made from
 /// inside an engine call.
-/// A table's drops: kind, amount, item and chance.
-type Drops = Vec<(String, i64, Option<String>, i64)>;
-
 #[derive(Debug, Default)]
 struct TestRoller {
     tables: BTreeMap<String, Drops>,
@@ -1246,7 +1248,7 @@ fn a_roll_that_finds_the_world_busy_is_a_runtime_error() {
 
 /// lua-server-api 0.10.0's NPC cases this server runs. Their manifests
 /// name API 0.10.0, newer than this server's (`settings::API`) until the
-/// rest of 0.10.0 lands (oss-server#550, #561 and #649), so they are
+/// rest of 0.10.0 lands (oss-server#550 and #561), so they are
 /// parsed with `settings::parse_manifest_any_api`, as a feature bundle's
 /// module manifest is; the zone checks `api` when the module loads.
 #[test]
