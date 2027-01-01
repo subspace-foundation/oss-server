@@ -874,6 +874,108 @@ fn an_arena_another_names_as_its_score_group_shares_its_points() {
     assert!(!added(&mut t), "shared from its start");
 }
 
+/// The score groups follow the zone's own search path, includes and
+/// fallbacks with it, read afresh; and something that can't be read, other
+/// than a file that isn't there, counts every arena's points as shared
+/// until it can.
+#[test]
+fn score_groups_follow_the_search_path_and_fail_closed() {
+    let mut t = T::new();
+    t.set(
+        "game",
+        "on('chat.message', function(p, kind, text) \
+         server.arena_message('added ' .. tostring(score.add(p.pid, 1))) end)\n",
+    );
+    let alice = t.join("Alice");
+    let added = |t: &mut T| {
+        t.texts(alice);
+        t.chat(alice, "score");
+        let heard = t.texts(alice);
+        heard
+            .iter()
+            .find_map(|l| l.strip_prefix("added ").map(|v| v == "true"))
+            .unwrap_or_else(|| panic!("{heard:?}"))
+    };
+    let duel = b"[General]\nScoreGroup = duel\n";
+    let rm = |t: &T, p: &str| std::fs::remove_dir_all(t.dir.join(p)).expect("remove");
+    let rm_file = |t: &T, p: &str| std::fs::remove_file(t.dir.join(p)).expect("remove");
+    let mkdir = |t: &T, p: &str| std::fs::create_dir_all(t.dir.join(p)).expect("mkdir");
+    assert!(added(&mut t), "its own points");
+
+    // an arena.conf that can't be read
+    mkdir(&t, "arenas/other/arena.conf");
+    t.next_second();
+    assert!(!added(&mut t), "an unreadable arena.conf");
+    rm(&t, "arenas/other");
+    t.next_second();
+    assert!(added(&mut t), "read again");
+
+    // an arena.conf too large to read
+    let mut big = b"[General]\n".to_vec();
+    big.resize((1 << 20) + 1, b';');
+    write(&t.dir, "arenas/other/arena.conf", &big);
+    t.next_second();
+    assert!(!added(&mut t), "an arena.conf over 1 MiB");
+    rm(&t, "arenas/other");
+    t.next_second();
+    assert!(added(&mut t), "read again");
+
+    // an include that can't be read, then isn't there
+    write(&t.dir, "arenas/other/arena.conf", b"#include inc.conf\n");
+    mkdir(&t, "arenas/other/inc.conf");
+    t.next_second();
+    assert!(!added(&mut t), "an unreadable include");
+    rm(&t, "arenas/other/inc.conf");
+    t.next_second();
+    assert!(added(&mut t), "a missing include is no error");
+
+    // an include that appears later
+    write(&t.dir, "arenas/other/inc.conf", duel);
+    t.next_second();
+    assert!(!added(&mut t), "an include made later");
+    rm(&t, "arenas/other");
+    t.next_second();
+    assert!(added(&mut t), "its own once more");
+
+    // a file made later that comes first on the search path
+    write(&t.dir, "arenas/other/arena.conf", b"#include mid.conf\n");
+    write(&t.dir, "conf/mid.conf", b"[General]\nScoreGroup = league\n");
+    t.next_second();
+    assert!(added(&mut t), "the shared include names another group");
+    write(&t.dir, "arenas/other/mid.conf", duel);
+    t.next_second();
+    assert!(!added(&mut t), "the folder's own include comes first");
+    rm(&t, "arenas/other");
+    rm_file(&t, "conf/mid.conf");
+    t.next_second();
+    assert!(added(&mut t), "and once it goes");
+
+    // the settings arenas with no folder of their own fall back to
+    write(&t.dir, "conf/arena.conf", duel);
+    t.next_second();
+    assert!(!added(&mut t), "conf/arena.conf");
+    rm_file(&t, "conf/arena.conf");
+    t.next_second();
+    assert!(added(&mut t), "without it");
+
+    // the public arena's folder, and the default one
+    write(&t.dir, "arenas/(public)/arena.conf", duel);
+    t.next_second();
+    assert!(!added(&mut t), "(public)");
+    rm(&t, "arenas/(public)");
+    t.next_second();
+    assert!(added(&mut t), "without it");
+    let default = std::fs::read(t.dir.join("arenas/(default)/arena.conf")).expect("read");
+    let mut with_group = default.clone();
+    with_group.extend_from_slice(duel);
+    write(&t.dir, "arenas/(default)/arena.conf", &with_group);
+    t.next_second();
+    assert!(!added(&mut t), "(default)");
+    write(&t.dir, "arenas/(default)/arena.conf", &default);
+    t.next_second();
+    assert!(added(&mut t), "as it was");
+}
+
 #[test]
 fn an_owner_script_reads_no_locked_setting() {
     let mut t = T::new();
