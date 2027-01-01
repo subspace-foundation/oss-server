@@ -4090,6 +4090,8 @@ fn music(
     let mut sent = 0usize;
     for p in audience(zone, arena, q, inst, to) {
         if extension::send_cue(zone, p, &pack, cue.clone()) {
+            // it replaces any NPC's music of the pack for them
+            super::music::replaced(zone, p, &pack);
             sent += 1;
         }
     }

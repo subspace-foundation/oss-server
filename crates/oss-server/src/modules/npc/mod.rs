@@ -81,6 +81,7 @@ pub mod dialogue;
 pub mod encounter;
 pub mod hud;
 pub mod limits;
+pub mod music;
 pub mod outputs;
 pub mod players;
 pub mod quest;

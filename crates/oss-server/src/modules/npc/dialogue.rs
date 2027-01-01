@@ -318,7 +318,7 @@ mod pack_id_tests {
 
 /// The pack id of NPC `n`'s file, which keeps what its dialogue gives:
 /// the world's own for an NPC no longer known.
-fn npc_pack(st: &ArenaNpcs, n: usize) -> String {
+pub(super) fn npc_pack(st: &ArenaNpcs, n: usize) -> String {
     st.at
         .get(&n)
         .and_then(|(id, _)| st.file_packs.get(&format!("server/npcs/{id}.npc.toml")))

@@ -1885,14 +1885,7 @@ pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8
 /// sent) the pack; if it was already sent [`CUES_PER_SECOND`] cues for that
 /// pack in this whole second; or if the cue can't be encoded.
 pub fn send_cue(zone: &mut Zone, player: PlayerId, pack_id: &str, cue: Cue) -> bool {
-    let granted = zone
-        .players
-        .get(player)
-        .is_some_and(|p| p.ext.get::<PackCuesGranted>().is_some());
-    if !granted {
-        return false;
-    }
-    let Some(idx) = held_pack_idx(zone, player, pack_id) else {
+    let Some(idx) = cue_idx(zone, player, pack_id) else {
         return false;
     };
     let second = zone.now().0 / TICKS_PER_SECOND;
@@ -1930,6 +1923,35 @@ pub fn send_cue(zone: &mut Zone, player: PlayerId, pack_id: &str, cue: Cue) -> b
             false
         }
     }
+}
+
+/// `player`'s `pack_idx` for `pack_id` when it was granted `pack_cues` and
+/// holds (or was sent) that pack: where [`send_cue`] would send.
+fn cue_idx(zone: &Zone, player: PlayerId, pack_id: &str) -> Option<u16> {
+    zone.players.get(player)?.ext.get::<PackCuesGranted>()?;
+    held_pack_idx(zone, player, pack_id)
+}
+
+/// Whether [`send_cue`] may send `player` a cue for `pack_id` at all: it was
+/// granted `pack_cues` and holds (or was sent) the pack.
+pub fn can_cue(zone: &Zone, player: PlayerId, pack_id: &str) -> bool {
+    cue_idx(zone, player, pack_id).is_some()
+}
+
+/// Whether [`send_cue`] would send `player` a cue for `pack_id` now: it may
+/// ([`can_cue`]) and fewer than [`CUES_PER_SECOND`] went to it for that pack
+/// in this whole second. Counts nothing.
+pub fn cue_room(zone: &Zone, player: PlayerId, pack_id: &str) -> bool {
+    let Some(idx) = cue_idx(zone, player, pack_id) else {
+        return false;
+    };
+    let second = zone.now().0 / TICKS_PER_SECOND;
+    zone.players
+        .get(player)
+        .and_then(|p| p.ext.get::<CuePace>())
+        .filter(|pace| pace.second == second)
+        .and_then(|pace| pace.sent.get(&idx))
+        .is_none_or(|&n| n < CUES_PER_SECOND)
 }
 
 /// `player`'s `pack_idx` for `pack_id`, if it holds (or was sent) that pack.
