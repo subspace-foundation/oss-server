@@ -51,9 +51,11 @@ rights over the target judged there too: the `higher_than_<group>` checks
 above count the groups the sender has in the target's arena, not in their
 own. An arena's staff have no rights over players in another arena unless
 their groups there give them. A session group of the sender's
-(`?grplogin`, `?setgroup -t`) doesn't count there either, for these checks
-or for `rprivcmd_<name>`: they count the groups the staff list and the
-arena's record give the sender in that arena.
+(`?grplogin`, `?setgroup -t`) doesn't count there either, for the target-arena
+checks (`higher_than_<group>` there, and `rprivcmd_<name>`): they count the
+groups the staff list and the arena's record give the sender in that arena.
+The zone-wide check for the `-a` and `-t` forms still counts the sender's
+session group.
 
 `?setgroup` still refuses `arenaowner` and `arenacomod` in a zone with owned
 arenas, whoever asks: they come from the arenas' records (`?arenaowner`).
