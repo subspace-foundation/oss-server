@@ -386,9 +386,19 @@ fn level_files(cfg: &crate::config::ConfigFile) -> (&'static str, Vec<String>) {
 /// setting's section and the arena's own entries.
 fn level_files_line(cfg: &crate::config::ConfigFile) -> LevelFilesLine {
     let (section, entries) = level_files(cfg);
+    let mut others: Vec<String> = entries.into_iter().filter(|e| !is_owners(e)).collect();
+    // a line written before the check and cut where it was read can end in
+    // the start of an owner entry (`ow`, `owner`): not one of the arena's own
+    let dir = format!("{FILES}/");
+    if others
+        .last()
+        .is_some_and(|e| dir.starts_with(e.strip_prefix('+').unwrap_or(e)))
+    {
+        others.pop();
+    }
     LevelFilesLine {
         section: section.to_owned(),
-        others: entries.into_iter().filter(|e| !is_owners(e)).collect(),
+        others,
         dir: FILES.to_owned(),
     }
 }
@@ -553,9 +563,10 @@ fn conf_text(st: &OwnerState, cfg: &crate::config::ConfigFile, old: &OwnerState)
     }
     let (section, entries) = level_files(cfg);
     if !st.files.is_empty() || entries.iter().any(|e| is_owners(e)) {
-        // every add checks the line; files kept from before it was checked
-        // are left out from the first that doesn't fit, rather than let the
-        // line be cut where it is read
+        // every add checks the line; a file that doesn't fit now (kept from
+        // before the check, or the arena's own list grew) is left out and
+        // the rest still go in while they fit, rather than let the line be
+        // cut where it is read
         let lf = level_files_line(cfg);
         let mut names: Vec<&str> = Vec::new();
         for f in &st.files {
@@ -1081,6 +1092,19 @@ mod tests {
             std::fs::read(&file).ok().as_deref(),
             Some(&b"{ not json"[..])
         );
+    }
+
+    #[test]
+    fn a_cut_owner_entry_is_not_taken_for_one_of_the_arenas_own() {
+        for tail in ["o", "owne", "owner", "+ow"] {
+            let cfg = crate::config::ConfigFile::from_text(&format!(
+                "[General]\nLevelFiles = base.lvz,owner/a.lvz,{tail}\n"
+            ));
+            assert_eq!(level_files_line(&cfg).others, ["base.lvz"], "{tail}");
+        }
+        let cfg =
+            crate::config::ConfigFile::from_text("[General]\nLevelFiles = base.lvz,other.lvz\n");
+        assert_eq!(level_files_line(&cfg).others, ["base.lvz", "other.lvz"]);
     }
 
     #[test]
