@@ -58,6 +58,16 @@ fn write(dir: &std::path::Path, p: &str, data: &[u8]) {
     std::fs::write(p, data).expect("write");
 }
 
+/// Whether `p` has been disconnected, or is on the way out of the zone.
+fn gone(t: &T, p: PlayerId) -> bool {
+    t.zone.players.get(p).is_none_or(|x| {
+        matches!(
+            x.status,
+            PlayerStatus::LeavingZone | PlayerStatus::WaitGlobalSync2 | PlayerStatus::TimeWait
+        )
+    })
+}
+
 fn zone_dir(arenas: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("arenaown-{}-{n}", std::process::id()));
@@ -108,9 +118,15 @@ impl T {
     }
 
     fn open(dir: PathBuf) -> T {
+        Self::open_after(dir, &[])
+    }
+
+    /// A zone with `first` loaded before `arenaown`.
+    fn open_after(dir: PathBuf, first: &[&str]) -> T {
         let modules: Vec<&str> = DEFAULT_MODULES
             .iter()
             .copied()
+            .chain(first.iter().copied())
             .chain(["arenaown"])
             .collect();
         let zone = ServerBuilder::new(&dir)
@@ -152,6 +168,23 @@ impl T {
             &self.dir,
             "arenas/(public)/arena.conf",
             b"[Lua]\nModules =\n[General]\nNeedCap = zonelink_arenas\n",
+        );
+    }
+
+    /// Loads `extension` and makes the public arenas require a pack the
+    /// zone doesn't have, so nobody can enter them (the arena's required
+    /// packs can't be served).
+    fn public_needs_packs(&mut self) {
+        self.public_packs_conf();
+        oss_server::module::insert(&mut self.zone, "extension").expect("load extension");
+    }
+
+    /// Only the setting of [`T::public_needs_packs`].
+    fn public_packs_conf(&mut self) {
+        write(
+            &self.dir,
+            "arenas/(public)/arena.conf",
+            b"[Lua]\nModules =\n[Packs]\nRequired = example.missing-pack 1.0.0\n",
         );
     }
 
@@ -1563,6 +1596,220 @@ fn the_way_back_is_not_to_an_arena_arenaperm_refuses_them() {
     assert_eq!(t.arena_of(op).as_deref(), Some("0"), "0 still running");
     assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "not back to 0");
     assert!(t.playing(bob));
+}
+
+/// #732: a player refused the public arenas for their required packs is
+/// sent only to an arena they may stay in: not to an invite-only arena
+/// they are not invited to, which would send them back to `0`, and round
+/// again.
+#[test]
+fn the_packs_refusal_sends_a_player_only_where_they_may_stay() {
+    let mut t = T::new(CONTROLS);
+    t.public_needs_packs();
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+    let bob = t.join("Bob", "0");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "settled");
+    assert!(t.playing(bob));
+    let told = t
+        .texts(bob)
+        .iter()
+        .filter(|m| m.contains("invite only"))
+        .count();
+    assert_eq!(told, 0, "never sent into duel");
+}
+
+/// #732: the same with the invite-only arena the only other one running,
+/// so the outcome doesn't depend on which running arena is looked at first:
+/// the player is told there is no other arena and disconnected, once, not
+/// sent into the invite-only arena and back.
+#[test]
+fn the_packs_refusal_with_nowhere_to_stay_disconnects_once() {
+    let mut t = T::new(CONTROLS);
+    t.public_needs_packs();
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let bob = t.join("Bob", "0");
+    for _ in 0..100 {
+        t.tick();
+    }
+    let gone = t.zone.players.get(bob).is_none_or(|p| {
+        matches!(
+            p.status,
+            PlayerStatus::LeavingZone | PlayerStatus::WaitGlobalSync2 | PlayerStatus::TimeWait
+        )
+    });
+    assert!(gone, "disconnected");
+    let texts = t.texts(bob);
+    assert!(
+        !texts.iter().any(|m| m.contains("invite only")),
+        "never sent into duel: {texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|m| m.contains("There is no other arena to join"))
+            .count(),
+        1,
+        "told once: {texts:?}"
+    );
+}
+
+/// #729, #732: the same for `arenaperm`: with the invite-only arena the only
+/// other one running, a player without the public arenas' capability is
+/// neither sent into it and back, nor left in the public arena: the arena
+/// `arenaperm` would have sent them to is one another rule refuses them, so
+/// they are told and disconnected.
+#[test]
+fn arenaperm_with_nowhere_to_stay_disconnects_the_player() {
+    let mut t = T::new(CONTROLS);
+    t.public_needs_cap();
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let bob = t.join("Bob", "0");
+    for _ in 0..100 {
+        assert!(!t.playing(bob) || t.arena_of(bob).is_none(), "never plays");
+        t.tick();
+    }
+    assert!(gone(&t, bob), "disconnected");
+    let texts = t.texts(bob);
+    assert!(
+        !texts.iter().any(|m| m.contains("invite only")),
+        "never sent into duel: {texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|m| m.contains("no other arena you may join"))
+            .count(),
+        1,
+        "told once: {texts:?}"
+    );
+}
+
+/// #732 review: with `arenaperm` and `extension` both running, a player
+/// without a staff arena's capability, whose only other arena requires a
+/// pack their client can't take, never plays in the staff arena: they are
+/// told and disconnected.
+#[test]
+fn a_player_without_the_capability_never_plays_in_the_staff_arena() {
+    let mut t = T::new(CONTROLS);
+    write(
+        &t.dir,
+        "arenas/staff/arena.conf",
+        b"[Lua]\nModules =\n[General]\nNeedCap = zonelink_arenas\n",
+    );
+    write(&t.dir, "arenas/(public)/arena.conf", b"[Lua]\nModules =\n");
+    oss_server::module::insert(&mut t.zone, "arenaperm").expect("load arenaperm");
+    oss_server::module::insert(&mut t.zone, "extension").expect("load extension");
+    let op = t.join("Zone Op", "0");
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"));
+    t.public_packs_conf();
+    oss_server::modules::arenaman::reload_config(&mut t.zone);
+    let bob = t.join("Bob", "staff");
+    for _ in 0..100 {
+        assert!(
+            !(t.playing(bob) && t.arena_of(bob).as_deref() == Some("staff")),
+            "never plays in staff"
+        );
+        t.tick();
+    }
+    assert!(gone(&t, bob), "disconnected");
+    let texts = t.texts(bob);
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|m| m.contains("no other arena you may join"))
+            .count(),
+        1,
+        "told once: {texts:?}"
+    );
+}
+
+/// #732: a player kept out of an invite-only arena is not sent to a public
+/// arena whose required packs they lack (here the packs were required
+/// after the arena was running): they go to an arena they may stay in.
+#[test]
+fn a_player_kept_out_is_not_sent_where_the_packs_refuse_them() {
+    let mut t = T::new(CONTROLS);
+    write(&t.dir, "arenas/(public)/arena.conf", b"[Lua]\nModules =\n");
+    oss_server::module::insert(&mut t.zone, "extension").expect("load extension");
+    let op = t.join("Zone Op", "0");
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"));
+    t.public_packs_conf();
+    oss_server::modules::arenaman::reload_config(&mut t.zone);
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+    let bob = t.join("Bob", "duel");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"), "0 still running");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "not 0");
+    assert!(t.playing(bob));
+}
+
+/// #732: the rule holds whichever module is loaded first: here `arenaperm`
+/// before `arenaown`. A player without the public arenas' capability is not
+/// sent into an invite-only arena, and one kept out of it is not sent to a
+/// public arena.
+#[test]
+fn the_rule_holds_with_arenaperm_loaded_before_arenaown() {
+    let mut t = T::open_after(zone_dir(CONTROLS), &["arenaperm"]);
+    t.public_cap_conf();
+    let op = t.join("Zone Op", "0");
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"), "has the capability");
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+
+    let bob = t.join("Bob", "0");
+    let helpful = t.join("Helpful", "duel");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "not duel");
+    assert!(t.playing(bob));
+    assert_eq!(t.arena_of(helpful).as_deref(), Some("taken"), "not 0");
+    assert!(t.playing(helpful));
 }
 
 #[test]

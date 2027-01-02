@@ -486,6 +486,76 @@ fn a_classic_client_is_told_and_disconnected_when_every_arena_requires_a_pack() 
     assert!(h.zone.players.get(p).is_none(), "and the slot freed");
 }
 
+/// oss-server#732: where `arenaperm` runs, a player without a staff arena's
+/// capability whose client can take packs is sent on to an arena whose
+/// required pack they are still to download, not disconnected. (They enter
+/// it at once, as before #732: a player sent on at pre-enter isn't held for
+/// the new arena's packs, oss-server#737.) A classic client, which can't
+/// take the pack, has nowhere to go: it is told and disconnected, and never
+/// plays in the staff arena.
+#[test]
+fn arenaperm_sends_a_client_still_to_download_on_and_disconnects_a_classic_one() {
+    let mut files = base_files();
+    files.push((
+        "arenas/staff/arena.conf",
+        b"[Misc]\nA = 1\n[General]\nNeedCap = invented_staff_cap\n",
+    ));
+    let dir = temp_zone(&files);
+    let mut h = H::with(&dir, &["arenaperm"]);
+    // someone in the pack arena, so it is running; nobody in the public one
+    let anchor = h.login("anchor-pilot");
+    h.frame(
+        anchor,
+        caps(vec![PackEntry {
+            id: PACK_ID.into(),
+            version: [1, 0, 0],
+            sha256: sha256(&ARCHIVE[..]),
+        }]),
+    );
+    h.go(anchor, Some("needpack"));
+    h.tick(20);
+    assert_eq!(h.arena_name(anchor).as_deref(), Some("needpack"));
+
+    let p = h.login("caps-pilot");
+    h.frame(p, caps(vec![]));
+    let got = ext_frames(&h.packets(p));
+    assert!(
+        matches!(
+            got.first(),
+            Some(Frame {
+                message: Message::CapsAck(_),
+                ..
+            })
+        ),
+        "no CAPS_ACK: {got:?}"
+    );
+    h.go(p, Some("staff"));
+    h.tick(50);
+    assert!(h.zone.players.get(p).is_some(), "not disconnected");
+    assert!(h.lo.take_disconnects().is_empty(), "not disconnected");
+    assert_eq!(h.arena_name(p).as_deref(), Some("needpack"), "sent on");
+
+    let classic = h.login("classic-pilot");
+    h.packets(classic);
+    h.go(classic, Some("staff"));
+    for _ in 0..50 {
+        assert_ne!(h.arena_name(classic).as_deref(), Some("staff"));
+        h.tick(1);
+    }
+    let line = b"no other arena you may join";
+    assert_eq!(
+        h.packets(classic)
+            .iter()
+            .filter(|d| d.windows(line.len()).any(|w| w == line))
+            .count(),
+        1,
+        "told once"
+    );
+    let dropped = h.lo.take_disconnects();
+    assert_eq!(dropped.len(), 1, "and disconnected");
+    assert_eq!(dropped[0].player, classic);
+}
+
 #[test]
 fn malformed_extension_frames_never_take_the_zone_down() {
     let dir = temp_zone(&base_files());
