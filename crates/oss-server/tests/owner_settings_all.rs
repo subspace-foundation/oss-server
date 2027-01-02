@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
-use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::c2s::{self, DropBrick, GoArena, Login};
 use oss_proto::s2c::{self, S2CChat};
 use oss_proto::wire::FixedStr;
 use oss_server::commands::{Invocation, Target};
@@ -566,6 +566,11 @@ fn tick(t: &mut T) {
 
 /// `name` logs in, is taken as authenticated, and enters `duel`.
 fn join(t: &mut T, name: &str) -> PlayerId {
+    join_in(t, name, 8)
+}
+
+/// As [`join`], in `ship` (0 a Warbird, 8 a spectator).
+fn join_in(t: &mut T, name: &str, ship: u8) -> PlayerId {
     let p = core_mod::new_connection(&mut t.zone, ClientKind::Vie, None).expect("slot");
     let mut buf = Vec::new();
     Login {
@@ -595,7 +600,7 @@ fn join(t: &mut T, name: &str) -> PlayerId {
     }
     let mut buf = Vec::new();
     GoArena {
-        ship: 8,
+        ship,
         x_res: 1024,
         y_res: 768,
         arena_type: c2s::arena_type::NAMED,
@@ -774,4 +779,124 @@ fn an_owner_past_the_limit_still_changes_and_removes() {
         {"section": "Cap", "key": "New", "value": "v"},
     ]));
     assert!(res["error"].is_null(), "one out, one in: {res}");
+}
+
+/// `Brick:BrickSpan` is a setting an owner may write with `all`, and an
+/// extreme one (the largest integer) drops a brick no longer than the map,
+/// in every brick mode, where the sums on it once overflowed.
+#[test]
+fn an_owner_written_extreme_brick_span_drops_bricks_within_the_map() {
+    let mut t = T::new("OwnerSettings = all");
+    let res = t.set(one("Brick", "BrickSpan", Some("2147483647")));
+    assert!(res["error"].is_null(), "{res}");
+    let p = join_in(&mut t, "Bob", 0);
+    let arena = t
+        .zone
+        .players
+        .get(p)
+        .and_then(|pl| pl.arena)
+        .expect("in duel");
+    for (n, mode) in ["BRICK_CAGE", "BRICK_VIE", "BRICK_AHEAD", "BRICK_LATERAL"]
+        .into_iter()
+        .enumerate()
+    {
+        let res = t.set(one("Brick", "BrickMode", Some(mode)));
+        assert!(res["error"].is_null(), "{mode}: {res}");
+        let before = oss_server::modules::bricks::live_bricks(&t.zone, arena).len();
+        let mut buf = Vec::new();
+        let at = 100 + 200 * i16::try_from(n).expect("small");
+        DropBrick { x: at, y: at }.encode(&mut buf);
+        t.zone.handle_packet(p, &buf);
+        tick(&mut t);
+        let live = oss_server::modules::bricks::live_bricks(&t.zone, arena);
+        assert!(live.len() > before, "{mode}: a brick was dropped");
+        for b in live {
+            for c in [b.x1, b.y1, b.x2, b.y2] {
+                assert!((0..1024).contains(&i32::from(c)), "{mode}: {b:?}");
+            }
+        }
+    }
+}
+
+/// The limit on values by `all` is checked again when a write finishes:
+/// two writes that each add one, begun together one short of the limit,
+/// both pass when they begin, and the second is refused when it finishes.
+#[test]
+fn the_limit_is_exact_for_writes_in_flight_together() {
+    use oss_server::modules::zonelink::writes::ALL_SET_MAX;
+    let mut t = T::new("OwnerSettings = all\nWritesPerMinute = 65535");
+    let mut held = 0;
+    while held < ALL_SET_MAX - 1 {
+        let n = (ALL_SET_MAX - 1 - held).min(64);
+        let batch: Value = (held..held + n)
+            .map(|i| json!({"section": "Cap", "key": format!("K{i}"), "value": "v"}))
+            .collect();
+        let res = t.set(batch);
+        assert!(res["error"].is_null(), "at {held}: {res}");
+        held += n;
+    }
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let mut plans = Vec::new();
+    for key in ["A", "B"] {
+        let args: Map<String, Value> = serde_json::from_value(json!({
+            "name": "duel",
+            "changes": [{"section": "Cap", "key": key, "value": "v"}],
+        }))
+        .expect("args");
+        let (begun, _) = arenaown::begin_write(
+            &mut t.zone,
+            &t.bindings,
+            &scopes,
+            plans.len(),
+            &format!("w-{key}"),
+            "set_arena_settings",
+            "b_alice",
+            &args,
+        );
+        match begun {
+            Begun::Go(plan) => plans.push(plan),
+            Begun::Done(res) => panic!("{key} refused when it began: {res:?}"),
+        }
+    }
+    let mut codes = Vec::new();
+    for plan in &plans {
+        let (res, events) = arenaown::finish_write(&mut t.zone, &t.bindings, plan, Ok(None), None);
+        arenaown::publish(&mut t.zone, &events);
+        let res = serde_json::to_value(res).expect("res");
+        codes.push(res["error"]["code"].as_str().map(str::to_owned));
+        if let Some(limit) = res["error"]["limit"].as_str() {
+            assert_eq!(limit, "settings", "{res}");
+        }
+    }
+    assert_eq!(codes, [None, Some("limit_reached".to_owned())]);
+    assert_eq!(t.setting("Cap", "A").as_deref(), Some("v"));
+    assert_eq!(t.setting("Cap", "B"), None);
+}
+
+/// `Brick:BrickTime` at the largest integer keeps every brick of a drop:
+/// a cage's later sides start a tick or more after now, and none of them
+/// counts as expired when the next drops come.
+#[test]
+fn an_owner_written_extreme_brick_time_keeps_every_brick() {
+    let mut t = T::new("OwnerSettings = all");
+    for (k, v) in [("BrickTime", "2147483647"), ("BrickMode", "BRICK_CAGE")] {
+        let res = t.set(one("Brick", k, Some(v)));
+        assert!(res["error"].is_null(), "{k}: {res}");
+    }
+    let p = join_in(&mut t, "Bob", 0);
+    let arena = t
+        .zone
+        .players
+        .get(p)
+        .and_then(|pl| pl.arena)
+        .expect("in duel");
+    // the third drop's expiry comes after the first two cages' last bricks
+    for at in [100, 300, 500] {
+        let mut buf = Vec::new();
+        DropBrick { x: at, y: at }.encode(&mut buf);
+        t.zone.handle_packet(p, &buf);
+    }
+    tick(&mut t);
+    let live = oss_server::modules::bricks::live_bricks(&t.zone, arena);
+    assert_eq!(live.len(), 12, "the three cages' four sides: {live:?}");
 }

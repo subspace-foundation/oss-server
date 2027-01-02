@@ -802,7 +802,7 @@ fn owner_answer(i: &Value) -> Value {
                 None => Ok(None),
                 Some((need, check)) => writes::fetch_and_check(need, *check, |u| w.fetch(u), 1, 1),
             };
-            let a = writes::finish(&mut b, &mut w, &plan, fetched);
+            let a = writes::finish(&mut b, &mut w, &policy, &plan, fetched);
             (a.res, a.events)
         }
     };

@@ -2336,6 +2336,7 @@ fn fetched_file(name: &str, checked: Option<Checked>) -> (FileInfo, Vec<u8>) {
 pub fn finish(
     book: &mut Book,
     world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
     plan: &Plan,
     fetched: Fetched,
 ) -> arenas::Answer {
@@ -2378,7 +2379,16 @@ pub fn finish(
     let content = world.content(&plan.arena).unwrap_or_default();
     let name = plan.arena.clone();
     let (change, ok, what) = match &plan.what {
-        What::Settings(list) => settings_change(&name, list),
+        What::Settings(list) => {
+            // checked again in its turn: another write may have added values
+            // by all since this one began, and the limit is exact
+            let settings_content = world.settings_content(&name);
+            let owned = ArenaOwnerSettings::new(policy, settings_content.as_ref());
+            if let Err(e) = all_set_fits(&owned, &world.owner_values(&name), list) {
+                return fail(e);
+            }
+            settings_change(&name, list)
+        }
         What::Map(file) => {
             let (info, data) = fetched_file(file, checked);
             let pending = world.occupied(&name);

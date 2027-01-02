@@ -1321,6 +1321,7 @@ pub fn finish_write(
     fetched: Fetched,
     staged: Option<PathBuf>,
 ) -> (Frame, Vec<Event>) {
+    let (policy, _) = owner_policy(zone);
     let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
         if let Some(p) = staged {
             let _ = std::fs::remove_file(p);
@@ -1342,7 +1343,7 @@ pub fn finish_write(
         w: World { zone, bindings },
         staged,
     };
-    let a = writes::finish(&mut book, &mut live, plan, fetched);
+    let a = writes::finish(&mut book, &mut live, &policy, plan, fetched);
     if let Some(p) = live.staged.take() {
         let _ = std::fs::remove_file(p);
     }

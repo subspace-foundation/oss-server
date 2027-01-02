@@ -502,7 +502,9 @@ entries name or ones for settings locked since. A change that would take
 them past that is refused with `limit_reached` and `limit` `"settings"`;
 one that adds none (changing or removing one they already hold) never is,
 even for an owner already past it because the operator dropped a typed
-entry. A dry run doesn't check it, as it doesn't check `WritesPerMinute`.
+entry. The limit is checked when a write begins and again when it takes
+effect, so writes in flight together can't pass it between them. A dry
+run doesn't check it, as it doesn't check `WritesPerMinute`.
 
 When the zone can't say which modules an arena runs, `all` opens nothing
 there for that moment, so the arena's typed entries are all an owner may

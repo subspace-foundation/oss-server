@@ -122,6 +122,13 @@ notes on GitHub cover what is listed under its version here.
   `bad_value`, for a typed `text` entry as for `all`; a value kept from
   before is left out of `owner.conf`, with a warning in the log.
 
+- **`Brick:BrickSpan` and `Brick:BrickTime` are read within bounds**
+  (oss-server#698). `BrickSpan` is read as 0 to 2048 tiles, which drops
+  the same bricks as any longer span on a 1024-tile map, and `BrickTime`,
+  with the 10 ticks kept for lag, as at most 2^30 ticks (about 124 days),
+  so bricks drop and expire as they should for any value. Both are
+  settings an arena's owner may write under `OwnerSettings = all`.
+
 - `?setgroup -a`, `?setgroup -t` and `?rmgroup` of a zone-wide or session
   group now need the capability in a zone-wide group; an arena's staff
   give and take away groups for their own arena only. A zone whose groups
