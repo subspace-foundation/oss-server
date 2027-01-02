@@ -95,9 +95,11 @@ arena, and since zone-link 0.43.0 the read ops (`get_settings`, `get_map`,
 for it on every arena: staff who may write an arena may read it.
 `zonelink_features` allows the owner feature ops. The operator's
 switches (`OwnerWrites`, `OwnerControls`, `[Features] OwnerMay` and
-`OwnerList`) still apply as before, to staff too; `set_bots` skips
-`OwnerWrites` for a player whose zone-wide group has `arena_bots` or
-`zonelink_arenas`.
+`OwnerList`) still apply as before, to staff too, with two exceptions:
+`set_bots` skips `OwnerWrites` for a player whose zone-wide group has
+`arena_bots` or `zonelink_arenas`, and `OwnerControls`' `discard`
+(zone-link 0.40.0) is for the owner alone, since staff archive and revive
+whatever it says.
 
 So with the shipped groups a zone mod may change any arena's settings, bots
 and controls over the link, and a player the staff list makes `smod` for
@@ -586,7 +588,9 @@ staff). See [Limits](arenaown.md#limits-staff-and-players-own-limits).
 With owner writes turned on (`[Arenas] OwnerWrites`), the owner of an active
 arena may also change its listed settings (`[Arenas] OwnerSettings`,
 which since zone-link 0.31.0 may go on in `OwnerSettings2` to
-`OwnerSettings16`, see [Several keys](arenaown.md#several-keys)), its map
+`OwnerSettings16`, see [Several keys](arenaown.md#several-keys), and since
+0.27.0 may begin with `all`, every setting that is not locked, see [Every
+setting](arenaown.md#every-setting)), its map
 and its level files (`set_arena_settings`, `set_arena_map`, `add_arena_file`,
 `remove_arena_file`), see what they set (`arena_content`),
 and read their own arena's settings, map and level files as if they had

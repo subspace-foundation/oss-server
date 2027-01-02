@@ -341,7 +341,7 @@ again and a timed message next goes out at its next time.
 Since zone-link 0.40.0, where `OwnerControls` lists `discard`, the owner
 of an arena may archive it themselves (`archive_arena`, from the site's
 Discard) while its record is active, and revive it later, as staff can. A
-co-moderator never may, nor may anyone from `arena_controls`; without
+co-moderator never may, nor may anyone holding `arena_controls`; without
 `discard` only staff archive. Players in the arena are handled as for any
 archive: it is refused as `occupied` unless `move_players` is `true`, which
 sends them to arena `0`. The owner's files are kept, as in every archive.
@@ -350,8 +350,8 @@ An owner's discard, and an owner's revive, count towards the arena's
 `WritesPerMinute` with the owner writes: once the record's state allows it,
 each one begun counts, and one past the limit is refused with
 `limit_reached`. Staff's archives and revives are neither checked nor
-counted. Each is an `archived` or `revived` event in the arena log, by the
-owner.
+counted. Each of the owner's is an `archived` or `revived` event in the
+arena log, by the owner.
 
 ## Where it is kept
 
@@ -405,7 +405,7 @@ Sources = https://subspacefoundation.com
 | Key | Meaning |
 |---|---|
 | `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)), `timers` ([Owner timers](#owner-timers)), `look` ([Zone pack looks](#zone-pack-looks)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
-| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
+| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning, and so is an entry for a [locked setting](#locked-settings). Since zone-link 0.27.0 it may begin with `all`: every setting that is not locked ([Every setting](#every-setting)). Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). Since zone-link 0.40.0 an owner's discard and an owner's revive count too, and are refused past it ([The owner's discard](#the-owners-discard)); staff's archives and revives don't. |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `TimersMax` | Most [owner timers](#owner-timers) one arena may have (0–16). |
@@ -437,11 +437,75 @@ OwnerSettings2 = Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
 - An entry for a setting an earlier entry already lists, in the same key
   or an earlier one, is ignored with a warning: the first, with its range,
   wins.
-- `all` in `OwnerSettings2` or a later key is an ignored entry, with a
-  warning (zone-link keeps `all` for the start of `OwnerSettings`, which
-  this server doesn't offer yet).
+- `all` is read only as the first word of `OwnerSettings` itself
+  ([Every setting](#every-setting)). Anywhere else, in `OwnerSettings2` or a
+  later key included, and even when `OwnerSettings` is empty, it is an
+  ignored entry, with a warning.
 
 The site sees one list either way, in the same order.
+
+### Locked settings
+
+Some settings are never owner settings, whatever `OwnerSettings` says
+(zone-link 0.27.0), because each loads or configures code, gives rights,
+holds a secret or shapes the zone beyond the arena. Sections and keys are
+compared without regard to case:
+
+- the settings the link never sends (above);
+- every key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`,
+  `Security`, `Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`;
+- every key of a section named after a module the arena runs: its Lua
+  modules, the ones its `[Lua] Modules` and `NpcModules` name, and the
+  zone's own modules (so `[Chat]` is locked in a zone that loads `chat`);
+- every key whose name holds `password`, `passwd`, `secret` or `token`.
+
+A typed entry for one is ignored, and the zone warns: for a section of one
+of the zone's own modules at startup, since that is locked in every arena;
+for a section of a module only some arenas run, it is refused in those
+arenas and offered in the rest. These are the same settings an [owner
+script](#running) never reads.
+
+### Every setting
+
+`OwnerSettings` may begin with the word `all`, in any case, alone or
+followed by typed entries (zone-link 0.27.0):
+
+```ini
+[Arenas]
+OwnerWrites = settings
+OwnerSettings = all, Ship1:InitialSpeed int 0 5000
+```
+
+Then every setting of an owned arena that is not [locked](#locked-settings)
+is an owner setting:
+
+- a setting a typed entry names keeps that entry's type and range;
+- any other is text of at most 1024 characters with no control character.
+  Results write its section and key as the arena's own configuration
+  writes them, and otherwise as the change wrote them. A setting the arena
+  doesn't have yet is added after its others.
+
+A section and key are still 1–64 of `A–Z a–z 0–9 _ -`, and together, with
+the `:` between them, at most 62 characters: a longer one would be cut
+short where the zone reads `owner.conf`, so it is refused.
+`arena_content` lists the typed entries first, in `OwnerSettings` order,
+and then each other setting the arena's configuration has that is not
+locked, in the order the configuration has them; `zone_info` says
+`owner_settings_all` `true`.
+
+An owner holds at most 1024 values this way, not counting the ones typed
+entries name. A change that would take them past that is refused with
+`limit_reached` and `limit` `"settings"`; changing or removing one they
+already hold never is.
+
+When the zone can't say which modules an arena runs, `all` opens nothing
+there for that moment, so the arena's typed entries are all an owner may
+set, and a locked setting stays refused either way.
+
+`all` lets an owner change the game settings of their own arena. Writing it
+accepts that, as listing each setting would. It gives no way to load or
+configure a module, name files or packs, give anyone rights, read or change
+a secret, change the zone's policy or change who may enter.
 
 ### Words for the settings
 
@@ -459,8 +523,9 @@ Ship1.InitialSpeed.Group = Ships
 
 A label is 1–40 characters, help 1–300 and a group 1–32, with no control
 characters. A key for a setting not on `OwnerSettings`, or one ending in
-anything else, is ignored with a warning, and so is a value too long. They
-change nothing in what an owner may set.
+anything else, is ignored with a warning, and so is a value too long. With
+`all`, a key may name any setting that is not locked. They change nothing
+in what an owner may set.
 
 ### Previewing settings
 
@@ -482,14 +547,16 @@ zone-wide or from the staff list's line for it), and staff with
 `zonelink_arenas`:
 
 - `?ownerset` lists each setting on `OwnerSettings` with its value, marking
-  the ones the owner set;
+  the ones the owner set; with [`all`](#every-setting), then the other
+  values the owner holds, and a line saying that any other setting that is
+  not locked may be set too;
 - `?ownerset <section>:<key> <value>` sets one;
 - `?ownerset <section>:<key> -` removes the owner's value, so the arena
   takes its template's value again.
 
 The command and a site's `set_arena_settings` go through the same checks,
 in the same order: who may, `OwnerWrites` including `settings`, the
-setting being on `OwnerSettings`, an active record, the arena's
+setting being an owner setting, an active record, the arena's
 `WritesPerMinute` (shared by site and game), and the value fitting its
 type. A change from the game is logged as a `changed` event and sent to
 subscribed sites like any other. Only logged-in players are ever owners or
@@ -1016,3 +1083,6 @@ write nothing over it.
   closes as any empty arena does.
 - **A text setting keeps no spaces at its ends**: the configuration reader
   trims them, as for any setting.
+- **A setting opened by `all` has no check beyond its type**: this server
+  has no per-setting checks of a value for staff either, so any text of at
+  most 1024 characters is written as it is.

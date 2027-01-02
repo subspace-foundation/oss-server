@@ -392,10 +392,49 @@ fn all_is_read_only_first() {
             .any(|w| w.contains("entry \"all\": all is read only as the first word")),
         "{warn:?}"
     );
+    // with OwnerSettings empty, OwnerSettings2's first entry is not first
+    let t = T::new("OwnerSettings =\nOwnerSettings2 = all, Ship1:InitialSpeed int 0 5000");
+    let (p, warn) = arenaown::owner_policy(&t.zone);
+    assert!(!p.settings_all, "{warn:?}");
+    assert_eq!(p.settings.len(), 1, "the rest is read");
+    assert!(
+        warn.iter()
+            .any(|w| w.contains("OwnerSettings2 entry \"all\": all is read only")),
+        "{warn:?}"
+    );
     let t = T::new("OwnerSettings = ALL");
     let (p, warn) = arenaown::owner_policy(&t.zone);
     assert!(p.settings_all, "any case");
     assert!(warn.is_empty(), "{warn:?}");
+}
+
+/// A typed entry for a section named after one of the zone's own modules
+/// (`chat` here) is locked in every arena: the policy drops it, so
+/// `zone_info` never offers it, and the operator is told.
+#[test]
+fn a_typed_entry_for_a_zone_modules_section_is_dropped_and_reported() {
+    let t = T::new("OwnerSettings = chat:MessageReliable int 0 1, Misc:GreetMessage text 40");
+    let (p, warn) = arenaown::owner_policy(&t.zone);
+    let typed: Vec<_> = p
+        .settings
+        .iter()
+        .map(|s| format!("{}:{}", s.section, s.key))
+        .collect();
+    assert_eq!(typed, ["Misc:GreetMessage"]);
+    assert!(
+        warn.iter()
+            .any(|w| w.contains("chat:MessageReliable") && w.contains("zone module")),
+        "{warn:?}"
+    );
+    let mut into = json!({});
+    p.report(&mut into);
+    let offered: Vec<_> = into["owner_settings"]
+        .as_array()
+        .expect("owner_settings")
+        .iter()
+        .map(|s| s["key"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(offered, ["GreetMessage"]);
 }
 
 #[test]

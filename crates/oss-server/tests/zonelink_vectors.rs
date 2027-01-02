@@ -12,7 +12,7 @@ use oss_server::modules::zonelink::rights::{self, Level, Rights};
 use oss_server::modules::zonelink::scripts::{LogLine, Script, Scripts};
 use oss_server::modules::zonelink::timers::Timer;
 use oss_server::modules::zonelink::writes::{
-    self, Begun, Change, Content, FileInfo, OwnerPolicy, OwnerWorld, PackInfo,
+    self, Begun, Change, Content, FileInfo, LockModules, OwnerPolicy, OwnerWorld, PackInfo,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -67,8 +67,9 @@ fn unhex(s: &str) -> Vec<u8> {
 /// the runner compares a `zone_info` result with `my_rights` left out of
 /// its `ops`, wherever it stands in the result. Those cases also predate
 /// the owner scripts (zone-link 0.27.0), so the seven script ops are left
-/// out of `ops` too, and `owner_scripts` and `script_store_max_bytes` out
-/// of `arenas` (`zone_info_reports_the_script_policy` checks those).
+/// out of `ops` too, and `owner_scripts`, `script_store_max_bytes` and
+/// `owner_settings_all` out of `arenas`
+/// (`zone_info_reports_the_script_policy` checks those).
 /// Likewise the owner timer ops and `timers_max` (zone-link 0.32.0;
 /// `zone_info_reports_the_timer_policy` checks those),
 /// `set_arena_feature_graphics` (0.29.0; the link test that counts the ops
@@ -109,6 +110,7 @@ fn before_my_rights(v: &Value) -> Value {
                             if let Some(o) = a.as_object_mut() {
                                 o.remove("owner_scripts");
                                 o.remove("script_store_max_bytes");
+                                o.remove("owner_settings_all");
                                 o.remove("timers_max");
                             }
                             a
@@ -559,6 +561,27 @@ fn arena_scripts(a: &Value) -> Scripts {
     }
 }
 
+/// The modules an arena of a case runs, for `OwnerSettings = all`'s locked
+/// settings (zone-link 0.27.0): the names its `[Lua] Modules` and
+/// `NpcModules` list. A case's zone loads no other module, so the list is
+/// complete.
+fn lua_modules(settings: &[(String, String, String)]) -> LockModules {
+    let modules = settings
+        .iter()
+        .filter(|(s, k, _)| {
+            s.eq_ignore_ascii_case("lua")
+                && (k.eq_ignore_ascii_case("modules") || k.eq_ignore_ascii_case("npcmodules"))
+        })
+        .flat_map(|(_, _, v)| v.split([',', ' ', '\t']))
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .collect();
+    LockModules {
+        modules,
+        complete: true,
+    }
+}
+
 impl<'a> OwnerModel<'a> {
     fn new(i: &'a Value) -> Self {
         let mut content = BTreeMap::new();
@@ -572,10 +595,13 @@ impl<'a> OwnerModel<'a> {
                     .expect("timers");
             timers.insert(name.clone(), list);
             let list = |k: &str| a[k].as_array().cloned().unwrap_or_default();
+            let settings = Model(i).settings(a["name"].as_str().expect("name"));
+            let lock_modules = Some(lua_modules(&settings));
             content.insert(
                 name,
                 Content {
-                    settings: Model(i).settings(a["name"].as_str().expect("name")),
+                    settings,
+                    lock_modules,
                     map: (!a["map"].is_null()).then(|| info(&a["map"])),
                     pending_map: a.get("pending_map").filter(|m| !m.is_null()).map(info),
                     level_files: list("level_files")
@@ -862,9 +888,8 @@ fn transfer_answer(i: &Value) -> Value {
     })
 }
 
-/// zone-link 0.27.0: `zone_info` reports the script policy and offers the
-/// seven script ops. The vendored case also reports `owner_settings_all`,
-/// which this server doesn't yet, so only these members are compared.
+/// zone-link 0.27.0: `zone_info` reports the script policy, with
+/// `owner_settings_all`, and offers the seven script ops.
 #[test]
 fn zone_info_reports_the_script_policy() {
     let cases = load("owner-scripts");
@@ -889,7 +914,12 @@ fn zone_info_reports_the_script_policy() {
     );
     let got = serde_json::to_value(res).expect("value");
     let want = &c["expect"]["ok"]["ok"];
-    for k in ["owner_scripts", "script_store_max_bytes", "owner_writes"] {
+    for k in [
+        "owner_scripts",
+        "script_store_max_bytes",
+        "owner_writes",
+        "owner_settings_all",
+    ] {
         assert_eq!(got["ok"]["arenas"][k], want["arenas"][k], "{k}");
     }
     for o in [
@@ -1119,11 +1149,15 @@ fn script_states_follow_the_record_and_the_running_arena() {
     );
 }
 
-/// zone-link 0.27.0, owner scripts: the script ops' `answer` cases and
-/// `transfer_arena`'s. Not yet: the `owner_script` cases, which run
-/// scripts, and the cases of `OwnerSettings` `all` (the `set_arena_settings`,
-/// `arena_content`, feature and `get_settings` ones, and `zone_info`, which
-/// reports `owner_settings_all`).
+/// zone-link 0.27.0, owner scripts: the script ops' `answer` cases,
+/// `transfer_arena`'s, and those of `OwnerSettings = all` (its
+/// `set_arena_settings` and `arena_content` ones). Not here: the
+/// `owner_script` cases, which run scripts, the two feature cases,
+/// `get_settings`' (#710), and `oall-setting-text`, which expects
+/// `forbidden` for a key outside the owner settings alphabet where the
+/// spec's text says `bad_request` (subspace-extensions#520;
+/// `locked_settings_stay_refused` in owner_settings_all checks a locked
+/// section with a key inside it).
 #[test]
 fn owner_script_vectors() {
     let cases = load("owner-scripts");
@@ -1137,11 +1171,17 @@ fn owner_script_vectors() {
             owner_answer(i)
         } else if op == "transfer_arena" {
             transfer_answer(i)
+        } else if (op == "set_arena_settings" || op == "arena_content")
+            && c["id"] != "oall-setting-text"
+        {
+            owner_answer(i)
         } else {
             continue;
         };
         ran += 1;
-        if !matches(c, &Ok(got.clone())) {
+        let mut c = c.clone();
+        not_yet_offered(&mut c["expect"]);
+        if !matches(&c, &Ok(got.clone())) {
             failed.push(format!(
                 "{}\n  got: {got}\n  want: {}",
                 c["id"], c["expect"]
@@ -1154,7 +1194,7 @@ fn owner_script_vectors() {
         failed.len(),
         failed.join("\n")
     );
-    assert_eq!(ran, 62 + 1);
+    assert_eq!(ran, 62 + 1 + 28);
 }
 
 #[test]
@@ -1754,8 +1794,8 @@ fn owner_settings_keys_vectors() {
 /// Takes out of an expected answer from a zone-link file newer than this
 /// server what it doesn't offer yet, so the rest is compared whole:
 /// `arena_content`'s `npc_pack` and the `set_arena_npc_pack` op (NPC
-/// packs over the link), and `zone_info`'s `owner_settings_all`
-/// (`OwnerSettings = all`, 0.27.0) and `owner_look_text` (owner looks).
+/// packs over the link), and `zone_info`'s `owner_look_text` (owner
+/// looks).
 fn not_yet_offered(v: &mut Value) {
     match v {
         Value::Object(o) => {
@@ -1763,9 +1803,7 @@ fn not_yet_offered(v: &mut Value) {
                 o.remove("npc_pack");
             }
             if o.contains_key("features_max") {
-                for k in ["owner_settings_all", "owner_look_text"] {
-                    o.remove(k);
-                }
+                o.remove("owner_look_text");
             }
             if o.contains_key("protocol")
                 && let Some(ops) = o.get_mut("ops").and_then(Value::as_array_mut)

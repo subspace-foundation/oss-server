@@ -421,9 +421,10 @@ impl OwnerPolicy {
             .into_iter()
             .enumerate()
         {
-            // the first entry read is OwnerSettings' own first (0.27.0)
+            // only OwnerSettings' own first word (0.27.0): with OwnerSettings
+            // empty, the first entry read is another key's, and not all
             if e.eq_ignore_ascii_case("all") {
-                if i == 0 {
+                if i == 0 && key == "OwnerSettings" {
                     settings_all = true;
                 } else {
                     warn.push(format!(
