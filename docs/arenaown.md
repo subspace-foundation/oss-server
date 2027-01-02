@@ -319,8 +319,9 @@ towards the arena's `WritesPerMinute` with the owner writes.
   `zonelink_zone`, and bots. Anyone else who asks to go there stays in the
   arena they were in and is told it is invite only. When an arena becomes
   invite only, or someone is taken off its list, the players who may no
-  longer be there are sent to arena `0`. The log gives how many players are
-  invited, never who.
+  longer be there are sent to arena `0`; one who was partway in at that
+  moment is sent there as soon as they are in. The log gives how many
+  players are invited, never who.
 - **Restarts** (`restart_arena`, `cancel_restart`). A restart now sends
   everyone out of the live arena and straight back in, as `?recyclearena`
   does: its game starts over from its configuration (scores, flags, balls,
