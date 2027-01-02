@@ -460,7 +460,8 @@ compared without regard to case:
 
 - the settings the link never sends (above);
 - every key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`,
-  `Security`, `Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`;
+  `Security`, `Features`, `ZoneLink`, `OwnerSettingText`, `Arenas` and
+  `Ledger`, and of every `Ledger.<module>` section;
 - every key of a section named after a module the arena runs: its Lua
   modules, the ones its `[Lua] Modules` and `NpcModules` name, and the
   zone's own modules (so `[Chat]` is locked in a zone that loads `chat`);
@@ -927,7 +928,8 @@ replaces the script's.
 A script never reads a locked setting: `config.get` and `config.int` find
 it missing. The locked settings are zone-link's: the denied settings, every
 key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`, `Security`,
-`Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`, every key of a
+`Features`, `ZoneLink`, `OwnerSettingText`, `Arenas` and `Ledger` and of
+every `Ledger.<module>` section, every key of a
 section named after a module the arena runs (its Lua modules, those its
 `[Lua] Modules` and `NpcModules` name, and the zone's own modules), and
 every key whose name holds `password`, `passwd`, `secret` or `token`.

@@ -418,6 +418,11 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **The `Ledger` sections are locked settings** (oss-server#731): `[Ledger]`
+  and every `[Ledger.<module>]` section join the sections that are never an
+  owner setting, with `OwnerSettings = all` or a typed entry (which is
+  ignored at startup with a warning), and that owner scripts read as
+  missing. See docs/arenaown.md#locked-settings.
 - **An owned arena's level files always fit the line the zone reads**
   (oss-server#715). `owner.conf` lists the arena's own level files and its
   owner's on one line, and the zone reads a line only up to 4,095 bytes.

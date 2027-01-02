@@ -319,6 +319,8 @@ fn locked_settings_stay_refused() {
         ("OwnerSettingText", "Anything"),
         ("ZoneLink", "Url"),
         ("Chat", "FloodLimit"),
+        ("Ledger", "MoneyPerCall"),
+        ("ledger", "ItemsPerCall"),
     ] {
         assert_eq!(
             t.code(one(section, key, Some("1"))),
@@ -327,9 +329,14 @@ fn locked_settings_stay_refused() {
         );
     }
     assert_eq!(t.setting("Chat", "FloodLimit").as_deref(), Some("10"));
-    // a section or key outside the alphabet is bad_request (step 4)
+    // a section or key outside the alphabet is bad_request (step 4), so a
+    // `Ledger.<module>` section can't be named by a write at all
     assert_eq!(
         t.code(one("Misc", "Greet.Message", Some("x"))),
+        "bad_request"
+    );
+    assert_eq!(
+        t.code(one("Ledger.shop", "EarnPerPlayerHour", Some("1"))),
         "bad_request"
     );
 }

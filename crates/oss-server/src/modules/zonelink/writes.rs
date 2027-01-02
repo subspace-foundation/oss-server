@@ -328,16 +328,21 @@ const LOCKED_SECTIONS: &[&str] = &[
     "zonelink",
     "ownersettingtext",
     "arenas",
+    "ledger",
 ];
+
+/// The start, lower-case, of the sections every key of which is a locked
+/// setting: `Ledger.<module>`, a Lua module's ledger access.
+const LOCKED_SECTION_PREFIXES: &[&str] = &["ledger."];
 
 /// Whether `section`/`key` of an arena is a locked setting (zone-link
 /// 0.27.0): never an owner setting, and missing to its owner scripts.
 /// `modules` are the modules the arena runs, any case: a section named
 /// after one is locked. So is a denied setting ([`super::ops::denied`]),
 /// every key of the sections `Packs`, `Modules`, `Lua`, `Npc`, `Grants`,
-/// `Security`, `Features`, `ZoneLink`, `OwnerSettingText` and `Arenas`,
-/// and every key whose name holds `password`, `passwd`, `secret` or
-/// `token`. This zone keeps what its other ops change (controls, bots,
+/// `Security`, `Features`, `ZoneLink`, `OwnerSettingText`, `Arenas` and
+/// `Ledger` and of every `Ledger.<module>` section, and every key whose
+/// name holds `password`, `passwd`, `secret` or `token`. This zone keeps what its other ops change (controls, bots,
 /// co-mods and the rest) outside the arena's configuration, except the
 /// pack and features, whose sections are locked already.
 pub fn locked_setting<S: AsRef<str>>(section: &str, key: &str, modules: &[S]) -> bool {
@@ -345,6 +350,11 @@ pub fn locked_setting<S: AsRef<str>>(section: &str, key: &str, modules: &[S]) ->
         || LOCKED_SECTIONS
             .iter()
             .any(|s| section.eq_ignore_ascii_case(s))
+        || LOCKED_SECTION_PREFIXES.iter().any(|p| {
+            section
+                .get(..p.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(p))
+        })
         || modules
             .iter()
             .any(|m| section.eq_ignore_ascii_case(m.as_ref()))
@@ -3073,9 +3083,11 @@ mod tests {
         p.report(&mut zone_info);
         assert_eq!(zone_info["owner_settings_all"], false);
         // a typed entry for a locked setting is ignored, and said
-        let (p, warn) = policy("Lua:Modules text 40, Misc:AdminToken text 9, Grants:X bool");
+        let (p, warn) = policy(
+            "Lua:Modules text 40, Misc:AdminToken text 9, Grants:X bool, Ledger:MoneyPerCall int 0 100",
+        );
         assert!(p.settings.is_empty(), "{:?}", p.settings);
-        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert_eq!(warn.len(), 4, "{warn:?}");
         assert!(
             warn.iter().all(|w| w.contains("is a locked setting")),
             "{warn:?}"
@@ -3164,6 +3176,10 @@ mod tests {
             ("ZoneLink", "Url"),
             ("OwnerSettingText", "Misc:GreetMessage"),
             ("Arenas", "OwnerScripts"),
+            ("Ledger", "MoneyPerCall"),
+            ("ledger", "ItemsPerCall"),
+            ("Ledger.shop", "EarnPerPlayerHour"),
+            ("LEDGER.Shop", "Items"),
             ("CTF", "FlagReward"),
             ("npcguard", "Range"),
             ("Misc", "AdminPassword"),
@@ -3178,6 +3194,8 @@ mod tests {
             ("Warbird", "BombSpeed"),
             ("General", "MaxPlayers"),
             ("Soccer", "Mode"),
+            ("Ledgers", "MoneyPerCall"),
+            ("LedgerShop", "Items"),
         ] {
             assert!(!locked_setting(sec, key, &mods), "{sec}:{key}");
         }
