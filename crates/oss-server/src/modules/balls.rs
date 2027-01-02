@@ -257,8 +257,10 @@ pub fn spawn_ball(zone: &mut Zone, a: ArenaId, bid: usize) {
     let rr = uniform(rng) * f64::from(rad);
     let ang = uniform(rng) * std::f64::consts::TAU;
     let fine = rng.next_u32() & 0xff;
-    let mut x = (cx + (rr * ang.cos()) as i32).rem_euclid(1024);
-    let mut y = (cy + (rr * ang.sin()) as i32).rem_euclid(1024);
+    let (mut x, mut y) = (
+        spawn_tile(cx, rr * ang.cos()),
+        spawn_tile(cy, rr * ang.sin()),
+    );
     if let Some(m) = super::mapdata::arena_map(zone, a) {
         (x, y) = m.find_empty_tile_near(x, y);
     }
@@ -345,19 +347,7 @@ fn load_settings(zone: &mut Zone, a: ArenaId, spawn_balls: bool) {
     let count = usize::try_from(cfg.get_int("Soccer", "BallCount", 0))
         .unwrap_or(0)
         .min(MAX_BALLS);
-    let mut spawn = [(0, 0, 0); 4];
-    spawn[0] = (
-        cfg.get_int("Soccer", "SpawnX", 512),
-        cfg.get_int("Soccer", "SpawnY", 512),
-        cfg.get_int("Soccer", "SpawnRadius", 20),
-    );
-    for (i, s) in spawn.iter_mut().enumerate().skip(1) {
-        *s = (
-            cfg.get_int("Soccer", &format!("SpawnX{i}"), 0),
-            cfg.get_int("Soccer", &format!("SpawnY{i}"), 0),
-            cfg.get_int("Soccer", &format!("SpawnRadius{i}"), 0),
-        );
-    }
+    let spawn = spawn_settings(&cfg);
     let now = zone.now().0;
     let Some(arena) = zone.arenas.get_mut(a) else {
         return;
@@ -694,5 +684,54 @@ impl Module for BallsModule {
         });
         zone.set_timer(me, 300, 50, ball_timer);
         Ok(())
+    }
+}
+
+/// `Soccer:SpawnX`, `SpawnY` and `SpawnRadius`, then the numbered ones 1-3,
+/// as (x, y, radius).
+fn spawn_settings(cfg: &crate::config::ConfigFile) -> [(i32, i32, i32); 4] {
+    let mut spawn = [(0, 0, 0); 4];
+    spawn[0] = (
+        cfg.get_int("Soccer", "SpawnX", 512),
+        cfg.get_int("Soccer", "SpawnY", 512),
+        cfg.get_int("Soccer", "SpawnRadius", 20),
+    );
+    for (i, s) in spawn.iter_mut().enumerate().skip(1) {
+        *s = (
+            cfg.get_int("Soccer", &format!("SpawnX{i}"), 0),
+            cfg.get_int("Soccer", &format!("SpawnY{i}"), 0),
+            cfg.get_int("Soccer", &format!("SpawnRadius{i}"), 0),
+        );
+    }
+    spawn
+}
+
+/// A spawn centre plus an offset, wrapped onto the map, in i64:
+/// `Soccer:SpawnX`, `SpawnY` and `SpawnRadius` may be any i32.
+fn spawn_tile(centre: i32, offset: f64) -> i32 {
+    (i64::from(centre) + offset as i64).rem_euclid(1024) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_spawn_settings_wrap_onto_the_map() {
+        let cfg = crate::config::ConfigFile::from_text(
+            "[Soccer]\nSpawnX = 2147483647\nSpawnY = -2147483648\nSpawnRadius = 2147483647\n\
+             SpawnX1 = -1\n",
+        );
+        let s = spawn_settings(&cfg);
+        let (cx, cy, r) = s[0];
+        assert_eq!((cx, cy, r), (i32::MAX, i32::MIN, i32::MAX));
+        // 2^31 is a whole number of maps: i32::MAX is tile 1023, i32::MIN 0
+        assert_eq!(spawn_tile(cx, 10.0), 9);
+        assert_eq!(spawn_tile(cy, -10.0), 1014);
+        assert_eq!(spawn_tile(512, f64::from(r)), 511);
+        assert_eq!(spawn_tile(512, -f64::from(r)), 513);
+        // in range, as before
+        assert_eq!(spawn_tile(512, -20.7), 492);
+        assert_eq!(spawn_tile(s[1].0, 0.0), 1023);
     }
 }

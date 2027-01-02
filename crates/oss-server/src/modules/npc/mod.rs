@@ -512,9 +512,10 @@ pub fn is_dead(zone: &Zone, player: PlayerId) -> bool {
 fn on_kill(zone: &mut Zone, ev: &Kill) {
     let pid = i64::from(ev.killed.0);
     quest::fire(zone, ev.arena, oss_npc::quest::Trigger::Death { pid });
-    let delay = zone.arenas.get(ev.arena).map_or(100, |a| {
-        u64::try_from(a.cfg.get_int("Kill", "EnterDelay", 100).max(0)).unwrap_or(0)
-    });
+    let delay = zone
+        .arenas
+        .get(ev.arena)
+        .map_or(100, |a| crate::modules::abilities::enter_delay(&a.cfg));
     let until = Ticks(zone.now().0 + delay);
     if let Some(p) = zone.players.get_mut(ev.killed) {
         p.ext.insert(DeadUntil(until));

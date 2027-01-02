@@ -235,9 +235,14 @@ pub fn reward_points(zone: &mut Zone, a: ArenaId, win_freq: i16) -> i32 {
         points = 0;
     } else if let Some(st) = &st {
         for pid in winners {
-            st.increment(zone, pid, stat::FLAG_POINTS, points as i32);
+            st.increment(zone, pid, stat::FLAG_POINTS, clamp_points(points));
         }
     }
+    clamp_points(points)
+}
+
+/// A reward worked out in `i64`, as the `i32` a stat and the message hold.
+fn clamp_points(points: i64) -> i32 {
     points.clamp(0, i64::from(i32::MAX)) as i32
 }
 
@@ -281,7 +286,9 @@ fn check_game_over(zone: &mut Zone, a: ArenaId) {
         }
     } else {
         let mut j = 0;
-        if sc[freq] >= -cap {
+        // in i64: `Soccer:CapturePoints` and `WinBy` may be any i32, and a
+        // score anything `?setscore` sets
+        if i64::from(sc[freq]) >= -i64::from(cap) {
             // The leader is counted here too, as in ASSS, and that is the
             // whole behaviour of `Soccer:WinBy 0` -- the default. The
             // leader's own `score + 0 <= score` holds, so j reaches 8 and
@@ -292,7 +299,9 @@ fn check_game_over(zone: &mut Zone, a: ArenaId) {
             // least WinBy behind. Skipping the leader here would look
             // tidier and would end games a zone's own settings say should
             // run forever.
-            j = (0..MAX_FREQ).filter(|&i| sc[i] + by <= sc[freq]).count();
+            j = (0..MAX_FREQ)
+                .filter(|&i| i64::from(sc[i]) + i64::from(by) <= i64::from(sc[freq]))
+                .count();
         }
         if j == MAX_FREQ - 1 {
             game_over(zone, a, freq, 0);
@@ -327,9 +336,9 @@ fn on_goal(zone: &mut Zone, g: &Goal) {
             } else {
                 0
             };
-            s.score[f] += 1;
+            s.score[f] = s.score[f].saturating_add(1);
             if s.steal != 0 {
-                s.score[1 - f] -= 1;
+                s.score[1 - f] = s.score[1 - f].saturating_sub(1);
             }
             f as i16
         }
@@ -345,10 +354,10 @@ fn on_goal(zone: &mut Zone, g: &Goal) {
             };
             let f = usize::try_from(ball_freq).unwrap_or(0).min(MAX_FREQ - 1);
             if s.steal == 0 {
-                s.score[f] += 1;
+                s.score[f] = s.score[f].saturating_add(1);
             } else if s.score[i] != 0 {
-                s.score[f] += 1;
-                s.score[i] -= 1;
+                s.score[f] = s.score[f].saturating_add(1);
+                s.score[i] = s.score[i].saturating_sub(1);
             } else {
                 null_goal = true;
             }
@@ -356,7 +365,7 @@ fn on_goal(zone: &mut Zone, g: &Goal) {
         }
         GoalMode::Corners1_3 | GoalMode::Sides1_3 => {
             let f = usize::try_from(ball_freq).unwrap_or(0).min(MAX_FREQ - 1);
-            s.score[f] += 1;
+            s.score[f] = s.score[f].saturating_add(1);
             ball_freq
         }
     };

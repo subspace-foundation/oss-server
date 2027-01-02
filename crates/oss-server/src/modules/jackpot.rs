@@ -52,6 +52,19 @@ impl Jackpot for JackpotImpl {
     }
 }
 
+/// `Kill:JackpotBountyPercent`, in tenths of a percent; 0 when unset.
+fn bounty_percent(cfg: &crate::config::ConfigFile) -> i32 {
+    cfg.get_int("Kill", "JackpotBountyPercent", 0)
+}
+
+/// What a kill with `bounty` adds to the jackpot at `Kill:JackpotBountyPercent`
+/// `percent` (tenths of a percent), in i64 and held to the i32 range: the
+/// percentage may be any i32.
+fn jackpot_share(bounty: i16, percent: i32) -> i32 {
+    let add = i64::from(bounty) * i64::from(percent) / 1000;
+    add.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 /// The `jackpot` module.
 pub struct JackpotModule;
 
@@ -63,10 +76,10 @@ impl Module for JackpotModule {
             let Some(a) = z.arenas.get_mut(k.arena) else {
                 return;
             };
-            let percent = a.cfg.get_int("Kill", "JackpotBountyPercent", 0);
+            let percent = bounty_percent(&a.cfg);
             if percent != 0 {
                 let jp = a.ext.get_or_default::<Jp>();
-                jp.0 = jp.0.saturating_add(i32::from(k.bounty) * percent / 1000);
+                jp.0 = jp.0.saturating_add(jackpot_share(k.bounty, percent));
             }
         });
         zone.on::<FlagReset>(me, Scope::Global, |z, ev| JackpotImpl.reset(z, ev.arena));
@@ -129,4 +142,21 @@ impl Module for PointsFlagModule {
 /// ship (not just the winning team).
 pub fn warzone_reward(players: i32, flag_reward: i32) -> i32 {
     players.wrapping_mul(players).wrapping_mul(flag_reward) / 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_extreme_bounty_percent_is_held_to_the_i32_range() {
+        let percent = |v: &str| {
+            bounty_percent(&crate::config::ConfigFile::from_text(&format!(
+                "[Kill]\nJackpotBountyPercent = {v}\n"
+            )))
+        };
+        assert_eq!(jackpot_share(32767, percent("2147483647")), i32::MAX);
+        assert_eq!(jackpot_share(32767, percent("-2147483648")), i32::MIN);
+        assert_eq!(jackpot_share(200, percent("500")), 100);
+    }
 }

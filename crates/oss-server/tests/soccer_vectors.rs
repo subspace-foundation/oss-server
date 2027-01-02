@@ -575,3 +575,60 @@ fn replay(mode_as_number: bool) {
     assert!(scenarios >= 20, "only {scenarios} scenarios replayed");
     assert!(checked > 120, "only {checked} records checked");
 }
+
+/// oss-server#719: an arena with `settings`, two players on freqs 0 and 1,
+/// and one goal in the bottom half (freq 0's in modes 1 and 2). Returns the
+/// harness and the scores after the goal.
+fn one_goal(settings: &[(&str, i64)]) -> (H, [i32; points_goal::MAX_FREQ]) {
+    let settings: HashMap<String, i64> = settings.iter().map(|&(k, v)| (k.to_owned(), v)).collect();
+    let mut h = H::new(&settings, true);
+    h.seat("0w.1w.");
+    let (arena, player) = (h.arena, h.players[0]);
+    h.zone.fire(&Goal {
+        arena,
+        player,
+        ball: 0,
+        x: 100,
+        y: 900,
+    });
+    h.lo.collect(&mut h.zone);
+    let score = points_goal::score(&mut h.zone, arena).expect("scores");
+    (h, score)
+}
+
+#[test]
+fn extreme_capture_points_and_win_by_are_read_without_overflow() {
+    let (max, min) = (i64::from(i32::MAX), i64::from(i32::MIN));
+    // steal scoring from the largest start: the goal holds at the top
+    let (_, s) = one_goal(&[("mode", 2), ("cpts", max)]);
+    assert_eq!(s[..2], [i32::MAX, i32::MAX - 1], "CapturePoints = i32::MAX");
+    // absolute scoring, checked against the negated smallest i32
+    let (_, s) = one_goal(&[("mode", 2), ("cpts", min)]);
+    assert_eq!(s[..2], [1, 0], "CapturePoints = i32::MIN");
+    // a margin no score reaches, and one below every score
+    for by in [max, min] {
+        let (_, s) = one_goal(&[("mode", 2), ("cpts", 0), ("winby", by)]);
+        assert_eq!(s[..2], [1, 0], "WinBy = {by}");
+    }
+}
+
+#[test]
+fn an_extreme_reward_is_paid_as_its_message_says() {
+    // absolute scoring with WinBy 0 never ends, so the first goal is the only
+    // payment so far; its reward from `-Reward` is 2^31, held to i32::MAX rather
+    // than wrapped to negative
+    let (mut h, s) = one_goal(&[("mode", 2), ("cpts", 0), ("reward", i64::from(i32::MIN))]);
+    assert_eq!(s[..2], [1, 0]);
+    assert_eq!(h.points(), [i32::MAX, 0]);
+    // a second reward holds the stat at the top rather than wrapping it
+    let (arena, player) = (h.arena, h.players[0]);
+    h.zone.fire(&Goal {
+        arena,
+        player,
+        ball: 0,
+        x: 100,
+        y: 900,
+    });
+    h.lo.collect(&mut h.zone);
+    assert_eq!(h.points(), [i32::MAX, 0]);
+}

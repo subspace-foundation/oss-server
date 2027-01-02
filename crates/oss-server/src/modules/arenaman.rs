@@ -176,12 +176,7 @@ fn process_arena_states(zone: &mut Zone) {
                         std::sync::Arc::new(crate::config::ConfigFile::default())
                     }
                 };
-                let spec = u16::try_from(cfg.get_int(
-                    "Team",
-                    "SpectatorFrequency",
-                    i32::from(DEFAULT_SPEC_FREQ),
-                ))
-                .unwrap_or(DEFAULT_SPEC_FREQ);
+                let spec = spectator_freq(&cfg);
                 if let Some(a) = zone.arenas.get_mut(id) {
                     a.cfg = cfg;
                     a.ext.get_or_default::<ArenaData>().spec_freq = spec;
@@ -868,9 +863,32 @@ impl Module for ArenaManModule {
     }
 }
 
+/// `Team:SpectatorFrequency`: a frequency, 0-9999 (ASSS's range for this
+/// setting); anything else is the default.
+fn spectator_freq(cfg: &crate::config::ConfigFile) -> u16 {
+    u16::try_from(cfg.get_int("Team", "SpectatorFrequency", i32::from(DEFAULT_SPEC_FREQ)))
+        .ok()
+        .filter(|&f| f <= 9999)
+        .unwrap_or(DEFAULT_SPEC_FREQ)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spectator_frequency_is_a_frequency() {
+        let freq = |v: &str| {
+            spectator_freq(&crate::config::ConfigFile::from_text(&format!(
+                "[Team]\nSpectatorFrequency = {v}\n"
+            )))
+        };
+        assert_eq!(freq("9999"), 9999);
+        assert_eq!(freq("0"), 0);
+        for v in ["10000", "40000", "-1", "2147483647"] {
+            assert_eq!(freq(v), DEFAULT_SPEC_FREQ, "{v}");
+        }
+    }
 
     #[test]
     fn arena_names_are_cleaned() {

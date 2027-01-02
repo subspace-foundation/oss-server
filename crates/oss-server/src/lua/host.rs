@@ -5244,8 +5244,8 @@ fn mark_dead(zone: &mut Zone, ev: &Kill) {
     let delay = zone
         .arenas
         .get(ev.arena)
-        .map_or(100, |a| a.cfg.get_int("Kill", "EnterDelay", 100))
-        .max(1) as u64;
+        .map_or(100, |a| crate::modules::abilities::enter_delay(&a.cfg))
+        .max(1);
     let (arena, player) = (ev.arena, ev.killed);
     zone.set_timer(me, delay, 0, move |z| {
         let was_dead = with_zone(z, |zl| zl.dead.remove(&player)).unwrap_or(false);

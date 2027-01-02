@@ -270,10 +270,25 @@ impl TurfSettings {
         s.min_teams = s.min_teams.max(1);
         s.min_flags = s.min_flags.max(1);
         s.min_weights = s.min_weights.max(1);
+        // a negative cap would leave no points between 0 and it
+        s.max_points = s.max_points.max(0);
         // 15 seconds, so a zone can't ding faster than the server can pay
         s.timer_initial = s.timer_initial.max(1500);
         s.timer_interval = s.timer_interval.max(1500);
         s
+    }
+}
+
+/// A team's points at a periodic-style ding: `RewardModifier` per flag, or
+/// when negative, `-RewardModifier` per flag per player. Saturating, since
+/// the modifier may be any i32.
+fn periodic_team_points(modifier: i32, players: i32, flags: i32) -> i32 {
+    match modifier {
+        0 => 0,
+        m if m > 0 => m.saturating_mul(flags),
+        m => players
+            .saturating_mul(m.saturating_neg())
+            .saturating_mul(flags),
     }
 }
 
@@ -892,7 +907,7 @@ fn award(zone: &mut Zone, d: &mut TurfData, state: CalcState) {
             let points = match state.award {
                 Award::Player => own,
                 Award::Team => team.num_points,
-                Award::Both => own + team.num_points,
+                Award::Both => own.saturating_add(team.num_points),
                 Award::None => 0,
             };
             let points = points.clamp(0, max);
@@ -1273,13 +1288,7 @@ impl TurfRewardPoints for BuiltinPoints {
                 let players = d.num_players;
                 for t in d.teams.iter_mut().filter(|t| t.valid) {
                     t.percent = 0.0;
-                    t.num_points = match modifier {
-                        0 => 0,
-                        m if m > 0 => m.saturating_mul(t.num_flags as i32),
-                        m => players
-                            .saturating_mul(-m)
-                            .saturating_mul(t.num_flags as i32),
-                    };
+                    t.num_points = periodic_team_points(modifier, players, t.num_flags as i32);
                 }
                 // A modifier of zero means "dings disabled", and ASSS does
                 // set award NONE for it -- then falls into the `modifier > 0`
@@ -1336,5 +1345,35 @@ impl Module for PointsTurfRewardModule {
         zone.reg
             .provide::<dyn TurfRewardPoints>(me, Scope::Arena(arena), Arc::new(BuiltinPoints));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_negative_max_points_is_read_as_zero() {
+        let s = TurfSettings::load(&crate::config::ConfigFile::from_text(
+            "[TurfReward]\nMaxPoints = -1\n",
+        ));
+        assert_eq!(s.max_points, 0);
+        // so the per-player cap has a range to clamp into
+        assert_eq!(500.clamp(0, s.max_points), 0);
+        let s = TurfSettings::load(&crate::config::ConfigFile::from_text(
+            "[TurfReward]\nMaxPoints = 250\n",
+        ));
+        assert_eq!(s.max_points, 250);
+    }
+
+    #[test]
+    fn the_smallest_reward_modifier_saturates() {
+        let s = TurfSettings::load(&crate::config::ConfigFile::from_text(
+            "[TurfReward]\nRewardModifier = -2147483648\n",
+        ));
+        assert_eq!(periodic_team_points(s.reward_modifier, 3, 2), i32::MAX);
+        assert_eq!(periodic_team_points(-200, 3, 2), 1200);
+        assert_eq!(periodic_team_points(200, 3, 2), 400);
+        assert_eq!(periodic_team_points(0, 3, 2), 0);
     }
 }

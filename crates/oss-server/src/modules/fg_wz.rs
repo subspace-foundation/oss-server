@@ -102,7 +102,10 @@ impl Settings {
             spawn_r: cfg.get_int("Flag", "SpawnRadius", 50),
             drop_r: cfg.get_int("Flag", "DropRadius", 2),
             friendly_transfer: b("FriendlyTransfer", 1),
-            carry_flags: cfg.get_int("Flag", "CarryFlags", CARRY_ALL),
+            // the client settings send it in one byte: read the same low
+            // 8 bits, so server and client agree, and flagcore's i16 sums
+            // stay in range
+            carry_flags: cfg.get_int("Flag", "CarryFlags", CARRY_ALL) & 0xFF,
             drop_owned: b("DropOwned", 1),
             drop_center: b("DropCenter", 0),
             neut_owned: b("NeutOwned", 0),
@@ -168,18 +171,32 @@ fn wz(zone: &mut Zone, a: ArenaId) -> Option<&mut Wz> {
     zone.arenas.get_mut(a)?.ext.get_mut::<Wz>()
 }
 
-/// Reflects `v` back into `lo..=hi` (ASSS `wrap`).
-fn wrap(mut v: i32, lo: i32, hi: i32) -> i32 {
+/// Whether a player holding `held` flags may pick up another, under
+/// `Flag:CarryFlags` `carry` (as read, 0-255). Compared as i32, as ASSS
+/// does.
+fn can_carry_another(carry: i32, held: usize) -> bool {
+    let can_carry = if carry == CARRY_ALL {
+        MAX_FLAGS as i32
+    } else {
+        carry.saturating_sub(1)
+    };
+    i32::try_from(held).unwrap_or(i32::MAX) < can_carry
+}
+
+/// Reflects `v` back into `lo..=hi` (ASSS `wrap`), in `i64`: `Flag:SpawnX`,
+/// `SpawnY` and the radii may be any i32.
+fn wrap(v: i32, lo: i32, hi: i32) -> i32 {
+    let (mut v, lo, hi) = (i64::from(v), i64::from(lo), i64::from(hi));
     for _ in 0..8 {
         if v < lo {
             v = 2 * lo - v;
         } else if v > hi {
             v = 2 * hi - v;
         } else {
-            return v;
+            return v as i32;
         }
     }
-    v.clamp(lo, hi)
+    v.clamp(lo, hi) as i32
 }
 
 fn circular_random(rng: &mut Prng, cx: i32, cy: i32, radius: i32) -> (i32, i32) {
@@ -213,12 +230,12 @@ fn spawn_flag(
     let map = super::mapdata::arena_map(zone, a).cloned();
     // every try draws within r + 29 of the centre (plus a tile for the
     // empty-tile search)
-    let reach: Option<std::collections::HashSet<(i32, i32)>> =
-        near_carrier.then(|| flagcore::reachable_tiles(zone, a, (cx, cy), r + 31).collect());
+    let reach: Option<std::collections::HashSet<(i32, i32)>> = near_carrier
+        .then(|| flagcore::reachable_tiles(zone, a, (cx, cy), r.saturating_add(31)).collect());
     let mut placed = None;
     for tries in 0..30 {
         let mut rng = std::mem::take(zone.res.get_or_default::<Prng>());
-        let (mut x, mut y) = circular_random(&mut rng, cx, cy, r + tries);
+        let (mut x, mut y) = circular_random(&mut rng, cx, cy, r.saturating_add(tries));
         *zone.res.get_or_default::<Prng>() = rng;
         if let Some(m) = &map {
             (x, y) = m.find_empty_tile_near(x, y);
@@ -416,13 +433,9 @@ impl FlagGame for Warzone {
         let Some(carry) = wz(zone, arena).map(|w| w.sets.carry_flags) else {
             return;
         };
-        let can_carry = if carry == CARRY_ALL {
-            MAX_FLAGS as i16
-        } else {
-            (carry - 1) as i16
-        };
         // the game's flags only: not those another module holds
-        if flagcore::count_player_flags(zone, arena, player) as i16 >= can_carry {
+        let held = flagcore::count_player_flags(zone, arena, player);
+        if !can_carry_another(carry, held) {
             tracing::warn!(target: "fg_wz", pid = player.0, "tried to pick up too many flags");
             return;
         }
@@ -547,5 +560,67 @@ mod tests {
             "[Flag]\nFlagCount = 999\n",
         ));
         assert_eq!((s.min, s.max), (255, 255));
+    }
+
+    #[test]
+    fn extreme_spawn_points_reflect_without_overflow() {
+        assert_eq!(wrap(i32::MIN, 0, 1023), 0);
+        assert_eq!(wrap(i32::MAX, 0, 1023), 1023);
+        let mut rng = Prng::new(1);
+        for (cx, r) in [
+            (i32::MIN, 50),
+            (i32::MAX, 50),
+            (512, i32::MAX),
+            (512, i32::MIN),
+        ] {
+            let (x, y) = circular_random(&mut rng, cx, 512, r);
+            assert!((0..1024).contains(&x) && (0..1024).contains(&y), "{cx} {r}");
+        }
+    }
+
+    /// `Settings` from an arena configuration holding `flag`, a `[Flag]`
+    /// section's lines.
+    fn settings(flag: &str) -> Settings {
+        Settings::load(&crate::config::ConfigFile::from_text(&format!(
+            "[Flag]\n{flag}\n"
+        )))
+    }
+
+    #[test]
+    fn extreme_flag_spawn_settings_draw_on_the_map() {
+        let mut rng = Prng::new(1);
+        for v in ["-2147483648", "2147483647"] {
+            let s = settings(&format!(
+                "SpawnX = {v}\nSpawnY = {v}\nSpawnRadius = {v}\nDropRadius = {v}"
+            ));
+            for r in [s.spawn_r, s.drop_r, s.spawn_r.saturating_add(29)] {
+                let (x, y) = circular_random(&mut rng, s.spawn_x, s.spawn_y, r);
+                assert!((0..1024).contains(&x) && (0..1024).contains(&y), "{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn carry_flags_are_read_as_the_client_gets_them() {
+        let carry = |v: &str| settings(&format!("CarryFlags = {v}")).carry_flags;
+        assert_eq!(carry("3"), 3);
+        assert_eq!(carry("255"), 255);
+        assert_eq!(carry("256"), 0);
+        assert_eq!(carry("65536"), 0);
+        assert_eq!(carry("65539"), 3);
+        assert_eq!(carry("2147483647"), 255);
+        assert_eq!(carry("-1"), 255);
+        assert_eq!(settings("").carry_flags, CARRY_ALL);
+    }
+
+    #[test]
+    fn a_huge_carry_limit_lets_a_player_carry() {
+        assert!(can_carry_another(255, 0));
+        assert!(can_carry_another(i32::MAX, 5));
+        assert!(can_carry_another(3, 1) && !can_carry_another(3, 2));
+        // 1 is CARRY_ALL: any number, up to every flag there can be
+        assert!(
+            can_carry_another(CARRY_ALL, MAX_FLAGS - 1) && !can_carry_another(CARRY_ALL, MAX_FLAGS)
+        );
     }
 }
