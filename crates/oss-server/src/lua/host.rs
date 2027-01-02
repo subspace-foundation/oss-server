@@ -4619,6 +4619,36 @@ pub fn release_module(zone: &mut Zone, name: &str) {
     }
 }
 
+/// Tells the operator when the module `name` starts in an arena with a
+/// record whose owner set keys in the module's section (zone-link 0.27.0,
+/// Locked settings). The section was not locked while the module did not
+/// run there, so an owner may have written into it with `OwnerSettings =
+/// all`; the feature ops that add a module clear it first, but a module
+/// named in the arena by hand does not. The keys stay until the operator
+/// takes them out.
+fn owner_section_held(zone: &Zone, arena: ArenaId, name: &str) {
+    let Some(a) = zone.arenas.get(arena) else {
+        return;
+    };
+    if !crate::modules::arenaown::has_record(zone, &a.basename) {
+        return;
+    }
+    // the owner's files are in the folder of the arena's base name
+    let keys = crate::modules::arenaown::owner::section_keys(zone, &a.basename, name);
+    if keys.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        target: "lua",
+        arena = %a.name,
+        module = name,
+        keys = %keys.join(","),
+        "the module started in an owner's arena whose owner set keys in its section \
+         while it did not run there, and it reads them: take them out of the arena's \
+         owner.json and owner.conf, or add the module with a feature op, which clears them"
+    );
+}
+
 /// Starts or reloads `name` in `arena` from disk.
 fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     if zone.res.get::<Held>().is_some_and(|h| h.0.contains(name)) {
@@ -4657,6 +4687,9 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             .and_then(|zl| zl.arenas.get(&arena))
             .is_some_and(|m| m.contains_key(name))
     });
+    if !existing {
+        owner_section_held(zone, arena, name);
+    }
     // NPC access (0.10.0) is read as the module loads; a reload reads it
     // again, its handles begun anew
     let admitted = npc_admission(zone, arena, name, &dir);

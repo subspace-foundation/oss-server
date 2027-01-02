@@ -1040,6 +1040,13 @@ pub trait OwnerWorld: ArenaWorld {
     }
     /// The settings the owner set, (section, key, value), without the
     /// template's: what a settings write replaces, for an exact undo.
+    /// Whether the arena owner's files (`owner.json`, `owner.conf`) are
+    /// held by a feature op under way, whose rollback would put them back
+    /// as they were before it (zone-link 0.27.0: an op that adds a module
+    /// clears the owner's values in its section).
+    fn owner_files_held(&mut self, _arena: &str) -> bool {
+        false
+    }
     fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
         Vec::new()
     }
@@ -2373,6 +2380,22 @@ pub fn finish(
         Ok(c) => c,
         Err(e) => return fail(e),
     };
+    // a write of the owner's files waits for a feature op that holds them:
+    // its rollback would put them back, and lose this write
+    let owner_files = !matches!(
+        plan.what,
+        What::SetScript(..)
+            | What::RemoveScript(_)
+            | What::EnableScript(..)
+            | What::WipeScriptData
+            | What::Timers(_)
+    );
+    if owner_files && world.owner_files_held(&plan.arena) {
+        return fail(err(
+            "busy",
+            "A feature op is changing this arena; try again.",
+        ));
+    }
     let content = world.content(&plan.arena).unwrap_or_default();
     let name = plan.arena.clone();
     let (change, ok, what) = match &plan.what {
@@ -2382,6 +2405,13 @@ pub fn finish(
             let settings_content = world.settings_content(&name);
             let owned = ArenaOwnerSettings::new(policy, settings_content.as_ref());
             if let Err(e) = all_set_fits(&owned, &world.owner_values(&name), list) {
+                return fail(e);
+            }
+            // and each is still an owner setting: an op that added a module
+            // to the arena since has locked its section, and cleared it
+            // (zone-link 0.27.0, Applying), so a value written now would
+            // reach the module
+            if let Err(e) = owner_rows(&owned, list, false) {
                 return fail(e);
             }
             settings_change(&name, list)

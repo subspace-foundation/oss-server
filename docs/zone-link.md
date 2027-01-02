@@ -171,6 +171,32 @@ configured, updated and removed. Every write to a public arena, `1` as
 much as `0`, lands in `arenas/(public)/`, even when an `arenas/1/arena.conf`
 exists, since the zone reads that folder for no arena.
 
+An op that adds a feature's module to an arena it did not run in clears
+the module's section there first (zone-link 0.27.0, Applying):
+`install_feature` in each of its arenas, or for scope `"zone"` in each
+arena the zone has (and `arenas/(public)/` whenever it has an
+`arena.conf`, whether or not a public arena runs),
+`install_arena_feature` in its arena, and an `update_feature` that takes a
+feature from a version without a module (a pack-only one) to one with a
+module, in each arena the feature runs in. Every key of the module's
+section goes from the arena's own `arena.conf` (not from a file it
+`#include`s) and from its owner's values, in the same transaction as the
+op's own settings, so the module reads only what its installer wrote; a
+rollback puts them back. The section was not
+[locked](arenaown.md#locked-settings) while the module did not run there,
+so an owner may have written keys into it with `OwnerSettings = all`; an
+owner's settings write that began before the op and comes to its turn
+after it is refused (`forbidden`), and while the op is under way an owner
+write to the arena's owner files is refused `busy`, since a rollback would
+put them back as they were. Each arena that lost keys is logged as
+a warning naming them: staff who want a key they wrote there by hand set
+it again after the op. An update that
+keeps its module, `configure_feature` and `set_arena_feature_settings`
+clear nothing. A module staff name in an owned arena by hand is not
+cleared: when it starts, the log warns of any keys the arena's owner wrote
+into its section, which the module reads until they are taken out of the
+arena's `owner.json` and `owner.conf`.
+
 `Sources` may also list a plain `http://` origin on the zone's own machine,
 for testing against a Hub or site service running there: the host must be
 written exactly `localhost`, `127.0.0.1` or `[::1]`, with an optional port

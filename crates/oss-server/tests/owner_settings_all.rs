@@ -23,6 +23,9 @@ use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 use serde_json::{Map, Value, json};
+use tracing::field::{Field, Visit};
+use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::prelude::*;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -66,6 +69,11 @@ impl T {
 
     /// As [`T::new`], with `template` as the owned arenas' template.
     fn with_template(arenas: &str, template: &str) -> T {
+        T::build(arenas, template, &[])
+    }
+
+    /// As [`T::with_template`], the zone running the `extra` modules too.
+    fn build(arenas: &str, template: &str, extra: &[&'static str]) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("owner-settings-all-{}-{n}", std::process::id()));
@@ -90,7 +98,13 @@ impl T {
         w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
         w("arena-templates/default/arena.conf", template.as_bytes());
         let zone = ServerBuilder::new(&dir)
-            .modules(DEFAULT_MODULES.iter().copied().chain(["arenaown"]))
+            .modules(
+                DEFAULT_MODULES
+                    .iter()
+                    .copied()
+                    .chain(["arenaown"])
+                    .chain(extra.iter().copied()),
+            )
             .build_zone()
             .expect("zone");
         let bindings = [("b_op", "Zone Op"), ("b_alice", "Alice")]
@@ -899,4 +913,185 @@ fn an_owner_written_extreme_brick_time_keeps_every_brick() {
     tick(&mut t);
     let live = oss_server::modules::bricks::live_bricks(&t.zone, arena);
     assert_eq!(live.len(), 12, "the three cages' four sides: {live:?}");
+}
+
+/// A module named in an owned arena by hand, whose section its owner wrote
+/// into while the module did not run there, starts with a warning naming
+/// the keys, for the operator (zone-link 0.27.0, Locked settings;
+/// oss-server#714). Without such keys it starts without one.
+#[test]
+fn a_module_named_by_hand_over_owner_keys_tells_the_operator() {
+    for owner_wrote in [true, false] {
+        let mut t = T::build("OwnerSettings = all", TEMPLATE, &["lua"]);
+        write(&t.dir, "lua/tagrules/main.lua", b"-- nothing to do\n");
+        if owner_wrote {
+            let res = t.set(one("TagRules", "Rounds", Some("9")));
+            assert!(res["error"].is_null(), "{res}");
+        }
+        // staff name the module in the arena by hand
+        let conf = t.dir.join("arenas/duel/arena.conf");
+        let text = std::fs::read_to_string(&conf).expect("arena.conf");
+        assert!(text.contains("[Lua]\nModules =\n"), "{text}");
+        let text = text.replace("[Lua]\nModules =\n", "[Lua]\nModules = tagrules\n");
+        std::fs::write(&conf, text).expect("arena.conf");
+        oss_server::modules::arenaman::reload_config(&mut t.zone);
+        let (_, log) = with_logs(|| join(&mut t, "Bob"));
+        let warned: Vec<&Line> = log
+            .iter()
+            .filter(|l| l.target == "lua" && l.field("module") == Some("\"tagrules\""))
+            .filter(|l| l.message.contains("owner set keys in its section"))
+            .collect();
+        if owner_wrote {
+            assert_eq!(warned.len(), 1, "{log:?}");
+            assert_eq!(warned[0].field("arena"), Some("duel"));
+            assert_eq!(warned[0].field("keys"), Some("Rounds"));
+        } else {
+            assert!(warned.is_empty(), "{log:?}");
+        }
+    }
+}
+
+/// A settings write that began while a module's section was open, and
+/// comes to its turn after the arena was given the module (as an op that
+/// adds it does, clearing the section), is refused then: its value would
+/// reach the module (zone-link 0.27.0; oss-server#714).
+#[test]
+fn a_write_in_flight_into_a_section_locked_since_is_refused() {
+    let mut t = T::new("OwnerSettings = all");
+    let args: Map<String, Value> = serde_json::from_value(json!({
+        "name": "duel",
+        "changes": one("TagRules", "Rounds", Some("9")),
+    }))
+    .expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (begun, _) = arenaown::begin_write(
+        &mut t.zone,
+        &t.bindings,
+        &scopes,
+        0,
+        "w-late",
+        "set_arena_settings",
+        "b_alice",
+        &args,
+    );
+    let Begun::Go(plan) = begun else {
+        panic!("the write is taken while the section is open");
+    };
+    // the module is named in the arena before the write's turn
+    let conf = t.dir.join("arenas/duel/arena.conf");
+    let text = std::fs::read_to_string(&conf).expect("arena.conf");
+    assert!(text.contains("[Lua]\nModules =\n"), "{text}");
+    let text = text.replace("[Lua]\nModules =\n", "[Lua]\nModules = tagrules\n");
+    std::fs::write(&conf, text).expect("arena.conf");
+    oss_server::modules::arenaman::reload_config(&mut t.zone);
+    let (res, _) = arenaown::finish_write(&mut t.zone, &t.bindings, &plan, Ok(None), None);
+    let res = serde_json::to_value(res).expect("res");
+    assert_eq!(res["error"]["code"], "forbidden", "{res}");
+    assert_eq!(t.setting("TagRules", "Rounds"), None);
+    let owner = arenaown::owner::section_keys(&t.zone, "duel", "TagRules");
+    assert!(owner.is_empty(), "{owner:?}");
+}
+
+/// While a feature op holds the arena owner's files in its journal (an
+/// op that clears a module's section there, whose rollback would put them
+/// back), an owner write to them is refused `busy`, so the rollback can't
+/// lose it; once the op is over it goes through (oss-server#714).
+#[test]
+fn an_owner_write_waits_for_a_feature_op_holding_the_owner_files() {
+    use oss_server::modules::features::{ops as fops, store};
+    let mut t = T::build("OwnerSettings = all", TEMPLATE, &["features"]);
+    let p = fops::paths(&t.zone);
+    let journal = store::Journal {
+        op: "install_arena_feature".into(),
+        id: "example.invented".into(),
+        snapshot: vec![store::Saved {
+            path: t.dir.join("arenas").join("duel").join("owner.json"),
+            old: None,
+        }],
+        live: Vec::new(),
+        added_dirs: Vec::new(),
+        added_archive: None,
+        stores: Vec::new(),
+        modules: Vec::new(),
+    };
+    store::write_journal(&p, &journal).expect("journal");
+    let res = t.set(one("Misc", "GreetMessage", Some("Hi")));
+    assert_eq!(res["error"]["code"], "busy", "{res}");
+    assert_eq!(t.setting("Misc", "GreetMessage").as_deref(), Some("Hello."));
+    std::fs::remove_file(p.journal()).expect("journal gone");
+    let res = t.set(one("Misc", "GreetMessage", Some("Hi")));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(t.setting("Misc", "GreetMessage").as_deref(), Some("Hi"));
+}
+
+/// One captured `tracing` event.
+#[derive(Clone, Debug)]
+struct Line {
+    target: String,
+    message: String,
+    fields: Vec<(String, String)>,
+}
+
+impl Line {
+    fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Default)]
+struct Rec {
+    message: String,
+    fields: Vec<(String, String)>,
+}
+
+impl Visit for Rec {
+    fn record_debug(&mut self, f: &Field, v: &dyn std::fmt::Debug) {
+        if f.name() == "message" {
+            self.message = format!("{v:?}");
+        } else {
+            self.fields.push((f.name().to_owned(), format!("{v:?}")));
+        }
+    }
+}
+
+thread_local! {
+    /// The lines this thread is capturing, while [`with_logs`] runs.
+    static SINK: std::cell::RefCell<Option<Vec<Line>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A `tracing` layer that keeps each event in its thread's [`SINK`].
+struct Capture;
+
+impl<S: tracing::Subscriber> Layer<S> for Capture {
+    fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+        let mut r = Rec::default();
+        ev.record(&mut r);
+        SINK.with(|s| {
+            if let Some(lines) = s.borrow_mut().as_mut() {
+                lines.push(Line {
+                    target: ev.metadata().target().to_owned(),
+                    message: r.message,
+                    fields: r.fields,
+                });
+            }
+        });
+    }
+}
+
+/// Runs `f` with every `tracing` event on this thread captured. One global
+/// subscriber serves the whole binary, so no test's callsites are cached as
+/// unwanted while another runs.
+fn with_logs<R>(f: impl FnOnce() -> R) -> (R, Vec<Line>) {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ =
+            tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Capture));
+    });
+    SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let out = f();
+    let lines = SINK.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    (out, lines)
 }

@@ -360,13 +360,44 @@ pub fn look_packs(text: &[u8]) -> Vec<String> {
 /// each, in UTF-8. The rest of the file stays byte for byte.
 pub fn set_look_values(text: &[u8], pack_id: &str, values: &[(String, String)]) -> Vec<u8> {
     let section = look_section(pack_id);
+    let (mut out, _) = clear_section(text, &section);
+    if !values.is_empty() {
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('=', "\\=");
+        let mut add = format!("[{section}]\n");
+        for (k, v) in values {
+            add.push_str(&format!("{} = {}\n", esc(k), esc(v)));
+        }
+        // UTF-8, so a text value keeps every character (Latin-1 can't)
+        out.extend_from_slice(add.as_bytes());
+    }
+    out
+}
+
+/// A file's own text (without the store's block) with every key of
+/// `section` taken out, the section compared without regard to ASCII case
+/// as the parser compares it: each line that sets one, under the section's
+/// header or as a full `<section>:<key>` key, goes, and so does a header
+/// of the section left with nothing under it. The rest of the file stays
+/// byte for byte. Also gives the keys taken out, as the lines spelled them
+/// (the part after `<section>:`), each once in the order first met.
+///
+/// zone-link 0.27.0, Applying: an op that adds a module to an arena clears
+/// the module's section of the arena's own configuration first.
+pub fn clear_section(text: &[u8], section: &str) -> (Vec<u8>, Vec<String>) {
     let lines = logical_lines(text);
     let mut drop = vec![false; lines.len()];
+    let mut keys: Vec<String> = Vec::new();
     for (n, l) in lines.iter().enumerate() {
         if let LineKind::Set { key, .. } = &l.kind
-            && in_section(key, &section).is_some()
+            && let Some(k) = in_section(key, section)
         {
             drop[n] = true;
+            if !keys.iter().any(|seen| seen.eq_ignore_ascii_case(k)) {
+                keys.push(k.to_string());
+            }
         }
     }
     // a header of the section with nothing left under it
@@ -374,7 +405,7 @@ pub fn set_look_values(text: &[u8], pack_id: &str, values: &[(String, String)]) 
         let LineKind::Section(s) = &lines[n].kind else {
             continue;
         };
-        if !s.eq_ignore_ascii_case(&section) {
+        if !s.eq_ignore_ascii_case(section) {
             continue;
         }
         let empty = lines[n + 1..]
@@ -392,19 +423,7 @@ pub fn set_look_values(text: &[u8], pack_id: &str, values: &[(String, String)]) 
             out.extend_from_slice(&text[l.at.clone()]);
         }
     }
-    if !values.is_empty() {
-        if !out.is_empty() && !out.ends_with(b"\n") {
-            out.push(b'\n');
-        }
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('=', "\\=");
-        let mut add = format!("[{section}]\n");
-        for (k, v) in values {
-            add.push_str(&format!("{} = {}\n", esc(k), esc(v)));
-        }
-        // UTF-8, so a text value keeps every character (Latin-1 can't)
-        out.extend_from_slice(add.as_bytes());
-    }
-    out
+    (out, keys)
 }
 
 #[cfg(test)]
@@ -526,6 +545,32 @@ mod tests {
         assert_ne!(
             look_values(&text, "x"),
             [v("look.a", "a\\"), v("look.b", "1")]
+        );
+    }
+
+    #[test]
+    fn clearing_a_section_takes_every_key_of_it_and_keeps_the_rest() {
+        let text = b"[General]\nMap = a.lvl\n\
+[flag_duel]\nRounds = 3\n; a note\nextra = 1\n\
+[Misc]\nFlag_Duel:RoundSecs = 9\nGreet = hi\n\
+[Flag_Duel]\nROUNDS = 4\n\
+[flag_duel.more]\nKept = 1\n\
+#include other.conf\n";
+        let (out, keys) = clear_section(text, "Flag_Duel");
+        assert_eq!(keys, ["Rounds", "extra", "RoundSecs"]);
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            // a header left with a comment only goes; the comment stays
+            "[General]\nMap = a.lvl\n; a note\n\
+[Misc]\nGreet = hi\n\
+[flag_duel.more]\nKept = 1\n\
+#include other.conf\n"
+        );
+        // nothing of the section: the text as it was
+        let text = b"[Misc]\nGreet = hi\n";
+        assert_eq!(
+            clear_section(text, "flag_duel"),
+            (text.to_vec(), Vec::new())
         );
     }
 

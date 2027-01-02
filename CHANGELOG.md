@@ -23,10 +23,31 @@ notes on GitHub cover what is listed under its version here.
   1024 values this way (then `limit_reached`, `limit` `"settings"`), and a
   `Section:Key` longer than 62 characters is refused. `?ownerset` lists
   the owner's other values and says any other setting may be set. `all` is
-  off unless the operator writes it. Until oss-server#714, adding a module
-  to an arena doesn't clear its section, so keys an owner wrote there
-  beforehand reach the module; the test-zone kit keeps its short list
-  until then. See docs/arenaown.md#every-setting.
+  off unless the operator writes it. See docs/arenaown.md#every-setting.
+
+- **Adding a module to an arena clears its section there first**
+  (oss-server#714, zone-link 0.27.0 "Applying" and "Locked settings"). A
+  module's section is locked only while the arena runs the module, so with
+  `OwnerSettings = all` an owner could write keys into it beforehand.
+  `install_feature` (in each of its arenas, or for scope `"zone"` each
+  arena the zone has, with `(public)` whenever it has a configuration of
+  its own, running public arena or not),
+  `install_arena_feature` and an `update_feature` that takes a feature from
+  a version without a module to one with a module now take every key of
+  the module's section out of the arena's own configuration, and out of
+  its owner's values, in the same transaction as the op's own settings, so
+  the module reads only what its installer wrote. A rollback puts them
+  back; while the op is under way, an owner write to that arena's
+  `owner.json` is refused `busy`, so a rollback can't lose it. Each arena
+  that lost keys is logged as a warning for the operator,
+  naming them. An owner's settings write that began while the section was
+  open and comes to its turn after the op is refused (`forbidden`), as it
+  would be if it began then. A module named in an owned arena by hand
+  starts with a warning naming any keys its owner wrote into its section
+  (a way for staff to clear them is oss-server#725). An update that
+  keeps its module, `configure_feature` and `set_arena_feature_settings`
+  clear nothing. The test-zone kit now writes `OwnerSettings = all`,
+  followed by its three typed entries.
 
 - **Owners may discard their arena** (oss-server#699, zone-link 0.40.0).
   A new `OwnerControls` kind, `discard`, lets the owner of an arena whose

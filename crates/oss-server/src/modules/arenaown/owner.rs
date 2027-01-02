@@ -730,6 +730,68 @@ pub fn apply(
     Ok(())
 }
 
+/// The keys the owner of the arena `name` set in `section` (compared
+/// without regard to ASCII case), in the order they set them; none when the
+/// arena has no folder.
+pub fn section_keys(zone: &Zone, name: &str, section: &str) -> Vec<String> {
+    let Some((dir, _)) = place(zone, name) else {
+        return Vec::new();
+    };
+    load(&dir)
+        .settings
+        .into_iter()
+        .filter(|(s, _, _)| s.eq_ignore_ascii_case(section))
+        .map(|(_, k, _)| k)
+        .collect()
+}
+
+/// Files to write: each path with its new bytes.
+pub type FileWrites = Vec<(PathBuf, Vec<u8>)>;
+
+/// What the owner of the arena `name` set in `section` (compared without
+/// regard to ASCII case), taken out: the new bytes of `owner.json` and
+/// `owner.conf`, for the caller to write in its own transaction, and the
+/// keys taken out. `None` when the arena has no folder or its owner set
+/// nothing in the section.
+///
+/// zone-link 0.27.0, Applying: an op that adds a module to an arena clears
+/// the module's section first, the owner's values with the rest of the
+/// arena's own configuration, so the module only reads what its installer
+/// wrote.
+pub fn without_section(
+    zone: &mut Zone,
+    name: &str,
+    section: &str,
+) -> Result<Option<(FileWrites, Vec<String>)>, String> {
+    let Some((dir, base)) = place(zone, name) else {
+        return Ok(None);
+    };
+    let old = load(&dir);
+    let (gone, kept): (Vec<_>, Vec<_>) = old
+        .settings
+        .iter()
+        .cloned()
+        .partition(|(s, _, _)| s.eq_ignore_ascii_case(section));
+    if gone.is_empty() {
+        return Ok(None);
+    }
+    let st = OwnerState {
+        settings: kept,
+        ..old.clone()
+    };
+    let cfg = zone.cfg.open_arena(&base).map_err(|e| e.to_string())?;
+    let text = conf_text(&st, &cfg, &old);
+    let json = serde_json::to_vec_pretty(&st).map_err(|e| e.to_string())?;
+    let keys = gone.into_iter().map(|(_, k, _)| k).collect();
+    Ok(Some((
+        vec![
+            (dir.join(STATE), json),
+            (dir.join(CONF), crate::config::to_latin1(&text)),
+        ],
+        keys,
+    )))
+}
+
 /// Writes `owner.json` and `owner.conf` for `st` and has the zone read the
 /// arena's configuration again.
 fn write_state(
@@ -887,6 +949,14 @@ impl OwnerWorld for Live<'_> {
             .iter()
             .map(|(r, st)| crate::modules::zonelink::features::owner_entry(r, arena, st))
             .collect()
+    }
+    fn owner_files_held(&mut self, arena: &str) -> bool {
+        let Some(dir) = arena_dir(self.w.zone, arena) else {
+            return false;
+        };
+        [STATE, CONF]
+            .iter()
+            .any(|f| crate::modules::features::ops::journal_holds(self.w.zone, &dir.join(f)))
     }
     fn owner_values(&mut self, arena: &str) -> Vec<(String, String, String)> {
         arena_dir(self.w.zone, arena)

@@ -44,8 +44,9 @@
 #                              their arenas' settings, scripts and timers from a site
 #   [Arenas] OwnerScripts      on: owner scripts run (?ownerscripts off stops them
 #                              until a restart; set this to off to keep them off)
-#   [Arenas] OwnerSettings     a short list to try: Ship1:InitialSpeed, Flag:FlagDropOnDeath,
-#                              Soccer:Mode (not `all` until oss-server#714)
+#   [Arenas] OwnerSettings     all: every setting that is not locked, with a few typed
+#                              entries first: Ship1:InitialSpeed, Flag:FlagDropOnDeath,
+#                              Soccer:Mode
 # and it loads the arenaown module (in conf/modules.conf), which owner settings,
 # scripts and timers need;
 # and, with --ship-visual, in arenas/(default)/arena.conf:
@@ -176,7 +177,7 @@ set_key "$conf" WebStatus ChatBridge 1
 # docs/test-zone.md); a real zone chooses its own
 set_key "$conf" Arenas OwnerWrites "settings, scripts, timers"
 set_key "$conf" Arenas OwnerScripts on
-set_key "$conf" Arenas OwnerSettings "Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+set_key "$conf" Arenas OwnerSettings "all, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
 modules=$zone/conf/modules.conf
 [ -f "$modules" ] || die "oss-server --init-zone wrote no $modules"
 grep -qx 'webstatus' "$modules" || printf '\n;; prepare-zone.sh: the browser page reads this at /play/api/\nwebstatus\n' >>"$modules"

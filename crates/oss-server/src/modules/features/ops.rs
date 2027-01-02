@@ -1314,6 +1314,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -1636,6 +1637,7 @@ pub fn update(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -1969,6 +1971,7 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(
         zone,
@@ -2059,6 +2062,7 @@ pub fn remove(zone: &mut Zone, who: Who, req: Remove, done: Done<bool>) {
         to: None,
         sha256: Some(installed.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let module = installed.module.clone();
     let delete = req.delete_data;
@@ -2767,6 +2771,7 @@ pub fn owner_install(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -2931,6 +2936,7 @@ pub fn owner_set(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(
         zone,
@@ -3155,6 +3161,7 @@ pub fn owner_graphics(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(
         zone,
@@ -3243,6 +3250,7 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         to: None,
         sha256: Some(installed.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(zone, p, tx, plan, done);
 }
@@ -3402,6 +3410,19 @@ struct Tx {
     /// succeeds: each store's arena base name, pack and changed `look.`
     /// keys.
     looks: Vec<(String, String, Vec<String>)>,
+    /// The module sections it clears (zone-link 0.27.0), logged when it
+    /// succeeds.
+    cleared: Vec<Cleared>,
+}
+
+/// A module's section cleared in an arena the op adds the module to
+/// (zone-link 0.27.0, Applying): the keys the arena's own configuration
+/// held there, and those its owner had set.
+struct Cleared {
+    arena: String,
+    module: String,
+    own: Vec<String>,
+    owner: Vec<String>,
 }
 
 /// What an op will change.
@@ -3965,6 +3986,22 @@ pub fn graphics_by_base(zone: &Zone) -> BTreeMap<String, Vec<PathBuf>> {
 /// still be rolled back.
 pub fn op_under_way(zone: &Zone) -> bool {
     zone.res.get::<Store>().is_some() && paths(zone).journal().exists()
+}
+
+/// Whether a feature op under way (or one a crash left, not rolled back
+/// yet) holds `file` in its journal: a rollback would put the file back as
+/// it was before the op, so nothing else may write it meanwhile. An op
+/// that clears a module's section holds the arena owner's files
+/// (zone-link 0.27.0, Applying). A journal written only in part holds
+/// nothing: its op changed nothing.
+pub fn journal_holds(zone: &Zone, file: &Path) -> bool {
+    if !op_under_way(zone) {
+        return false;
+    }
+    match store::read_journal(&paths(zone)) {
+        store::Found::Whole(j) => j.snapshot.iter().any(|s| s.path == file),
+        store::Found::Partial | store::Found::None => false,
+    }
 }
 
 /// `file_too_large` (0.45.0): the first arena, in name order, where a
@@ -4575,9 +4612,21 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     let before = last_errors(zone, plan.module.as_deref());
     const STAGE: Option<&str> = Some("installing");
     stage(zone, "installing");
+    let clears = store::read_records(&p)
+        .map_err(|e| e.to_string())
+        .and_then(|old| {
+            let added = added_modules(zone, &p, &old, &plan.records);
+            section_clears(zone, &p, &added, &plan.edits)
+        });
+    let (edits, owner_writes, cleared) = match clears {
+        Ok(v) => v,
+        Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
+    };
+    tx.cleared = cleared;
     let prepared = (|| {
-        let mut writes = render(zone, &p, &plan.records, &plan.edits, plan.unpack.as_ref())?;
+        let mut writes = render(zone, &p, &plan.records, &edits, plan.unpack.as_ref())?;
         writes.extend(plan.archive.as_ref().and_then(|a| a.signature.clone()));
+        writes.extend(owner_writes.into_iter().map(|(path, b)| (path, Some(b))));
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
@@ -4610,7 +4659,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
                 .map(|(d, _)| d.clone())
                 // a new arena file's folder (a zone pack's look values)
                 .chain(
-                    plan.edits
+                    edits
                         .keys()
                         .filter_map(|f| f.parent())
                         .filter(|d| !d.exists())
@@ -4874,6 +4923,20 @@ fn look_writes(
 }
 
 fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish: Done<()>) {
+    // the arenas that lost keys to a module added there (zone-link 0.27.0):
+    // an operator who wants a key a member of staff wrote sets it again
+    for c in &tx.cleared {
+        tracing::warn!(
+            target: "features",
+            op = tx.op,
+            feature = %tx.id,
+            arena = %c.arena,
+            module = %c.module,
+            keys = %c.own.join(","),
+            owner_keys = %c.owner.join(","),
+            "the module's section was cleared in the arena it was added to"
+        );
+    }
     // the record of every accepted look write (zone-link 0.18.0)
     for (arena, pack, keys) in &tx.looks {
         tracing::info!(
@@ -5101,6 +5164,111 @@ fn look_file(p: &Paths, target: &str) -> PathBuf {
     } else {
         arena_conf(p, &crate::arena::basename(target))
     }
+}
+
+/// The (arena, module) pairs an op adds (zone-link 0.27.0, Applying): a
+/// module runs in an arena after it that it did not run in before. A
+/// feature runs its module in its arenas, or for scope `"zone"` in every
+/// arena that scope covers now, the public arenas' `(public)` included
+/// when it has a configuration of its own (the other template folders are
+/// not arenas).
+fn added_modules(
+    zone: &Zone,
+    p: &Paths,
+    old: &Records,
+    new: &Records,
+) -> BTreeSet<(String, String)> {
+    let mut covered: Vec<String> = arenas_of(zone, p, &Scope::Zone)
+        .into_iter()
+        .filter(|a| !a.starts_with('('))
+        .collect();
+    let public = crate::arena::PUBLIC_BASENAME;
+    if arena_conf(p, public).is_file() {
+        covered.push(public.to_owned());
+    }
+    let runs = |records: &Records| -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        for r in records.values() {
+            let Some(m) = &r.module else { continue };
+            let arenas = if r.scope == "zone" {
+                &covered
+            } else {
+                &r.arenas
+            };
+            for a in arenas
+                .iter()
+                .filter(|a| !a.starts_with('(') || a.as_str() == public)
+            {
+                out.insert((a.clone(), m.clone()));
+            }
+        }
+        out
+    };
+    let before = runs(old);
+    runs(new)
+        .into_iter()
+        .filter(|pair| !before.contains(pair))
+        .collect()
+}
+
+/// What clearing the module's section in each arena of `added` changes
+/// (zone-link 0.27.0, Applying): `edits` with each arena file's own text
+/// cleared of the section, the writes of the arena owner's values without
+/// it, and what was taken out. An arena is cleared in the folder it reads
+/// its configuration from, a public arena's in `(public)`, each folder
+/// once. The store's block is left alone: the op's own settings for the
+/// module are written there.
+fn section_clears(
+    zone: &mut Zone,
+    p: &Paths,
+    added: &BTreeSet<(String, String)>,
+    edits: &Edits,
+) -> Result<
+    (
+        Edits,
+        crate::modules::arenaown::owner::FileWrites,
+        Vec<Cleared>,
+    ),
+    String,
+> {
+    let mut edits = edits.clone();
+    let mut owner_writes = Vec::new();
+    let mut cleared = Vec::new();
+    let folders: BTreeSet<(String, String)> = added
+        .iter()
+        .map(|(arena, module)| {
+            let base = crate::modules::arenaown::owner::folder_base(zone, arena)
+                .unwrap_or_else(|| crate::modules::arenaown::owner::base_of(arena));
+            (base, module.clone())
+        })
+        .collect();
+    for (arena, module) in &folders {
+        let path = arena_conf(p, arena);
+        let mut own = Vec::new();
+        if path.is_file() || edits.contains_key(&path) {
+            let (text, keys) = conf::clear_section(&own_text(&path, &edits), module);
+            if !keys.is_empty() {
+                edits.insert(path, text);
+                own = keys;
+            }
+        }
+        let mut owner = Vec::new();
+        if let Some((writes, keys)) =
+            crate::modules::arenaown::owner::without_section(zone, arena, module)?
+        {
+            owner_writes.extend(writes);
+            owner = keys;
+        }
+        if !own.is_empty() || !owner.is_empty() {
+            cleared.push(Cleared {
+                arena: arena.clone(),
+                module: module.clone(),
+                own,
+                owner,
+            });
+        }
+    }
+    Ok((edits, owner_writes, cleared))
 }
 
 /// A config file's own text, without the store's block: `edits`' when it
@@ -5548,6 +5716,7 @@ pub fn set_arena_zone_pack(
         to: Some(c.zp.version.clone()),
         sha256: Some(c.zp.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let (id, arena, changes) = (c.zp.pack_id, req.arena, c.changes);
     apply(
@@ -5689,6 +5858,7 @@ pub fn configure_zone_pack(
         to: Some(zp.version.clone()),
         sha256: Some(zp.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let id = zp.pack_id;
     apply(
