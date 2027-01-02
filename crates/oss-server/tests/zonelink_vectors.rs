@@ -1151,11 +1151,12 @@ fn script_states_follow_the_record_and_the_running_arena() {
 }
 
 /// zone-link 0.27.0, owner scripts: the script ops' `answer` cases,
-/// `transfer_arena`'s, and those of `OwnerSettings = all` (its
-/// `set_arena_settings` and `arena_content` ones). Not here: the
-/// `owner_script` cases, which run scripts, the two feature cases, whose
-/// op clears a module's section first (oss-server#714),
-/// `get_settings`' (#710), and `oall-setting-text`, which expects
+/// `transfer_arena`'s, those of `OwnerSettings = all` (its
+/// `set_arena_settings` and `arena_content` ones), and `get_settings`'
+/// (keys named for a password, a secret or a token left out). Not here:
+/// the `owner_script` cases, which run scripts, the two feature cases,
+/// whose op clears a module's section first (oss-server#714), and
+/// `oall-setting-text`, which expects
 /// `forbidden` for a key outside the owner settings alphabet where the
 /// spec's text says `bad_request` (subspace-extensions#520;
 /// `locked_settings_stay_refused` in owner_settings_all checks a locked
@@ -1173,6 +1174,8 @@ fn owner_script_vectors() {
             owner_answer(i)
         } else if op == "transfer_arena" {
             transfer_answer(i)
+        } else if op == "get_settings" {
+            zone_answer(i)
         } else if (op == "set_arena_settings" || op == "arena_content")
             && c["id"] != "oall-setting-text"
         {
@@ -1196,7 +1199,7 @@ fn owner_script_vectors() {
         failed.len(),
         failed.join("\n")
     );
-    assert_eq!(ran, 62 + 1 + 28);
+    assert_eq!(ran, 62 + 1 + 28 + 1);
 }
 
 #[test]
@@ -1206,36 +1209,41 @@ fn answer_vectors() {
     assert_eq!(cases.len(), 29 + 6);
     // the cases that model a features store run in zonelink_features_vectors
     for c in cases.iter().filter(|c| c["input"].get("server").is_none()) {
-        let i = &c["input"];
-        let software: Software =
-            serde_json::from_value(i["zone"]["software"].clone()).expect("software");
-        let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
-        let Frame::Req {
-            id,
-            op,
-            binding,
-            args,
-        } = proto::parse_frame(&i["request"].to_string(), proto::MAX_FRAME).expect("req")
-        else {
-            panic!("not a req");
-        };
-        let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
-        let mut res = ops::answer(
-            &mut Model(i),
-            &software,
-            &scopes,
-            in_flight,
-            &id,
-            &op,
-            &binding,
-            &args,
-        );
-        // the harness blanks free-text messages (spec: harness operations)
-        if let Frame::Res { error: Some(e), .. } = &mut res {
-            e.message.clear();
-        }
-        check(c, Ok(serde_json::to_value(res).expect("value")));
+        check(c, Ok(zone_answer(&c["input"])));
     }
+}
+
+/// The `res` frame of an `answer` case the zone's own ops answer
+/// (`ops::answer`, with the case's zone as its view).
+fn zone_answer(i: &Value) -> Value {
+    let software: Software =
+        serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+    let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+    let Frame::Req {
+        id,
+        op,
+        binding,
+        args,
+    } = proto::parse_frame(&i["request"].to_string(), proto::MAX_FRAME).expect("req")
+    else {
+        panic!("not a req");
+    };
+    let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
+    let mut res = ops::answer(
+        &mut Model(i),
+        &software,
+        &scopes,
+        in_flight,
+        &id,
+        &op,
+        &binding,
+        &args,
+    );
+    // the harness blanks free-text messages (spec: harness operations)
+    if let Frame::Res { error: Some(e), .. } = &mut res {
+        e.message.clear();
+    }
+    serde_json::to_value(res).expect("value")
 }
 
 fn req(i: &Value) -> (String, String, String, serde_json::Map<String, Value>) {

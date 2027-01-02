@@ -199,7 +199,9 @@ pub fn arena_name(s: &str) -> Option<String> {
     super::arenas::arena_name(s)
 }
 
-/// Settings never sent (nor, later, written).
+/// Settings never sent (nor, later, written). Keys named for a password,
+/// a secret or a token are denied too, in any section, though this
+/// function doesn't check them: see [`secret_key`].
 pub fn denied(section: &str, key: &str) -> bool {
     section.eq_ignore_ascii_case("modules")
         || (section.eq_ignore_ascii_case("general")
@@ -207,6 +209,17 @@ pub fn denied(section: &str, key: &str) -> bool {
                 .iter()
                 .any(|k| key.eq_ignore_ascii_case(k)))
         || (section.eq_ignore_ascii_case("misc") && key.eq_ignore_ascii_case("levelfiles"))
+}
+
+/// Whether `key` holds `password`, `passwd`, `secret` or `token`, in any
+/// case: a denied setting in any section (zone-link 0.27.0, "Locked
+/// settings"), so never sent by `get_settings` and never an owner setting.
+/// Only the key counts: a section named for one of the words is sent.
+pub fn secret_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["password", "passwd", "secret", "token"]
+        .iter()
+        .any(|w| key.contains(w))
 }
 
 fn file_info(name: &str, data: &[u8]) -> Value {
@@ -355,7 +368,7 @@ pub fn answer(
             let mut s: Vec<_> = view
                 .settings(&arena)
                 .into_iter()
-                .filter(|(sec, key, _)| !denied(sec, key))
+                .filter(|(sec, key, _)| !denied(sec, key) && !secret_key(key))
                 .collect();
             s.sort_by_cached_key(|(sec, key, _)| {
                 (sec.to_ascii_lowercase(), key.to_ascii_lowercase())
