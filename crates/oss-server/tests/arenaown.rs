@@ -23,7 +23,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::zonelink::arenas::{Event, MAX_CATCH_UP};
 use oss_server::modules::zonelink::proto::Frame;
 use oss_server::net::Loopback;
-use oss_server::player::{ClientKind, PlayerId};
+use oss_server::player::{ClientKind, PlayerId, PlayerStatus};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
@@ -251,6 +251,44 @@ impl T {
         for _ in 0..30 {
             self.tick();
         }
+    }
+
+    /// Sends `p` to `arena` and stops partway in: once the arena has run
+    /// its pre-enter check on them, before they are playing there.
+    fn enter_partway(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        for _ in 0..100 {
+            self.tick();
+            let entering = self.zone.players.get(p).is_some_and(|x| {
+                matches!(
+                    x.status,
+                    PlayerStatus::WaitArenaSync1 | PlayerStatus::ArenaRespAndCbs
+                )
+            });
+            if entering {
+                assert_eq!(self.arena_of(p).as_deref(), Some(arena));
+                return;
+            }
+        }
+        panic!("{arena} was never entered");
+    }
+
+    /// Whether `p` is playing in an arena: done entering it.
+    fn playing(&self, p: PlayerId) -> bool {
+        self.zone
+            .players
+            .get(p)
+            .is_some_and(|x| x.status == PlayerStatus::Playing)
     }
 
     /// The chat texts sent to `p` since last asked.
@@ -647,6 +685,141 @@ fn without_the_discard_switch_only_staff_archive() {
         t.ok("b_op", "archive_arena", json!({"name": "duel"}))["arena"]["state"],
         "archived"
     );
+}
+
+/// #706: a player partway into an arena, past its pre-enter check and not
+/// yet playing, counts as in it: archiving it without `move_players` is
+/// `occupied`. With `move_players` the arena is archived and they end up in
+/// the default arena, told it closed, not in the archived arena.
+#[test]
+fn a_player_entering_an_archived_arena_is_counted_and_sent_out() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    assert_eq!(
+        t.err("b_op", "archive_arena", json!({"name": "duel"}))["code"],
+        "occupied",
+        "entering counts"
+    );
+    t.ok(
+        "b_op",
+        "archive_arena",
+        json!({"name": "duel", "move_players": true}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "not in duel");
+    assert!(t.playing(bob), "in the default arena");
+    assert!(
+        t.texts(bob).iter().any(|s| s.contains("duel has closed")),
+        "told it closed"
+    );
+}
+
+/// #706: suspending an arena sends out a player partway into it too.
+#[test]
+fn a_player_entering_a_suspended_arena_is_sent_out() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "not in duel");
+    assert!(t.playing(bob), "in the default arena");
+    assert!(
+        t.texts(bob).iter().any(|s| s.contains("duel has closed")),
+        "told it closed"
+    );
+}
+
+/// #706: a player who finishes entering a suspended arena and disconnects
+/// before the next tick, when they would be sent out, is simply gone: the
+/// zone moves no one, and the arena is left empty.
+#[test]
+fn a_player_who_leaves_before_being_sent_out_is_left_alone() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    for _ in 0..10 {
+        if t.playing(bob) {
+            break;
+        }
+        t.tick();
+    }
+    assert!(t.playing(bob), "in duel until the next tick");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+    t.texts(bob);
+    core_mod::kick(&mut t.zone, bob);
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert!(!t.playing(bob), "gone, not sent anywhere");
+    assert!(
+        !t.texts(bob).iter().any(|s| s.contains("has closed")),
+        "told nothing after leaving"
+    );
+    let duel: Vec<_> = t
+        .zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename == "duel")
+        .map(|a| a.id)
+        .collect();
+    assert!(
+        duel.iter()
+            .all(|&a| t.zone.players.in_arena(a).next().is_none()),
+        "duel is empty"
+    );
+}
+
+/// #706: a player who has asked for an arena and is on their way in counts
+/// as in it, and is kept out once it is archived.
+#[test]
+fn a_player_on_the_way_in_counts_and_is_kept_out() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 8,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: c2s::arena_type::NAMED,
+        arena: FixedStr::new(b"duel"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    t.zone.handle_packet(bob, &buf);
+    assert_eq!(
+        t.err("b_op", "archive_arena", json!({"name": "duel"}))["code"],
+        "occupied",
+        "on the way in counts"
+    );
+    t.ok(
+        "b_op",
+        "archive_arena",
+        json!({"name": "duel", "move_players": true}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_ne!(t.arena_of(bob).as_deref(), Some("duel"), "kept out");
+    assert!(t.playing(bob), "in another arena");
 }
 
 #[test]
