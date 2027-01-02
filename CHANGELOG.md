@@ -54,8 +54,9 @@ notes on GitHub cover what is listed under its version here.
   owner can add it to another arena. An owner's settings write that
   began while the section was open and comes to its turn after the op is
   refused (`forbidden`), as it would be if it began then. A module named
-  in an owned arena by hand starts with a warning naming any keys its owner wrote into its section
-  (a way for staff to clear them is oss-server#725). An update that
+  in an owned arena by hand starts with a warning naming any keys its
+  owner wrote into its section (a way for staff to clear them is
+  oss-server#725). An update that
   keeps its module, `configure_feature` and `set_arena_feature_settings`
   clear nothing. The test-zone kit now writes `OwnerSettings = all`,
   followed by its three typed entries.
@@ -417,6 +418,15 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **An owned arena's level files always fit the line the zone reads**
+  (oss-server#715). `owner.conf` lists the arena's own level files and its
+  owner's on one line, and the zone reads a line only up to 4,095 bytes.
+  An `add_arena_file` whose file wouldn't fit on it with the others is now
+  refused as the `files` limit (`limit_reached`), as the write begins and
+  again in its turn; an owner file kept from before that no longer fits is
+  left out of `owner.conf`, with a warning. docs/arenaown.md gives the real
+  limit under `FilesMax`: about 94 files with the longest names, more with
+  shorter ones.
 - **Arena settings an owner may write read sensibly at any value**
   (oss-server#719). With `OwnerSettings = all` an arena's owner can write
   any unlocked setting, so each reader now gives a sensible result for any

@@ -4227,7 +4227,7 @@ fn render(
     edits: &Edits,
     unpack: Option<&Unpack>,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
-    let mut out = render_conf(zone, p, records, edits)?;
+    let mut out = render_conf(zone, p, records, edits, true)?;
     // the graphics files (zone-link 0.29.0): rebuilt in the transaction
     // of every change to a feature's pictures in an arena, removed with it
     let old = store::read_records(p)?;
@@ -4240,15 +4240,18 @@ fn render(
     Ok(out)
 }
 
-/// [`render`]'s config files and the stores' files, without the graphics
-/// files or the records file: what the zone's configuration will read once
-/// an op's writes are made. Builds no pictures; a pack settings file it
-/// can't read is logged, as [`render`] logs it.
+/// [`render`]'s config files, and with `stores` the stores' files, without
+/// the graphics files or the records file: what the zone's configuration
+/// will read once an op's writes are made. Builds no pictures. Only the
+/// stores' files read pack settings files, so without `stores` nothing is
+/// logged for one that can't be read, and an op that renders twice logs it
+/// once.
 fn render_conf(
     zone: &Zone,
     p: &Paths,
     records: &Records,
     edits: &Edits,
+    stores: bool,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let src = zone.cfg.source();
     let strip = Stripped(src);
@@ -4425,7 +4428,9 @@ fn render_conf(
             push(path.clone(), Vec::new())?;
         }
     }
-    out.extend(store_writes(zone, p, records, edits)?);
+    if stores {
+        out.extend(store_writes(zone, p, records, edits)?);
+    }
     Ok(out)
 }
 
@@ -5355,7 +5360,9 @@ fn added_modules(
     let next = Rendered {
         inner: now,
         root: &p.root,
-        files: render_conf(zone, p, new, edits)
+        // the arenas' own configuration is all `runs_in` reads: the pack
+        // settings stores are left to `render`, which logs their faults
+        files: render_conf(zone, p, new, edits, false)
             .map_err(|e| e.to_string())?
             .into_iter()
             .collect(),
