@@ -58,6 +58,16 @@ fn write(dir: &std::path::Path, p: &str, data: &[u8]) {
     std::fs::write(p, data).expect("write");
 }
 
+/// Whether `p` has been disconnected, or is on the way out of the zone.
+fn gone(t: &T, p: PlayerId) -> bool {
+    t.zone.players.get(p).is_none_or(|x| {
+        matches!(
+            x.status,
+            PlayerStatus::LeavingZone | PlayerStatus::WaitGlobalSync2 | PlayerStatus::TimeWait
+        )
+    })
+}
+
 fn zone_dir(arenas: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("arenaown-{}-{n}", std::process::id()));
@@ -1663,10 +1673,12 @@ fn the_packs_refusal_with_nowhere_to_stay_disconnects_once() {
 }
 
 /// #729, #732: the same for `arenaperm`: with the invite-only arena the only
-/// other one running, a player without the public arenas' capability stays
-/// where they were sent, as in ASSS, and is not sent into it and back.
+/// other one running, a player without the public arenas' capability is
+/// neither sent into it and back, nor left in the public arena: the arena
+/// `arenaperm` would have sent them to is one another rule refuses them, so
+/// they are told and disconnected.
 #[test]
-fn arenaperm_with_nowhere_to_stay_leaves_the_player_where_they_were_sent() {
+fn arenaperm_with_nowhere_to_stay_disconnects_the_player() {
     let mut t = T::new(CONTROLS);
     t.public_needs_cap();
     t.request("b_alice", "duel");
@@ -1679,14 +1691,61 @@ fn arenaperm_with_nowhere_to_stay_leaves_the_player_where_they_were_sent() {
     );
     let bob = t.join("Bob", "0");
     for _ in 0..100 {
+        assert!(!t.playing(bob) || t.arena_of(bob).is_none(), "never plays");
         t.tick();
     }
-    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "left where sent");
-    assert!(t.playing(bob));
+    assert!(gone(&t, bob), "disconnected");
     let texts = t.texts(bob);
     assert!(
         !texts.iter().any(|m| m.contains("invite only")),
         "never sent into duel: {texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|m| m.contains("no other arena you may join"))
+            .count(),
+        1,
+        "told once: {texts:?}"
+    );
+}
+
+/// #732 review: with `arenaperm` and `extension` both running, a player
+/// without a staff arena's capability, whose only other arena requires a
+/// pack their client can't take, never plays in the staff arena: they are
+/// told and disconnected.
+#[test]
+fn a_player_without_the_capability_never_plays_in_the_staff_arena() {
+    let mut t = T::new(CONTROLS);
+    write(
+        &t.dir,
+        "arenas/staff/arena.conf",
+        b"[Lua]\nModules =\n[General]\nNeedCap = zonelink_arenas\n",
+    );
+    write(&t.dir, "arenas/(public)/arena.conf", b"[Lua]\nModules =\n");
+    oss_server::module::insert(&mut t.zone, "arenaperm").expect("load arenaperm");
+    oss_server::module::insert(&mut t.zone, "extension").expect("load extension");
+    let op = t.join("Zone Op", "0");
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"));
+    t.public_packs_conf();
+    oss_server::modules::arenaman::reload_config(&mut t.zone);
+    let bob = t.join("Bob", "staff");
+    for _ in 0..100 {
+        assert!(
+            !(t.playing(bob) && t.arena_of(bob).as_deref() == Some("staff")),
+            "never plays in staff"
+        );
+        t.tick();
+    }
+    assert!(gone(&t, bob), "disconnected");
+    let texts = t.texts(bob);
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|m| m.contains("no other arena you may join"))
+            .count(),
+        1,
+        "told once: {texts:?}"
     );
 }
 
