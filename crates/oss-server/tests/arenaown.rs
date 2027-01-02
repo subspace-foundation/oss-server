@@ -138,6 +138,23 @@ impl T {
         }
     }
 
+    /// Loads `arenaperm` and makes the public arenas need `zonelink_arenas`,
+    /// a capability only the zone's staff (Zone Op) have.
+    fn public_needs_cap(&mut self) {
+        self.public_cap_conf();
+        oss_server::module::insert(&mut self.zone, "arenaperm").expect("load arenaperm");
+    }
+
+    /// Only the setting of [`T::public_needs_cap`]: it takes effect for
+    /// public arenas made after it, where `arenaperm` runs.
+    fn public_cap_conf(&mut self) {
+        write(
+            &self.dir,
+            "arenas/(public)/arena.conf",
+            b"[Lua]\nModules =\n[General]\nNeedCap = zonelink_arenas\n",
+        );
+    }
+
     /// An arena op from a binding: the `res` as JSON, and its events.
     fn op(&mut self, binding: &str, op: &str, args: Value) -> (Value, Vec<Event>) {
         self.n += 1;
@@ -1397,7 +1414,10 @@ fn an_uninvited_player_with_nowhere_to_go_is_disconnected_not_bounced() {
         .iter()
         .filter(|m| m.contains("invite only"))
         .count();
-    assert!(told <= 2, "told once or twice, not over and over: {told}");
+    assert!(
+        (1..=2).contains(&told),
+        "told once or twice, not over and over: {told}"
+    );
 }
 
 /// #724 review: the same, with an open arena running too: the uninvited
@@ -1453,6 +1473,95 @@ fn a_player_sent_out_uninvited_settles_where_they_may_be() {
         t.tick();
     }
     assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "settled");
+    assert!(t.playing(bob));
+}
+
+/// #729: `arenaperm` sends a player without the public arenas' capability
+/// only to an arena `arenaown` lets them stay in: not to an invite-only
+/// arena they are not invited to, which would send them back to `0`, and
+/// round again.
+#[test]
+fn arenaperm_sends_a_player_only_where_arenaown_lets_them_stay() {
+    let mut t = T::new(CONTROLS);
+    t.public_needs_cap();
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+    let bob = t.join("Bob", "0");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "settled");
+    assert!(t.playing(bob));
+    let told = t
+        .texts(bob)
+        .iter()
+        .filter(|m| m.contains("invite only"))
+        .count();
+    assert_eq!(told, 0, "never sent into duel");
+}
+
+/// #729: a player kept out of an invite-only arena is not sent to a public
+/// arena whose `General:NeedCap` they lack, where `arenaperm` runs: they go
+/// to an arena both modules let them stay in.
+#[test]
+fn a_player_kept_out_is_not_sent_where_arenaperm_refuses_them() {
+    let mut t = T::new(CONTROLS);
+    t.public_needs_cap();
+    let op = t.join("Zone Op", "0");
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"), "has the capability");
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+    let bob = t.join("Bob", "duel");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "not 0");
+    assert!(t.playing(bob));
+}
+
+/// #729: the way back, for a player kept out of an invite-only arena, is
+/// not to their last arena when `arenaperm` no longer lets them in there
+/// (here it was loaded after they entered it).
+#[test]
+fn the_way_back_is_not_to_an_arena_arenaperm_refuses_them() {
+    let mut t = T::new(CONTROLS);
+    t.public_cap_conf();
+    let op = t.join("Zone Op", "0");
+    let bob = t.join("Bob", "0");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "before arenaperm");
+    oss_server::module::insert(&mut t.zone, "arenaperm").expect("load arenaperm");
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+    t.go(bob, "duel");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(op).as_deref(), Some("0"), "0 still running");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "not back to 0");
     assert!(t.playing(bob));
 }
 

@@ -417,6 +417,12 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A player refused an arena is sent only where they may stay**
+  (oss-server#729). Where both `arenaperm` and arena ownership run, a
+  player kept out by one is no longer sent to an arena the other refuses
+  them: not to an invite-only arena they are not invited to, and not to an
+  arena whose `General:NeedCap` they lack. Before, such a player could be
+  sent back and forth between two arenas without end.
 - **A player entering an arena as it becomes invite only ends up outside
   it** (oss-server#724). When an arena becomes invite only, or a player is
   taken off its invite list, one who was partway into it, past the check
