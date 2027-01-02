@@ -437,3 +437,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `zone_info` case from before 0.41.0 is compared without the two ops in
   `ops`; `tests/zonelink_vectors.rs` (`zone_info_offers_the_zone_pack_ops_and_look`)
   checks where the zone lists them, and `look` in `owner_writes`.
+- `zone-link/arena-discard.json` (copied at commit
+  `cd6c2d54065b45a2d692433c7cfe2f965a81b7b2`, zone-link 0.40.0): an arena's
+  owner discarding their own arena where `OwnerControls` has `discard`,
+  `archive_arena`'s `move_players`, and the rate of an owner's discard and
+  revive, which `oss_server::modules::zonelink::{arenas, controls}`
+  implement. `tests/zonelink_vectors.rs` (`arena_discard_vectors`) runs
+  every case and checks the count.

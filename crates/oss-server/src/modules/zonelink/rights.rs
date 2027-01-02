@@ -308,7 +308,8 @@ pub struct Switches {
     /// `[Arenas] OwnerWrites`: `settings`, `map`, `files`, `pack`, `npcs`,
     /// `bots`, `scripts`.
     pub writes: BTreeSet<String>,
-    /// `[Arenas] OwnerControls`: `restart`, `messages`, `privacy`.
+    /// `[Arenas] OwnerControls`: `restart`, `messages`, `privacy`, and
+    /// since zone-link 0.40.0 `discard`.
     pub controls: BTreeSet<String>,
     /// `OwnerScripts` is `on` (see [`Switches::scripts_on`]).
     pub scripts: bool,
@@ -505,6 +506,15 @@ pub fn may_caps(
     };
     let v = match op {
         o if OPEN_OPS.contains(&o) || o == "list_arenas" => Verdict::Allowed,
+        // since 0.40.0 the owner of a record that isn't declined, where
+        // OwnerControls has discard (switches_allow); before the staff ops
+        "archive_arena" => Verdict::of(
+            staff
+                || book
+                    .records
+                    .get(&arena)
+                    .is_some_and(|rec| rec.owner == player && rec.state != State::Declined),
+        ),
         o if STAFF_OPS.contains(&o) => Verdict::of(staff),
         o if FEATURE_READS.contains(&o) => Verdict::of(features || r.zone_has(player, CAP_ZONE)),
         "configure_zone_pack" => Verdict::of(features),
@@ -609,6 +619,8 @@ pub fn switches_allow(
         "restart_arena" | "cancel_restart" => control("restart"),
         "set_arena_messages" => control("messages"),
         "set_arena_privacy" => control("privacy"),
+        // the owner's discard; staff archive whatever OwnerControls holds
+        "archive_arena" => control("discard") || r.zone_has(player, CAP_ARENAS),
         "set_bots" => {
             write("bots") || r.zone_has(player, CAP_ARENAS) || r.zone_has(player, "arena_bots")
         }
@@ -711,4 +723,79 @@ pub fn rights<R: Rights + ?Sized>(r: &mut R, book: &Book, player: &str) -> Value
         "zone": { "group": zone, "level": zone_level.name(), "capabilities": zone_caps },
         "arenas": arenas,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::zonelink::arenas::Record;
+
+    /// Groups as a test gives them: `zonelink_arenas` zone-wide for the
+    /// names in `staff`, nothing else.
+    struct Staff(&'static [&'static str]);
+
+    impl Caps for Staff {
+        fn zone_has(&mut self, player: &str, cap: &str) -> bool {
+            cap == CAP_ARENAS && self.0.contains(&player)
+        }
+        fn arena_has(&mut self, _player: &str, _arena: &str, _cap: &str) -> bool {
+            false
+        }
+        fn arena_exists(&mut self, _arena: &str) -> bool {
+            true
+        }
+    }
+
+    fn book(owner: &str, state: &str) -> Book {
+        let r: Record = serde_json::from_value(json!({
+            "name": "skyhall", "owner": owner, "state": state,
+            "template": "default", "pitch": "Open sky.", "reason": null,
+        }))
+        .expect("record");
+        let mut b = Book::default();
+        b.records.insert(r.name.clone(), r);
+        b
+    }
+
+    fn switches(controls: &str) -> Switches {
+        Switches {
+            controls: words(controls),
+            ..Switches::default()
+        }
+    }
+
+    fn archive(b: &Book, sw: &Switches, player: &str) -> Verdict {
+        let mut args = Map::new();
+        args.insert("name".into(), "skyhall".into());
+        may(
+            &mut Staff(&["zone mod"]),
+            b,
+            sw,
+            "archive_arena",
+            &args,
+            player,
+        )
+        .expect("known op")
+    }
+
+    /// zone-link 0.40.0, Who may use the arena ops: the owner of a record
+    /// that isn't declined may archive it where OwnerControls has discard;
+    /// staff may whatever it holds; no one else.
+    #[test]
+    fn the_owner_discards_where_the_zone_allows_it() {
+        let on = switches("privacy, discard");
+        let off = switches("privacy, restart, messages");
+        let active = book("nova pilot", "active");
+        assert_eq!(archive(&active, &on, "nova pilot"), Verdict::Allowed);
+        assert_eq!(archive(&active, &off, "nova pilot"), Verdict::Forbidden);
+        assert_eq!(archive(&active, &on, "gale runner"), Verdict::Forbidden);
+        assert_eq!(archive(&active, &off, "zone mod"), Verdict::Allowed);
+        // the state is checked after: wrong_state, not forbidden
+        let suspended = book("nova pilot", "suspended");
+        assert_eq!(archive(&suspended, &on, "nova pilot"), Verdict::Allowed);
+        // a declined record has freed its name
+        let declined = book("nova pilot", "declined");
+        assert_eq!(archive(&declined, &on, "nova pilot"), Verdict::Forbidden);
+        assert_eq!(archive(&declined, &on, "zone mod"), Verdict::Allowed);
+    }
 }

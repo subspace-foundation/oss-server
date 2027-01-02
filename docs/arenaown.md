@@ -67,7 +67,7 @@ RestartsPerHour = 4
 | `ArchiveAfterDays` | An active arena that nobody has entered for this many days, and that is empty, is archived. `0` never archives. |
 | `Reserved` | Names nobody may request, comma-separated, besides `admin`, `help`, `mod`, `pub`, `public`, `staff`, `sysop` and `zone`. |
 | `CoModsMax` | The most [co-moderators](#co-moderators) one arena may have, 0 to 16. `0`: owners name none. |
-| `OwnerControls` | The [arena controls](#arena-controls) the zone allows, comma-separated, any of `privacy`, `restart` and `messages`. Empty: none, for staff too. |
+| `OwnerControls` | The [arena controls](#arena-controls) the zone allows, comma-separated, any of `privacy`, `restart`, `messages` and (since zone-link 0.40.0) `discard`. Empty: none. A kind not listed is refused for staff too, except `discard`, which only lets the owner [discard their own arena](#the-owners-discard): staff archive any active arena whatever it says. |
 | `InvitesMax` | The most players one arena's invite list may hold, 0 to 1000. |
 | `MessagesMax` | The most timed messages one arena may have, 0 to 16. |
 | `MessageMinSecs` | The shortest time between two sendings of one timed message, 60 to 86400 seconds. |
@@ -124,13 +124,19 @@ arena) or like another record that wasn't declined.
 | `active` | The arena exists, from its template; the owner has `arenaowner` in it. |
 | `declined` | Staff said no, with a public reason. A new request for the name replaces the record. |
 | `suspended` | Staff closed it, with a public reason. Players in it are sent to arena `0`, and nobody may enter. The files are kept. |
-| `archived` | Closed because nobody used it (or staff archived it). Nobody may enter; the files are kept; the owner or staff can revive it. An arena with players in it is never archived. |
+| `archived` | Closed because nobody used it, or staff or its owner archived it. Nobody may enter; the files are kept; the owner or staff can revive it. An arena with players in it is not archived, unless the archive asks for them to be moved (`move_players`). |
 
 Staff may suspend an active or archived arena, archive an active one, revive
 a suspended or archived one, and transfer one that is active, suspended or
 archived to a player the zone knows (one who has logged in); since
 zone-link 0.21.0 the new owner's limit is not checked. The owner of an archived arena may revive it
 themselves; a suspended arena only staff can revive.
+
+An `archive_arena` of an arena with players in it is refused as `occupied`,
+unless it sets `move_players` to `true` (zone-link 0.40.0): then the arena
+is archived and the players in it are sent to arena `0`, each told that it
+has closed. `move_players` is a boolean and may be left out (meaning
+`false`); any other value is `bad_request`.
 
 ## Giving an arena from the configuration an owner
 
@@ -330,6 +336,23 @@ state and a transfer. What restarts were begun, and when each timed message
 last came due, is not kept: after the zone restarts, the hourly count starts
 again and a timed message next goes out at its next time.
 
+### The owner's discard
+
+Since zone-link 0.40.0, where `OwnerControls` lists `discard`, the owner
+of an arena may archive it themselves (`archive_arena`, from the site's
+Discard) while its record is active, and revive it later, as staff can. A
+co-moderator never may, nor may anyone from `arena_controls`; without
+`discard` only staff archive. Players in the arena are handled as for any
+archive: it is refused as `occupied` unless `move_players` is `true`, which
+sends them to arena `0`. The owner's files are kept, as in every archive.
+
+An owner's discard, and an owner's revive, count towards the arena's
+`WritesPerMinute` with the owner writes: once the record's state allows it,
+each one begun counts, and one past the limit is refused with
+`limit_reached`. Staff's archives and revives are neither checked nor
+counted. Each is an `archived` or `revived` event in the arena log, by the
+owner.
+
 ## Where it is kept
 
 `data/arenas.json` holds the records, the whole arena log and (since
@@ -383,7 +406,7 @@ Sources = https://subspacefoundation.com
 |---|---|
 | `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)), `timers` ([Owner timers](#owner-timers)), `look` ([Zone pack looks](#zone-pack-looks)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
-| `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
+| `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). Since zone-link 0.40.0 an owner's discard and an owner's revive count too, and are refused past it ([The owner's discard](#the-owners-discard)); staff's archives and revives don't. |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `TimersMax` | Most [owner timers](#owner-timers) one arena may have (0–16). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |

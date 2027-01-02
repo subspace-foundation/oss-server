@@ -581,6 +581,74 @@ fn a_suspended_arena_sends_its_players_out_and_keeps_them_out() {
     assert!(t.dir.join("arenas/duel/arena.conf").is_file());
 }
 
+/// zone-link 0.40.0: where `OwnerControls` has `discard`, the owner archives
+/// their own arena; an occupied one only with `move_players`, which sends
+/// its players to the default arena, told that it closed, and keeps them
+/// out, as a suspended arena does.
+#[test]
+fn an_owner_discards_an_occupied_arena_with_move_players() {
+    let mut t = T::new("OwnerControls = discard");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "duel");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+    assert_eq!(
+        t.err("b_alice", "archive_arena", json!({"name": "duel"}))["code"],
+        "occupied",
+        "without move_players an occupied arena stays open"
+    );
+    assert_eq!(t.state("duel").as_deref(), Some("active"));
+    assert_eq!(
+        t.err(
+            "b_bob",
+            "archive_arena",
+            json!({"name": "duel", "move_players": true})
+        )["code"],
+        "forbidden",
+        "only the owner"
+    );
+    let (res, events) = t.op(
+        "b_alice",
+        "archive_arena",
+        json!({"name": "duel", "move_players": true}),
+    );
+    assert_eq!(res["ok"]["arena"]["state"], "archived");
+    assert_eq!(events[0].by.as_deref(), Some("alice"), "by the owner");
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(
+        t.arena_of(bob).as_deref(),
+        Some("0"),
+        "sent to the default arena"
+    );
+    assert!(
+        t.texts(bob).iter().any(|s| s.contains("duel has closed")),
+        "told it closed"
+    );
+    t.go(bob, "duel");
+    assert_ne!(t.arena_of(bob).as_deref(), Some("duel"), "kept out");
+    // nothing is deleted, and the owner reopens it
+    assert!(t.dir.join("arenas/duel/arena.conf").is_file());
+    let r = t.ok("b_alice", "revive_arena", json!({"name": "duel"}));
+    assert_eq!(r["arena"]["state"], "active");
+}
+
+/// Without `discard` in `OwnerControls` the owner may not archive their
+/// arena; staff may, whatever it holds.
+#[test]
+fn without_the_discard_switch_only_staff_archive() {
+    let mut t = T::new("OwnerControls = privacy");
+    t.request("b_alice", "duel");
+    assert_eq!(
+        t.err("b_alice", "archive_arena", json!({"name": "duel"}))["code"],
+        "forbidden"
+    );
+    assert_eq!(
+        t.ok("b_op", "archive_arena", json!({"name": "duel"}))["arena"]["state"],
+        "archived"
+    );
+}
+
 #[test]
 fn transfer() {
     let mut t = T::new("");

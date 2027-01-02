@@ -35,6 +35,7 @@ fn load(name: &str) -> Vec<Value> {
             include_str!("vectors/extensions/zone-link/owner-settings-keys.json")
         }
         "arena-controls" => include_str!("vectors/extensions/zone-link/arena-controls.json"),
+        "arena-discard" => include_str!("vectors/extensions/zone-link/arena-discard.json"),
         "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
         "limits" => include_str!("vectors/extensions/zone-link/limits.json"),
         "zone-arenas" => include_str!("vectors/extensions/zone-link/zone-arenas.json"),
@@ -1918,6 +1919,63 @@ fn arena_control_vectors() {
         let op = i["request"]["op"].as_str().unwrap_or_default();
         let got = if controls::OPS.contains(&op) {
             control_answer(i)
+        } else {
+            let (id, op, binding, args) = req(i);
+            let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+            let software: Software =
+                serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+            let mut res = ops::answer(
+                &mut Model(i),
+                &software,
+                &scopes,
+                0,
+                &id,
+                &op,
+                &binding,
+                &args,
+            );
+            blank(&mut res);
+            serde_json::to_value(res).expect("value")
+        };
+        if !matches(c, &Ok(got.clone())) {
+            failed.push(format!(
+                "{}\n  got: {got}\n  want: {}",
+                c["id"], c["expect"]
+            ));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+/// The discard vectors (zone-link 0.40.0): an arena's owner archives their
+/// own arena where `OwnerControls` has `discard`, `archive_arena`'s
+/// `move_players`, the rate of an owner's discard and revive, and
+/// `zone_info`'s `owner_controls` listing `discard`. The live zone's
+/// `close` sends the players out, as for a suspended arena; this model
+/// only decides.
+#[test]
+fn arena_discard_vectors() {
+    let mut cases = load("arena-discard");
+    assert_eq!(cases.len(), 27);
+    for c in &mut cases {
+        // this file is newer than 0.28.0: its zone_info case lists
+        // my_rights and the script policy, which the runner leaves out, and
+        // members this server doesn't offer yet
+        not_yet_offered(&mut c["expect"]);
+        c["expect"] = before_my_rights(&c["expect"]);
+    }
+    let mut failed = Vec::new();
+    for c in &cases {
+        assert_eq!(c["op"], "answer");
+        let i = &c["input"];
+        let op = i["request"]["op"].as_str().unwrap_or_default();
+        let got = if arenas::OPS.contains(&op) {
+            arena_run(i).0
         } else {
             let (id, op, binding, args) = req(i);
             let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
