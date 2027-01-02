@@ -54,19 +54,28 @@ impl PeriodicPoints for Basic {
         let rw = zone
             .arenas
             .get(arena)
-            .map_or(100, |a| a.cfg.get_int("Periodic", "RewardPoints", 100));
+            .map_or(100, |a| reward_points(&a.cfg));
         periodic_points(rw, flags as i32, total as i32)
     }
 }
 
+/// `Periodic:RewardPoints`, 100 when the arena doesn't set it.
+fn reward_points(cfg: &crate::config::ConfigFile) -> i32 {
+    cfg.get_int("Periodic", "RewardPoints", 100)
+}
+
 /// ASSS `points_periodic.c`: `flags × RewardPoints` when positive, else
-/// `flags × -RewardPoints × players in the arena`.
+/// `flags × -RewardPoints × players in the arena`, held to the `i32` range.
 pub fn periodic_points(reward_points: i32, flags: i32, total_players: i32) -> i32 {
-    if reward_points > 0 {
-        flags * reward_points
+    let (rp, flags) = (i64::from(reward_points), i64::from(flags));
+    let pts = if rp > 0 {
+        flags * rp
     } else {
-        flags * -reward_points * total_players
-    }
+        flags
+            .saturating_mul(-rp)
+            .saturating_mul(i64::from(total_players))
+    };
+    pts.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 struct Timer(Option<crate::timers::TimerId>);
@@ -176,5 +185,24 @@ impl Module for PointsPeriodicModule {
         zone.reg
             .provide::<dyn PeriodicPoints>(me, Scope::Arena(arena), Arc::new(Basic));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_reward_points_are_held_to_the_i32_range() {
+        let rp = |v: &str| {
+            reward_points(&crate::config::ConfigFile::from_text(&format!(
+                "[Periodic]\nRewardPoints = {v}\n"
+            )))
+        };
+        assert_eq!(periodic_points(rp("-2147483648"), 0, 10), 0);
+        assert_eq!(periodic_points(rp("-2147483648"), 2, 10), i32::MAX);
+        assert_eq!(periodic_points(rp("2147483647"), 3, 10), i32::MAX);
+        assert_eq!(periodic_points(100, 3, 10), 300);
+        assert_eq!(periodic_points(-5, 3, 10), 150);
     }
 }

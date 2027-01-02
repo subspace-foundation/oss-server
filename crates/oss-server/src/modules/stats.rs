@@ -69,7 +69,8 @@ pub mod stat {
 
 /// Statistics access (ASSS `Istats`).
 pub trait Stats: Send + Sync {
-    /// Adds `amount` to a stat.
+    /// Adds `amount` to a stat, saturating at the ends of the i32 range
+    /// rather than wrapping.
     fn increment(&self, zone: &mut Zone, player: PlayerId, stat: u16, amount: i32);
     /// Sets a stat.
     fn set(&self, zone: &mut Zone, player: PlayerId, stat: u16, value: i32);
@@ -148,7 +149,9 @@ impl Stats for StatsImpl {
             let s = p.ext.get_or_default::<PlayerStats>();
             for m in [&mut s.values, &mut s.forever, &mut s.game] {
                 let v = m.entry(stat).or_default();
-                *v = v.wrapping_add(amount);
+                // saturating: a reward may be as large as the stat holds,
+                // and a second one must not wrap it negative
+                *v = v.saturating_add(amount);
             }
             s.dirty = true;
         }
@@ -335,7 +338,7 @@ impl Module for PointsKillModule {
                 killer_bounty,
                 &s,
             );
-            k.points.set(k.points.get() + pts);
+            k.points.set(k.points.get().saturating_add(pts));
         });
         Ok(())
     }
@@ -446,7 +449,8 @@ impl KillSettings {
 
 /// ASSS `points_kill.c`: points for a kill. The flag bonuses are gated on
 /// the killer's current position bounty; a team kill scores 0 (bonuses too)
-/// unless `Misc:TeamKillPoints`.
+/// unless `Misc:TeamKillPoints`. Worked out in `i64` and held to the `i32`
+/// range, since every setting here may be any `i32`.
 pub fn kill_points(
     bounty: i32,
     transferred_flags: i32,
@@ -456,24 +460,38 @@ pub fn kill_points(
     killer_bounty: i32,
     s: &KillSettings,
 ) -> i32 {
-    let mut pts = if s.fixed_reward != -1 {
+    let mut pts = i64::from(if s.fixed_reward != -1 {
         s.fixed_reward
     } else {
         bounty
-    };
+    });
     if killer_bounty >= s.flag_min_bounty {
-        if transferred_flags != 0 {
-            pts += transferred_flags * s.per_killed_flag;
-        }
-        if killer_carried != 0 {
-            pts += killer_carried * s.per_carried_flag;
-        }
-        if team_flags != 0 {
-            pts += team_flags * s.per_team_flag;
-        }
+        let bonus = |flags: i32, per: i32| i64::from(flags) * i64::from(per);
+        pts += bonus(transferred_flags, s.per_killed_flag)
+            + bonus(killer_carried, s.per_carried_flag)
+            + bonus(team_flags, s.per_team_flag);
     }
     if team_kill && !s.team_kill_points {
         pts = 0;
     }
-    pts
+    pts.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_kill_rewards_are_held_to_the_i32_range() {
+        let s = KillSettings::load(&crate::config::ConfigFile::from_text(
+            "[Kill]\nFixedKillReward = 2147483647\nPointsPerKilledFlag = 2147483647\n\
+             PointsPerCarriedFlag = -2147483648\nPointsPerTeamFlag = 2147483647\n",
+        ));
+        assert_eq!(kill_points(10, 2, 0, 1, false, 0, &s), i32::MAX);
+        assert_eq!(kill_points(10, 0, 3, 0, false, 0, &s), i32::MIN);
+        let s = KillSettings::load(&crate::config::ConfigFile::from_text(
+            "[Kill]\nPointsPerKilledFlag = 5\n",
+        ));
+        assert_eq!(kill_points(10, 2, 0, 0, false, 0, &s), 20);
+    }
 }

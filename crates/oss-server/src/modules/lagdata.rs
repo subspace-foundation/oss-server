@@ -354,7 +354,9 @@ pub fn judge(d: &LagData, l: &Limits) -> Verdict {
     let no_flags_balls =
         avg > l.ping_noflags || s2c > l.s2c_noflags || wpn > l.wpn_noflags || c2s > l.c2s_noflags;
     // the worst of the three, as a share between "start" and "all"
-    let ign1 = f64::from(avg - l.ping_wpn_start) / f64::from(l.ping_wpn_all - l.ping_wpn_start);
+    // in f64: the pings in `[Lag]` may be any i32
+    let ign1 = (f64::from(avg) - f64::from(l.ping_wpn_start))
+        / (f64::from(l.ping_wpn_all) - f64::from(l.ping_wpn_start));
     let ign2 = (s2c - l.s2c_wpn_start) / (l.s2c_wpn_all - l.s2c_wpn_start);
     let ign3 = (wpn - l.wpn_wpn_start) / (l.wpn_wpn_all - l.wpn_wpn_start);
     let mut ign = ign1;
@@ -608,5 +610,18 @@ mod tests {
         }
         assert_eq!((p.current, p.min, p.max), (900, 100, 900));
         assert_eq!(p.avg, ((12 * 7 + 100) / 8 * 7 + 900) / 8);
+    }
+
+    #[test]
+    fn extreme_weapon_ping_limits_are_compared_without_overflow() {
+        let l = Limits::load(&crate::config::ConfigFile::from_text(
+            "[Lag]\nPingToStartIgnoringWeapons = -2147483648\nPingToIgnoreAllWeapons = 2147483647\n",
+        ));
+        let v = judge(&ping(650), &l);
+        assert!((0.0..=1.0).contains(&v.ignore_weapons));
+        let l = Limits::load(&crate::config::ConfigFile::from_text(
+            "[Lag]\nPingToStartIgnoringWeapons = -1\nPingToIgnoreAllWeapons = 2147483647\n",
+        ));
+        assert!((0.0..=1.0).contains(&judge(&ping(650), &l).ignore_weapons));
     }
 }

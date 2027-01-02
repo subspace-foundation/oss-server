@@ -52,10 +52,21 @@ const ITEMS: &[(&str, &str, i16)] = &[
 /// ASSS's safe-zone status bit.
 const SAFE_ZONE: u8 = 0x20;
 
+/// Whether kill and flag points together cover `cost`, in i64: both stats
+/// and a `[Cost]` setting may be anywhere in the i32 range.
+fn affordable(kill: i32, flag: i32, cost: i32) -> bool {
+    i64::from(kill) + i64::from(flag) >= i64::from(cost)
+}
+
 fn cost_of(zone: &Zone, arena: ArenaId, setting: &str) -> i32 {
     zone.arenas
         .get(arena)
-        .map_or(0, |a| a.cfg.get_int("Cost", setting, 0))
+        .map_or(0, |a| cost_in(&a.cfg, setting))
+}
+
+/// `[Cost] <setting>`, 0 (not for sale) when the arena doesn't set it.
+fn cost_in(cfg: &crate::config::ConfigFile, setting: &str) -> i32 {
+    cfg.get_int("Cost", setting, 0)
 }
 
 fn print_costs(zone: &mut Zone, p: PlayerId, arena: ArenaId) {
@@ -121,8 +132,11 @@ fn c_buy(zone: &mut Zone, inv: &Invocation<'_>) {
     let Some(stats) = zone.iface::<dyn Stats>() else {
         return;
     };
-    let points = stats.get(zone, me, stat::KILL_POINTS) + stats.get(zone, me, stat::FLAG_POINTS);
-    if points < cost {
+    let (kill, flag) = (
+        stats.get(zone, me, stat::KILL_POINTS),
+        stats.get(zone, me, stat::FLAG_POINTS),
+    );
+    if !affordable(kill, flag, cost) {
         message(
             zone,
             me,
@@ -131,7 +145,7 @@ fn c_buy(zone: &mut Zone, inv: &Invocation<'_>) {
         return;
     }
     // taken off the flag points, so a player's kill average doesn't move
-    stats.increment(zone, me, stat::FLAG_POINTS, -cost);
+    stats.increment(zone, me, stat::FLAG_POINTS, cost.saturating_neg());
     stats.send_updates(zone, None);
     give_prize(zone, me, prize);
     message(zone, me, &format!("Bought {setting}."));
@@ -170,5 +184,27 @@ impl Module for BuyModule {
             c_buy,
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_points_and_costs_compare_without_overflow() {
+        let cfg = crate::config::ConfigFile::from_text(
+            "[Cost]\nThor = 2147483647\nBurst = -2147483648\nRepel = 100\n",
+        );
+        let (thor, burst, repel) = (
+            cost_in(&cfg, "Thor"),
+            cost_in(&cfg, "Burst"),
+            cost_in(&cfg, "Repel"),
+        );
+        assert!(affordable(i32::MAX, i32::MAX, thor));
+        assert!(!affordable(i32::MAX, i32::MIN, thor));
+        assert!(affordable(0, 0, burst) && !affordable(i32::MIN, i32::MIN, burst));
+        assert!(!affordable(i32::MIN, i32::MIN, repel));
+        assert!(affordable(60, 40, repel) && !affordable(60, 39, repel));
     }
 }

@@ -532,11 +532,20 @@ pub fn is_dead(zone: &Zone, player: PlayerId) -> bool {
         .is_some_and(|d| zone.now() < d.0)
 }
 
+/// `Kill:EnterDelay` in ticks, as the client has it: the client settings
+/// send it in 16 bits, so the server reads the same low 16 bits, as a signed
+/// number, and a negative one as 0. 100 when the arena doesn't set it.
+pub fn enter_delay(cfg: &crate::config::ConfigFile) -> u64 {
+    let v = cfg.get_int("Kill", "EnterDelay", 100) as u16 as i16;
+    u64::try_from(v).unwrap_or(0)
+}
+
 /// Marks the killed player dead for `Kill:EnterDelay` ticks.
 pub fn on_kill(zone: &mut Zone, ev: &Kill) {
-    let delay = zone.arenas.get(ev.arena).map_or(100, |a| {
-        u64::try_from(a.cfg.get_int("Kill", "EnterDelay", 100).max(0)).unwrap_or(0)
-    });
+    let delay = zone
+        .arenas
+        .get(ev.arena)
+        .map_or(100, |a| enter_delay(&a.cfg));
     let until = Ticks(zone.now().0 + delay);
     if let Some(p) = zone.players.get_mut(ev.killed) {
         p.ext.insert(DeadUntil(until));
@@ -758,5 +767,20 @@ mod tests {
         // Without wall B in the way it goes the whole way.
         let only_a = |x: i32, _: i32| x != 99;
         assert_eq!(blink_path(from, 0, 5, 14, only_a), Some((100, 95)));
+    }
+
+    #[test]
+    fn enter_delay_is_read_as_the_client_gets_it() {
+        let delay = |v: &str| {
+            enter_delay(&crate::config::ConfigFile::from_text(&format!(
+                "[Kill]\nEnterDelay = {v}\n"
+            )))
+        };
+        assert_eq!(delay("250"), 250);
+        assert_eq!(delay("32767"), 32767);
+        assert_eq!(delay("-5"), 0);
+        assert_eq!(delay("2147483647"), 0);
+        assert_eq!(delay("65636"), 100);
+        assert_eq!(enter_delay(&crate::config::ConfigFile::default()), 100);
     }
 }

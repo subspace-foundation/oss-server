@@ -417,6 +417,32 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **Arena settings an owner may write read sensibly at any value**
+  (oss-server#719). With `OwnerSettings = all` an arena's owner can write
+  any unlocked setting, so each reader now gives a sensible result for any
+  value, from the smallest integer to the largest:
+  - `TurfReward:MaxPoints` below 0 is read as 0.
+  - `Soccer:CapturePoints`, `Soccer:WinBy`, `Kill:FixedKillReward`,
+    `Kill:PointsPerKilledFlag`, `Kill:PointsPerCarriedFlag`,
+    `Kill:PointsPerTeamFlag`, `Kill:JackpotBountyPercent`, `[Cost]`,
+    `Lag:PingToStartIgnoringWeapons`, `Lag:PingToIgnoreAllWeapons`,
+    `Periodic:RewardPoints`, `TurfReward:RewardModifier`, `Flag:SpawnX`,
+    `Flag:SpawnY`, `Flag:SpawnRadius`, `Flag:DropRadius` and the
+    `Soccer:SpawnX`, `SpawnY` and `SpawnRadius` settings are worked out
+    with wider or saturating arithmetic, and points are held to the range
+    a stat can hold. A soccer score is held there too.
+  - `Soccer:Reward` pays the winners' points stat the reward the goal
+    message shows, and a stat stops at either end of its range instead of
+    wrapping round.
+  - `Flag:CarryFlags` is read from the same low 8 bits the client settings
+    send, so server and client agree on how many flags a player may carry.
+  - `Team:SpectatorFrequency` outside 0–9999 is the default frequency.
+  - `Kill:EnterDelay` is counted as the client counts it, from the same
+    16 bits the client settings send, in abilities, hills, NPCs and Lua's
+    `player.spawn`.
+
+  Values inside each setting's meaningful range read as before. A brick
+  request for a point outside the map drops no brick.
 - **A player refused an arena is sent only where they may stay**
   (oss-server#729). Where both `arenaperm` and arena ownership run, a
   player kept out by one is no longer sent to an arena the other refuses
