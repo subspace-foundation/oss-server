@@ -150,7 +150,8 @@ pub(super) fn is_live(zone: &Zone, base: &str) -> bool {
 }
 
 /// Sends each player in the arena who may no longer be in it to the
-/// default arena; bots stay.
+/// default arena; bots stay. One partway in is sent out once they are in,
+/// by [`send_uninvited_out`].
 fn send_out_uninvited(zone: &mut Zone, base: &str) {
     let here: Vec<PlayerId> = live_ids(zone, base)
         .into_iter()
@@ -160,19 +161,27 @@ fn send_out_uninvited(zone: &mut Zone, base: &str) {
         if may_be_in(zone, p, base) {
             continue;
         }
-        let Some(req) = zone.players.get(p).map(|x| GoRequest {
-            name: DEFAULT_ARENA.to_owned(),
-            ship: x.ship,
-            resolution: x.resolution,
-            want_all_lvz: x.want_all_lvz,
-            accept_audio: x.accept_audio,
-            obscenity_filter: x.obscenity_filter,
-        }) else {
-            continue;
-        };
-        tell(zone, p, &format!("Arena {base} is now invite only."));
-        arenaman::go(zone, p, req);
+        send_uninvited_out(zone, p, base);
     }
+}
+
+/// Sends `p` to the default arena, telling them the arena of base name
+/// `base` is now invite only. A player who was partway in when it became
+/// invite only, or when they were taken off its list, is sent out this way
+/// once they are in (oss-server#724).
+pub(super) fn send_uninvited_out(zone: &mut Zone, p: PlayerId, base: &str) {
+    let Some(req) = zone.players.get(p).map(|x| GoRequest {
+        name: DEFAULT_ARENA.to_owned(),
+        ship: x.ship,
+        resolution: x.resolution,
+        want_all_lvz: x.want_all_lvz,
+        accept_audio: x.accept_audio,
+        obscenity_filter: x.obscenity_filter,
+    }) else {
+        return;
+    };
+    tell(zone, p, &format!("Arena {base} is now invite only."));
+    arenaman::go(zone, p, req);
 }
 
 /// Carries out the control changes ops made: see [`changed`].
