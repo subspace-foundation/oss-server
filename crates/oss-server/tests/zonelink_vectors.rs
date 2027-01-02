@@ -574,7 +574,8 @@ fn lua_modules(settings: &[(String, String, String)]) -> LockModules {
         })
         .flat_map(|(_, _, v)| v.split([',', ' ', '\t']))
         .filter(|m| !m.is_empty())
-        .map(str::to_owned)
+        // `name` or `name:pack`, the module being `name` either way
+        .map(|m| m.split(':').next().unwrap_or(m).to_owned())
         .collect();
     LockModules {
         modules,
@@ -1152,7 +1153,8 @@ fn script_states_follow_the_record_and_the_running_arena() {
 /// zone-link 0.27.0, owner scripts: the script ops' `answer` cases,
 /// `transfer_arena`'s, and those of `OwnerSettings = all` (its
 /// `set_arena_settings` and `arena_content` ones). Not here: the
-/// `owner_script` cases, which run scripts, the two feature cases,
+/// `owner_script` cases, which run scripts, the two feature cases, whose
+/// op clears a module's section first (oss-server#714),
 /// `get_settings`' (#710), and `oall-setting-text`, which expects
 /// `forbidden` for a key outside the owner settings alphabet where the
 /// spec's text says `bad_request` (subspace-extensions#520;

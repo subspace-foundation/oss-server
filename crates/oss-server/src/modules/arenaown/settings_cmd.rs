@@ -63,6 +63,12 @@ pub fn parse(params: &str) -> Result<Ask, &'static str> {
 pub const ALL_LINE: &str =
     "Any other setting that is not locked may be set too: ?ownerset <section>:<key> <value>.";
 
+/// The line `?ownerset` adds in place of [`ALL_LINE`] with `all` while the
+/// zone can't say which modules the arena runs, so it opens nothing there
+/// for that moment.
+pub const WAIT_LINE: &str =
+    "The arena's other settings can't be set just now: try again in a moment.";
+
 /// The lines `?ownerset` lists: each typed owner setting, its value and
 /// whether the owner set it; with `all`, then each other setting the owner
 /// set, and [`ALL_LINE`].
@@ -73,8 +79,15 @@ pub fn list_lines(
     mine: &[(String, String, String)],
 ) -> Vec<String> {
     let typed = owned.typed();
+    // all, when the zone can't say now which modules the arena runs
+    let waiting = !all && owned.all_configured();
     if typed.is_empty() && !all {
-        return vec!["This zone opens no settings to arena owners.".to_owned()];
+        let only = if waiting {
+            WAIT_LINE
+        } else {
+            "This zone opens no settings to arena owners."
+        };
+        return vec![only.to_owned()];
     }
     let is_mine = |section: &str, key: &str| {
         mine.iter()
@@ -104,6 +117,9 @@ pub fn list_lines(
             }
         }
         lines.push(ALL_LINE.to_owned());
+    }
+    if waiting {
+        lines.push(WAIT_LINE.to_owned());
     }
     lines
 }
@@ -280,5 +296,15 @@ mod tests {
                 ALL_LINE,
             ]
         );
+        // all, while the zone can't say which modules the arena runs: the
+        // typed entries, and a line that says the rest must wait
+        assert_eq!(
+            list_lines(&owned, false, now, &mine),
+            ["Ship1:InitialSpeed = (unset)", WAIT_LINE]
+        );
+        let (bare, _) =
+            OwnerPolicy::from_settings(|k| (k == "OwnerSettings").then(|| "all".to_owned()));
+        let owned = ArenaOwnerSettings::new(&bare, Some(&c));
+        assert_eq!(list_lines(&owned, false, now, &[]), [WAIT_LINE]);
     }
 }

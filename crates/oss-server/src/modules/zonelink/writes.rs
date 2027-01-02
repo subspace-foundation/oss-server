@@ -125,6 +125,28 @@ impl Ty {
     }
 }
 
+/// Whether `section:key = value` reads back from the arena's `owner.conf`
+/// as that one setting, and nothing more. The configuration reader joins a
+/// line that ends in `\` to the next, so a value ending in one would
+/// swallow the line after it (another setting, the map, the level files),
+/// and it reads a physical line of at most
+/// [`MAX_LINE`](crate::config::app::MAX_LINE) − 1 bytes, the rest starting
+/// a line of its own. `owner.conf` is written as Latin-1, one byte a
+/// character, with `=` and `\` escaped: so the line, the newline included,
+/// holds at most `MAX_LINE - 1` of those, and the value doesn't end in
+/// `\`. (A value the link takes, at most 1024 characters, is far below the
+/// length; it is checked all the same, since a module's write is not bound
+/// by the link's.)
+pub fn owner_conf_line_fits(section: &str, key: &str, value: &str) -> bool {
+    let escaped = |t: &str| {
+        t.chars()
+            .map(|c| if matches!(c, '\\' | '=') { 2 } else { 1 })
+            .sum::<usize>()
+    };
+    let line = escaped(section) + 1 + escaped(key) + " = ".len() + escaped(value) + 1;
+    line < crate::config::app::MAX_LINE && !value.ends_with('\\')
+}
+
 /// A choice's options: `a|b|c`, 2–32 options of 1–64 of `A–Z a–z 0–9 _ - .`,
 /// none twice.
 fn choice_options(word: &str) -> Option<Vec<String>> {
@@ -175,6 +197,12 @@ pub struct OwnerSetting {
 impl OwnerSetting {
     fn is(&self, section: &str, key: &str) -> bool {
         self.section.eq_ignore_ascii_case(section) && self.key.eq_ignore_ascii_case(key)
+    }
+
+    /// Whether `v` fits: its type, and [`owner_conf_line_fits`], so that
+    /// the value reads back as one setting.
+    pub fn fits(&self, v: &str) -> bool {
+        self.ty.fits(v) && owner_conf_line_fits(&self.section, &self.key, v)
     }
 
     /// As `zone_info` reports it, or `arena_content` with `value`.
@@ -446,6 +474,9 @@ impl OwnerPolicy {
                 Some(s) if locked_setting::<&str>(&s.section, &s.key, &[]) => warn.push(format!(
                     "Arenas:{key} entry {e:?} is a locked setting, never an owner setting: ignored"
                 )),
+                Some(s) if s.section.len() + 1 + s.key.len() > ALL_KEY_MAX => warn.push(format!(
+                    "Arenas:{key} entry {e:?}: section:key is longer than {ALL_KEY_MAX} characters, which owner.conf would cut short: ignored"
+                )),
                 Some(s) if settings.iter().any(|o| o.is(&s.section, &s.key)) => warn.push(format!(
                     "Arenas:{key} entry {e:?} repeats an earlier one: ignored"
                 )),
@@ -522,6 +553,41 @@ impl OwnerPolicy {
     /// keys and values of `[OwnerSettingText]`, each key
     /// `<section>.<key>.<Label|Help|Group>`. Returns a warning for each one
     /// the zone ignores.
+    /// Drops what the zone's own modules lock in every arena (0.27.0): a
+    /// typed entry or owner setting text for a section named after one of
+    /// `modules`, with a warning for each, so `zone_info` never offers a
+    /// setting every arena refuses. Call it after [`OwnerPolicy::read_text`].
+    pub fn drop_module_sections<S: AsRef<str>>(&mut self, modules: &[S]) -> Vec<String> {
+        let module = |section: &str| {
+            modules
+                .iter()
+                .find(|m| m.as_ref().eq_ignore_ascii_case(section))
+                .map(|m| m.as_ref().to_owned())
+        };
+        let mut warn = Vec::new();
+        self.settings.retain(|s| match module(&s.section) {
+            Some(m) => {
+                warn.push(format!(
+                    "Arenas:OwnerSettings entry for {}:{}: [{}] is the section of the zone's module {m}, a locked setting, never an owner setting: ignored",
+                    s.section, s.key, s.section
+                ));
+                false
+            }
+            None => true,
+        });
+        self.all_text.retain(|s| match module(&s.section) {
+            Some(m) => {
+                warn.push(format!(
+                    "OwnerSettingText for {}.{}: [{}] is the section of the zone's module {m}, a locked setting: ignored",
+                    s.section, s.key, s.section
+                ));
+                false
+            }
+            None => true,
+        });
+        warn
+    }
+
     pub fn read_text<'a>(
         &mut self,
         entries: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -538,6 +604,7 @@ impl OwnerPolicy {
                 && parts.len() == 3
                 && is_word(parts[0])
                 && is_word(parts[1])
+                && parts[0].len() + 1 + parts[1].len() <= ALL_KEY_MAX
                 && !locked_setting::<&str>(parts[0], parts[1], &[]);
             if any && !self.all_text.iter().any(|s| s.is(parts[0], parts[1])) {
                 self.all_text.push(OwnerSetting {
@@ -648,6 +715,12 @@ pub struct ArenaOwnerSettings<'a> {
 }
 
 impl<'a> ArenaOwnerSettings<'a> {
+    /// `OwnerSettings` begins with `all`, whether or not it opens anything
+    /// in this arena now ([`Self::all_open`]).
+    pub fn all_configured(&self) -> bool {
+        self.policy.settings_all
+    }
+
     /// The owner settings of the arena whose content is `c` (`None`: the
     /// arena has none yet).
     pub fn new(policy: &'a OwnerPolicy, c: Option<&'a Content>) -> Self {
@@ -1342,7 +1415,7 @@ fn dry_run(
             refused.push(refuse("forbidden"));
             continue;
         };
-        if value.as_deref().is_some_and(|v| !s.ty.fits(v)) {
+        if value.as_deref().is_some_and(|v| !s.fits(v)) {
             refused.push(refuse("bad_value"));
             continue;
         }
@@ -1489,7 +1562,11 @@ pub fn begin(
     }
     // a dry run (0.14.0) stops here: not begun, not counted, nothing changed
     if a.dry_run {
-        let ok = dry_run(policy, &a.name, &a.changes, world.content(&a.name).as_ref());
+        // set_arena_settings' settings and locks are read already
+        let ok = match &settings_content {
+            Some(c) => dry_run(policy, &a.name, &a.changes, Some(c)),
+            None => dry_run(policy, &a.name, &a.changes, world.content(&a.name).as_ref()),
+        };
         return Begun::Done(Frame::Res {
             id: id.to_owned(),
             ok: ok.as_object().cloned(),
@@ -2670,7 +2747,7 @@ fn values_fit(
             ));
         };
         if let Some(v) = value
-            && !s.ty.fits(v)
+            && !s.fits(v)
         {
             let mut e = err("bad_value", "That value doesn't fit the setting.");
             e.extra.insert("section".into(), section.clone().into());
@@ -2694,7 +2771,10 @@ fn all_set_fits(
     let same = |s: &str, k: &str, s2: &str, k2: &str| {
         s.eq_ignore_ascii_case(s2) && k.eq_ignore_ascii_case(k2)
     };
-    let untyped = |s: &str, k: &str| owned.policy.setting(s, k).is_none();
+    // what all opens: no typed entry names it, and it is not locked (a value
+    // kept for a setting locked since is no owner setting, and not counted)
+    let untyped = |s: &str, k: &str| owned.policy.setting(s, k).is_none() && !owned.locked(s, k);
+    let now = had.iter().filter(|(s, k, _)| untyped(s, k)).count();
     let kept = had
         .iter()
         .filter(|(s, k, _)| untyped(s, k))
@@ -2704,7 +2784,9 @@ fn all_set_fits(
         .iter()
         .filter(|(s, k, v)| v.is_some() && untyped(s, k))
         .count();
-    if kept + set > ALL_SET_MAX {
+    // a write that adds none (a change, a removal) is never refused, even
+    // by an owner past the limit (an operator dropped a typed entry, say)
+    if kept + set > ALL_SET_MAX && kept + set > now {
         let mut e = err(
             "limit_reached",
             "The arena's owner holds as many values for other settings as this zone allows.",

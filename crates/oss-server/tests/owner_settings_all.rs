@@ -413,7 +413,12 @@ fn all_is_read_only_first() {
 /// `zone_info` never offers it, and the operator is told.
 #[test]
 fn a_typed_entry_for_a_zone_modules_section_is_dropped_and_reported() {
-    let t = T::new("OwnerSettings = chat:MessageReliable int 0 1, Misc:GreetMessage text 40");
+    let t = T::new(
+        "OwnerSettings = chat:MessageReliable int 0 1, Misc:GreetMessage text 40\n\
+         [OwnerSettingText]\n\
+         Chat.FloodLimit.Label = Flood limit\n\
+         Misc.GreetMessage.Label = Greeting",
+    );
     let (p, warn) = arenaown::owner_policy(&t.zone);
     let typed: Vec<_> = p
         .settings
@@ -423,7 +428,7 @@ fn a_typed_entry_for_a_zone_modules_section_is_dropped_and_reported() {
     assert_eq!(typed, ["Misc:GreetMessage"]);
     assert!(
         warn.iter()
-            .any(|w| w.contains("chat:MessageReliable") && w.contains("zone module")),
+            .any(|w| w.contains("chat:MessageReliable") && w.contains("zone's module chat")),
         "{warn:?}"
     );
     let mut into = json!({});
@@ -435,6 +440,77 @@ fn a_typed_entry_for_a_zone_modules_section_is_dropped_and_reported() {
         .map(|s| s["key"].as_str().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(offered, ["GreetMessage"]);
+    // owner setting text under all is dropped for such a section the same
+    let t = T::new(
+        "OwnerSettings = all\n\
+         [OwnerSettingText]\n\
+         Chat.FloodLimit.Label = Flood limit\n\
+         Misc.GreetMessage.Label = Greeting",
+    );
+    let (p, warn) = arenaown::owner_policy(&t.zone);
+    assert!(
+        warn.iter()
+            .any(|w| w.starts_with("OwnerSettingText for Chat.FloodLimit")),
+        "{warn:?}"
+    );
+    let text: Vec<_> = p.all_text.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(text, ["GreetMessage"]);
+}
+
+/// A value is written to `owner.conf` as one line, which the configuration
+/// reader joins to the next when it ends in `\\`. A value ending in one is
+/// `bad_value`, for a typed text entry as for one `all` opens, so no value
+/// swallows the line after it. `owner.conf` is Latin-1, one byte a
+/// character, so no value the link takes comes near the reader's 4095-byte
+/// line.
+#[test]
+fn a_value_reads_back_as_one_setting_or_is_refused() {
+    let mut t = T::new("OwnerSettings = all, Misc:Motd text 1024");
+    // the map line comes after the owner's settings in owner.conf
+    let before = t.setting("General", "Map");
+    assert_eq!(
+        t.code(one("Misc", "Motd", Some("c:\\"))),
+        "bad_value",
+        "typed"
+    );
+    assert_eq!(
+        t.code(one("Misc", "GreetMessage", Some("c:\\"))),
+        "bad_value"
+    );
+    let res = t.set(one("Misc", "Motd", Some("a\\b = c")));
+    assert!(res["error"].is_null(), "a backslash and = inside: {res}");
+    assert_eq!(t.setting("Misc", "Motd").as_deref(), Some("a\\b = c"));
+    // the longest value, every character escaped, is one line
+    let long = "=\\".repeat(511) + "ab";
+    let res = t.set(one("Misc", "GreetMessage", Some(&long)));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(
+        t.setting("Misc", "GreetMessage").as_deref(),
+        Some(long.as_str())
+    );
+    // characters of four UTF-8 bytes are one Latin-1 byte each in
+    // owner.conf: no line is cut short, and nothing more is read
+    let wide = format!("{}\n[Lua]", "\u{1D11E}".repeat(1017));
+    assert_eq!(
+        t.code(one("Misc", "GreetMessage", Some(&wide))),
+        "bad_value"
+    );
+    let wide = format!("{}[Lua]", "\u{1D11E}".repeat(1019));
+    let res = t.set(one("Misc", "GreetMessage", Some(&wide)));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(
+        t.setting("Misc", "GreetMessage").as_deref(),
+        Some(format!("{}[Lua]", "?".repeat(1019)).as_str())
+    );
+    assert_eq!(t.setting("Lua", "Modules").as_deref(), Some(""));
+    assert_eq!(t.setting("General", "Map"), before);
+    // the dry run says the same
+    let res = t.send(
+        "b_alice",
+        "set_arena_settings",
+        json!({"name": "duel", "dry_run": true, "changes": one("Misc", "Motd", Some("c:\\"))}),
+    );
+    assert_eq!(res["ok"]["refused"][0]["code"], "bad_value", "{res}");
 }
 
 #[test]
@@ -592,6 +668,18 @@ fn a_section_and_key_the_configuration_would_cut_short_is_refused() {
     assert_eq!(t.setting("Misc", &ok).as_deref(), Some("1"));
     let long = "k".repeat(63 - "Misc:".len());
     assert_eq!(t.code(one("Misc", &long, Some("1"))), "forbidden");
+    // a typed entry as long is ignored, and the operator told
+    let t = T::new(&format!(
+        "OwnerSettings = all, Misc:{long} int 0 9, Misc:{ok} int 0 9"
+    ));
+    let (p, warn) = arenaown::owner_policy(&t.zone);
+    let typed: Vec<_> = p.settings.iter().map(|s| s.key.clone()).collect();
+    assert_eq!(typed, std::slice::from_ref(&ok));
+    assert!(
+        warn.iter()
+            .any(|w| w.contains(&long) && w.contains("longer than 62")),
+        "{warn:?}"
+    );
 }
 
 #[test]
@@ -634,4 +722,56 @@ fn an_owner_holds_at_most_so_many_values_by_all() {
     )
     .expect_err("past the limit");
     assert_eq!(refused.code, "limit_reached");
+}
+
+/// An owner past the limit (the operator dropped a typed entry they had a
+/// value for) may still change or remove what they hold: only a write that
+/// takes the count up past it is refused.
+#[test]
+fn an_owner_past_the_limit_still_changes_and_removes() {
+    use oss_server::modules::zonelink::writes::ALL_SET_MAX;
+    let mut t = T::new("OwnerSettings = all, Cap:Typed text 9\nWritesPerMinute = 65535");
+    let res = t.set(one("Cap", "Typed", Some("t")));
+    assert!(res["error"].is_null(), "{res}");
+    let mut held = 0;
+    while held < ALL_SET_MAX {
+        let n = (ALL_SET_MAX - held).min(64);
+        let batch: Value = (held..held + n)
+            .map(|i| json!({"section": "Cap", "key": format!("K{i}"), "value": "v"}))
+            .collect();
+        let res = t.set(batch);
+        assert!(res["error"].is_null(), "at {held}: {res}");
+        held += n;
+    }
+    // the operator drops the typed entry: Cap:Typed is now one all opens
+    let conf = t.dir.join("conf/global.conf");
+    let text = std::fs::read_to_string(&conf).expect("global.conf");
+    std::fs::write(&conf, text.replace(", Cap:Typed text 9", "")).expect("write");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&conf)
+        .and_then(|f| f.set_modified(later))
+        .expect("mtime");
+    t.zone.cfg.reload_changed();
+    let (p, _) = arenaown::owner_policy(&t.zone);
+    assert!(p.settings.is_empty(), "the typed entry is gone");
+    // 1025 held: a change and a removal go through, an addition doesn't
+    let res = t.set(one("Cap", "K3", Some("w")));
+    assert!(res["error"].is_null(), "change: {res}");
+    let res = t.set(one("Cap", "Typed", Some("u")));
+    assert!(
+        res["error"].is_null(),
+        "change the one that was typed: {res}"
+    );
+    assert_eq!(t.code(one("Cap", "New", Some("v"))), "limit_reached");
+    let res = t.set(one("Cap", "K4", None));
+    assert!(res["error"].is_null(), "remove: {res}");
+    // 1024 held: at the limit, still no addition
+    assert_eq!(t.code(one("Cap", "New", Some("v"))), "limit_reached");
+    let res = t.set(json!([
+        {"section": "Cap", "key": "K5", "value": null},
+        {"section": "Cap", "key": "New", "value": "v"},
+    ]));
+    assert!(res["error"].is_null(), "one out, one in: {res}");
 }

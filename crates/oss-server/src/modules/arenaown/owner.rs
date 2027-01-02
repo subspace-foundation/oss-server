@@ -524,6 +524,14 @@ fn conf_text(st: &OwnerState, cfg: &crate::config::ConfigFile, old: &OwnerState)
         out.push_str(&format!("{} = {}\n", esc(&format!("{s}:{k}")), esc(v)));
     };
     for (s, k, v) in &st.settings {
+        // every write checks this; a value kept from before it was checked
+        // is left out rather than let it add or swallow lines
+        if !crate::modules::zonelink::writes::owner_conf_line_fits(s, k, v) {
+            tracing::warn!(
+                "owner.conf: the owner's value for {s}:{k} would not read back as one setting: left out"
+            );
+            continue;
+        }
         line(&mut out, s, k, v);
     }
     if let Some(m) = &st.map {

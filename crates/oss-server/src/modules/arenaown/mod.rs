@@ -474,20 +474,6 @@ pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
             section.eq_ignore_ascii_case("Arenas").then_some(key)
         },
     )));
-    // zone-link 0.27.0: a section named after one of the zone's own modules
-    // is locked in every arena, so a typed entry for it is never an owner
-    // setting: dropped, so zone_info never offers it, and the operator told
-    let loaded: Vec<&str> = zone.modules.loaded().collect();
-    policy.settings.retain(|s| {
-        let module = loaded.iter().any(|m| m.eq_ignore_ascii_case(&s.section));
-        if module {
-            warn.push(format!(
-                "Arenas:OwnerSettings entry {}:{}: {} is the section of the zone module {}, a locked setting, never an owner setting: ignored",
-                s.section, s.key, s.section, s.section
-            ));
-        }
-        !module
-    });
     let text = g.iter().filter_map(|(k, v)| {
         let (section, key) = k.split_once(':')?;
         section
@@ -495,6 +481,10 @@ pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
             .then_some((key, v))
     });
     warn.extend(policy.read_text(text));
+    // zone-link 0.27.0: the zone's own modules lock their sections in every
+    // arena, so what names one is dropped, and the operator told
+    let loaded: Vec<&str> = zone.modules.loaded().collect();
+    warn.extend(policy.drop_module_sections(&loaded));
     (policy, warn)
 }
 

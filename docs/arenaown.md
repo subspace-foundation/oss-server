@@ -459,16 +459,19 @@ compared without regard to case:
   zone's own modules (so `[Chat]` is locked in a zone that loads `chat`);
 - every key whose name holds `password`, `passwd`, `secret` or `token`.
 
-A typed entry for one is ignored, and the zone warns: for a section of one
-of the zone's own modules at startup, since that is locked in every arena;
-for a section of a module only some arenas run, it is refused in those
-arenas and offered in the rest. These are the same settings an [owner
-script](#running) never reads.
+At startup the zone ignores, with a warning, a typed entry for a locked
+setting it can tell from the entry alone, and one for a section of the
+zone's own modules (locked in every arena), and drops owner setting text
+for such a section too. A typed entry for a section of a Lua module that
+only some arenas run is not warned about: it is refused in the arenas that
+run the module and offered in the rest. These are the same settings an
+[owner script](#running) never reads.
 
 ### Every setting
 
 `OwnerSettings` may begin with the word `all`, in any case, alone or
-followed by typed entries (zone-link 0.27.0):
+followed by typed entries (zone-link 0.27.0). Before writing it, read the
+[known limit](#known-limits) on a module added to an arena:
 
 ```ini
 [Arenas]
@@ -487,16 +490,19 @@ is an owner setting:
 
 A section and key are still 1–64 of `A–Z a–z 0–9 _ -`, and together, with
 the `:` between them, at most 62 characters: a longer one would be cut
-short where the zone reads `owner.conf`, so it is refused.
+short where the zone reads `owner.conf`, so it is refused (and a typed
+entry that long is ignored at startup, with a warning).
 `arena_content` lists the typed entries first, in `OwnerSettings` order,
 and then each other setting the arena's configuration has that is not
 locked, in the order the configuration has them; `zone_info` says
 `owner_settings_all` `true`.
 
 An owner holds at most 1024 values this way, not counting the ones typed
-entries name. A change that would take them past that is refused with
-`limit_reached` and `limit` `"settings"`; changing or removing one they
-already hold never is.
+entries name or ones for settings locked since. A change that would take
+them past that is refused with `limit_reached` and `limit` `"settings"`;
+one that adds none (changing or removing one they already hold) never is,
+even for an owner already past it because the operator dropped a typed
+entry. A dry run doesn't check it, as it doesn't check `WritesPerMinute`.
 
 When the zone can't say which modules an arena runs, `all` opens nothing
 there for that moment, so the arena's typed entries are all an owner may
@@ -549,7 +555,8 @@ zone-wide or from the staff list's line for it), and staff with
 - `?ownerset` lists each setting on `OwnerSettings` with its value, marking
   the ones the owner set; with [`all`](#every-setting), then the other
   values the owner holds, and a line saying that any other setting that is
-  not locked may be set too;
+  not locked may be set too (or, while the zone can't say which modules
+  the arena runs, that they can't be set just now);
 - `?ownerset <section>:<key> <value>` sets one;
 - `?ownerset <section>:<key> -` removes the owner's value, so the arena
   takes its template's value again.
@@ -1086,3 +1093,14 @@ write nothing over it.
 - **A setting opened by `all` has no check beyond its type**: this server
   has no per-setting checks of a value for staff either, so any text of at
   most 1024 characters is written as it is.
+- **Adding a module to an arena doesn't clear its section yet**
+  (oss-server#714). A section named after a module is locked only while the
+  arena runs the module, so with `all` an owner can write keys there
+  before an owner feature or an update adds that module, and the module
+  then reads them. zone-link requires the op that adds a module to clear
+  its section first; until this server does, a zone that offers owner
+  features should weigh that before writing `all`. The test zone kit
+  doesn't write it yet for this reason.
+- **An owner's value is kept as Latin-1**, as every setting is: a
+  character above U+00FF is written as `?`. A value may not end in `\`,
+  which would join the next line of `owner.conf` to it; it is `bad_value`.

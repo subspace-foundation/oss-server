@@ -22,9 +22,11 @@ notes on GitHub cover what is listed under its version here.
   holding `password`, `passwd`, `secret` or `token`. An owner holds at most
   1024 values this way (then `limit_reached`, `limit` `"settings"`), and a
   `Section:Key` longer than 62 characters is refused. `?ownerset` lists
-  the owner's other values and says any other setting may be set. The
-  test-zone kit now writes `OwnerSettings = all, ...`. `all` is off unless
-  the operator writes it. See docs/arenaown.md#every-setting.
+  the owner's other values and says any other setting may be set. `all` is
+  off unless the operator writes it. Until oss-server#714, adding a module
+  to an arena doesn't clear its section, so keys an owner wrote there
+  beforehand reach the module; the test-zone kit keeps its short list
+  until then. See docs/arenaown.md#every-setting.
 
 - **Owners may discard their arena** (oss-server#699, zone-link 0.40.0).
   A new `OwnerControls` kind, `discard`, lets the owner of an arena whose
@@ -111,7 +113,14 @@ notes on GitHub cover what is listed under its version here.
   offered in `zone_info`; one for a section of a Lua module that only some
   arenas run is refused in those arenas. `all` at the start of
   `OwnerSettings2` or later, even with `OwnerSettings` empty, is ignored
-  with a warning.
+  with a warning, and so is a typed entry whose `Section:Key` is longer
+  than 62 characters, which never took effect.
+
+- **An owner's value may not end in a backslash** (oss-server#698). The
+  configuration reader joins a line ending in `\` to the next, so such a
+  value swallowed the next line of the arena's `owner.conf`. It is now
+  `bad_value`, for a typed `text` entry as for `all`; a value kept from
+  before is left out of `owner.conf`, with a warning in the log.
 
 - `?setgroup -a`, `?setgroup -t` and `?rmgroup` of a zone-wide or session
   group now need the capability in a zone-wide group; an arena's staff
