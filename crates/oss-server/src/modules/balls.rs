@@ -257,8 +257,10 @@ pub fn spawn_ball(zone: &mut Zone, a: ArenaId, bid: usize) {
     let rr = uniform(rng) * f64::from(rad);
     let ang = uniform(rng) * std::f64::consts::TAU;
     let fine = rng.next_u32() & 0xff;
-    let mut x = (cx + (rr * ang.cos()) as i32).rem_euclid(1024);
-    let mut y = (cy + (rr * ang.sin()) as i32).rem_euclid(1024);
+    let (mut x, mut y) = (
+        spawn_tile(cx, rr * ang.cos()),
+        spawn_tile(cy, rr * ang.sin()),
+    );
     if let Some(m) = super::mapdata::arena_map(zone, a) {
         (x, y) = m.find_empty_tile_near(x, y);
     }
@@ -694,5 +696,34 @@ impl Module for BallsModule {
         });
         zone.set_timer(me, 300, 50, ball_timer);
         Ok(())
+    }
+}
+
+/// A spawn centre plus an offset, wrapped onto the map, in i64:
+/// `Soccer:SpawnX`, `SpawnY` and `SpawnRadius` may be any i32.
+fn spawn_tile(centre: i32, offset: f64) -> i32 {
+    (i64::from(centre) + offset as i64).rem_euclid(1024) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_spawn_settings_wrap_onto_the_map() {
+        assert_eq!(
+            spawn_tile(i32::MAX, 10.0),
+            (i64::from(i32::MAX) + 10).rem_euclid(1024) as i32
+        );
+        assert_eq!(
+            spawn_tile(i32::MIN, -10.0),
+            (i64::from(i32::MIN) - 10).rem_euclid(1024) as i32
+        );
+        assert_eq!(
+            spawn_tile(512, f64::from(i32::MAX)),
+            (512 + i64::from(i32::MAX)).rem_euclid(1024) as i32
+        );
+        assert_eq!(spawn_tile(512, -20.7), 492);
+        assert_eq!(spawn_tile(-1, 0.0), 1023);
     }
 }

@@ -539,9 +539,10 @@ fn step(zone: &mut Zone) -> bool {
 }
 
 fn on_kill(zone: &mut Zone, ev: &Kill) {
-    let delay = zone.arenas.get(ev.arena).map_or(100, |a| {
-        a.cfg.get_int("Kill", "EnterDelay", 100).max(0) as u64
-    });
+    let delay = zone
+        .arenas
+        .get(ev.arena)
+        .map_or(100, |a| super::abilities::enter_delay(&a.cfg));
     let until = Ticks(zone.now().0 + delay);
     if let Some(p) = zone.players.get_mut(ev.killed) {
         p.ext.insert(DeadUntil(until));

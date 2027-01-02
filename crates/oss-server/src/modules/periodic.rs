@@ -60,13 +60,17 @@ impl PeriodicPoints for Basic {
 }
 
 /// ASSS `points_periodic.c`: `flags × RewardPoints` when positive, else
-/// `flags × -RewardPoints × players in the arena`.
+/// `flags × -RewardPoints × players in the arena`, held to the `i32` range.
 pub fn periodic_points(reward_points: i32, flags: i32, total_players: i32) -> i32 {
-    if reward_points > 0 {
-        flags * reward_points
+    let (rp, flags) = (i64::from(reward_points), i64::from(flags));
+    let pts = if rp > 0 {
+        flags * rp
     } else {
-        flags * -reward_points * total_players
-    }
+        flags
+            .saturating_mul(-rp)
+            .saturating_mul(i64::from(total_players))
+    };
+    pts.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 struct Timer(Option<crate::timers::TimerId>);
@@ -176,5 +180,19 @@ impl Module for PointsPeriodicModule {
         zone.reg
             .provide::<dyn PeriodicPoints>(me, Scope::Arena(arena), Arc::new(Basic));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_reward_points_are_held_to_the_i32_range() {
+        assert_eq!(periodic_points(i32::MIN, 0, 10), 0);
+        assert_eq!(periodic_points(i32::MIN, 2, 10), i32::MAX);
+        assert_eq!(periodic_points(i32::MAX, 3, 10), i32::MAX);
+        assert_eq!(periodic_points(100, 3, 10), 300);
+        assert_eq!(periodic_points(-5, 3, 10), 150);
     }
 }

@@ -125,7 +125,9 @@ pub fn find_brick_endpoints(
     coin: u32,
 ) -> Option<Vec<(i32, i32, i32, i32)>> {
     let solid = |x: i32, y: i32| map.tile_wrapped(x, y) != 0;
-    if solid(dx, dy) {
+    // a request names its point in two signed 16-bit numbers, so it can be
+    // off the map: no brick there, as on a wall
+    if !inside(dx, dy) || solid(dx, dy) {
         return None;
     }
     let walk = |d: Dir, limit: &dyn Fn(i32) -> bool| {
@@ -582,5 +584,30 @@ mod tests {
                 (502, 498, 502, 502)
             ]
         );
+    }
+
+    #[test]
+    fn a_request_off_the_map_drops_no_brick() {
+        let m = map(&[]);
+        for (x, y) in [
+            (500, -5),
+            (500, 1030),
+            (-1, 500),
+            (1024, 500),
+            (-32768, 32767),
+        ] {
+            for mode in [
+                BrickMode::Vie,
+                BrickMode::Ahead,
+                BrickMode::Lateral,
+                BrickMode::Cage,
+            ] {
+                assert!(
+                    find_brick_endpoints(&m, mode, x, y, 0, 10, 1).is_none(),
+                    "{mode:?} at ({x}, {y})"
+                );
+            }
+        }
+        assert!(find_brick_endpoints(&m, BrickMode::Vie, 500, 0, 0, 10, 1).is_some());
     }
 }

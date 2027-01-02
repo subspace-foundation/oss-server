@@ -52,6 +52,14 @@ impl Jackpot for JackpotImpl {
     }
 }
 
+/// What a kill with `bounty` adds to the jackpot at `Kill:JackpotBountyPercent`
+/// `percent` (tenths of a percent), in i64 and held to the i32 range: the
+/// percentage may be any i32.
+fn jackpot_share(bounty: i16, percent: i32) -> i32 {
+    let add = i64::from(bounty) * i64::from(percent) / 1000;
+    add.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 /// The `jackpot` module.
 pub struct JackpotModule;
 
@@ -66,7 +74,7 @@ impl Module for JackpotModule {
             let percent = a.cfg.get_int("Kill", "JackpotBountyPercent", 0);
             if percent != 0 {
                 let jp = a.ext.get_or_default::<Jp>();
-                jp.0 = jp.0.saturating_add(i32::from(k.bounty) * percent / 1000);
+                jp.0 = jp.0.saturating_add(jackpot_share(k.bounty, percent));
             }
         });
         zone.on::<FlagReset>(me, Scope::Global, |z, ev| JackpotImpl.reset(z, ev.arena));
@@ -129,4 +137,16 @@ impl Module for PointsFlagModule {
 /// ship (not just the winning team).
 pub fn warzone_reward(players: i32, flag_reward: i32) -> i32 {
     players.wrapping_mul(players).wrapping_mul(flag_reward) / 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_extreme_bounty_percent_is_held_to_the_i32_range() {
+        assert_eq!(jackpot_share(32767, i32::MAX), i32::MAX);
+        assert_eq!(jackpot_share(32767, i32::MIN), i32::MIN);
+        assert_eq!(jackpot_share(200, 500), 100);
+    }
 }
