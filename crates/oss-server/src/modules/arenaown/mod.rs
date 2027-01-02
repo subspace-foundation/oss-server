@@ -50,7 +50,7 @@ use crate::modules::zonelink::arenas::{
 use crate::modules::zonelink::controls as controls_spec;
 use crate::modules::zonelink::proto::{ErrorObj, Frame};
 use crate::modules::zonelink::writes::{self, Begun, Fetched, OwnerPolicy, Plan};
-use crate::player::PlayerId;
+use crate::player::{Player, PlayerId, PlayerStatus};
 use crate::registry::{Owner, Scope};
 use crate::time::Ticks;
 use crate::zone::Zone;
@@ -722,14 +722,14 @@ impl ArenaWorld for World<'_> {
     }
 
     fn occupied(&mut self, arena: &str) -> bool {
-        self.zone
+        let ids: Vec<_> = self
+            .zone
             .arenas
             .iter()
             .filter(|a| a.basename.eq_ignore_ascii_case(arena))
             .map(|a| a.id)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .any(|id| self.zone.players.in_arena(id).next().is_some())
+            .collect();
+        self.zone.players.iter().any(|p| in_or_entering(p, &ids))
     }
 
     fn knows(&mut self, name: &str) -> bool {
@@ -900,7 +900,28 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether `p` is in one of the arenas `ids` or on their way into one:
+/// asked for it and waiting to go in, or partway in, past its pre-enter
+/// check (oss-server#706). A player leaving the zone is neither.
+fn in_or_entering(p: &Player, ids: &[crate::arena::ArenaId]) -> bool {
+    let among = |a: Option<crate::arena::ArenaId>| a.is_some_and(|a| ids.contains(&a));
+    let here = matches!(
+        p.status,
+        PlayerStatus::DoFreqAndArenaSync
+            | PlayerStatus::WaitArenaSync1
+            | PlayerStatus::ArenaRespAndCbs
+            | PlayerStatus::Playing
+    );
+    let leaving_zone = matches!(
+        p.status,
+        PlayerStatus::LeavingZone | PlayerStatus::WaitGlobalSync2 | PlayerStatus::TimeWait
+    );
+    (among(p.arena) && here) || (among(p.new_arena) && !leaving_zone)
+}
+
 /// Sends everyone in the arena of base name `arena` to the default arena.
+/// A player on their way in is kept out by the pre-enter check, or, if
+/// they were already past it, sent out once they are in (oss-server#706).
 fn send_out(zone: &mut Zone, arena: &str) {
     let ids: Vec<_> = zone
         .arenas
@@ -913,19 +934,24 @@ fn send_out(zone: &mut Zone, arena: &str) {
         .flat_map(|id| zone.players.in_arena(id).map(|p| p.id).collect::<Vec<_>>())
         .collect();
     for p in here {
-        let Some(req) = zone.players.get(p).map(|x| GoRequest {
-            name: DEFAULT_ARENA.to_owned(),
-            ship: x.ship,
-            resolution: x.resolution,
-            want_all_lvz: x.want_all_lvz,
-            accept_audio: x.accept_audio,
-            obscenity_filter: x.obscenity_filter,
-        }) else {
-            continue;
-        };
-        tell(zone, p, &format!("Arena {arena} has closed."));
-        arenaman::go(zone, p, req);
+        send_one_out(zone, p, arena);
     }
+}
+
+/// Sends `p` to the default arena, telling them the arena `arena` closed.
+fn send_one_out(zone: &mut Zone, p: PlayerId, arena: &str) {
+    let Some(req) = zone.players.get(p).map(|x| GoRequest {
+        name: DEFAULT_ARENA.to_owned(),
+        ship: x.ship,
+        resolution: x.resolution,
+        want_all_lvz: x.want_all_lvz,
+        accept_audio: x.accept_audio,
+        obscenity_filter: x.obscenity_filter,
+    }) else {
+        return;
+    };
+    tell(zone, p, &format!("Arena {arena} has closed."));
+    arenaman::go(zone, p, req);
 }
 
 fn tell(zone: &mut Zone, p: PlayerId, text: &str) {
@@ -1607,7 +1633,7 @@ impl Module for ArenaOwnModule {
             }
             true
         });
-        zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match ev.action {
+        zone.on::<PlayerAction>(me, Scope::Global, move |z, ev| match ev.action {
             Action::PreEnterArena => {
                 if let Some(a) = ev.arena {
                     on_pre_enter(z, ev.player, a);
@@ -1618,6 +1644,22 @@ impl Module for ArenaOwnModule {
                     .arena
                     .and_then(|a| z.arenas.get(a))
                     .map(|a| a.basename.to_ascii_lowercase());
+                // Closed while they were entering, after the pre-enter check
+                // let them through (oss-server#706): out again on the next
+                // tick, once every module has seen them enter.
+                if let (Some(a), Some(b)) = (ev.arena, &base)
+                    && is_closed(z, b)
+                {
+                    let (p, b) = (ev.player, b.clone());
+                    z.set_timer(me, 1, 0, move |z| {
+                        let inside = z.players.get(p).is_some_and(|x| x.is_playing_in(a));
+                        if inside && is_closed(z, &b) {
+                            send_one_out(z, p, &b);
+                        }
+                        false
+                    });
+                    return;
+                }
                 if let (Some(a), Some(p)) = (ev.arena, z.players.get_mut(ev.player)) {
                     p.ext.insert(controls::LastArena(a));
                 }
