@@ -200,7 +200,8 @@ pub fn arena_name(s: &str) -> Option<String> {
 }
 
 /// Settings never sent (nor, later, written). Keys named for a password,
-/// a secret or a token are denied too, in any section: see [`secret_key`].
+/// a secret or a token are denied too, in any section, though this
+/// function doesn't check them: see [`secret_key`].
 pub fn denied(section: &str, key: &str) -> bool {
     section.eq_ignore_ascii_case("modules")
         || (section.eq_ignore_ascii_case("general")
