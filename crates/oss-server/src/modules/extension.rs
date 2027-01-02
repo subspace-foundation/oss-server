@@ -943,7 +943,8 @@ impl ArenaEntryGate for Gate {
 
 /// `arenaperm`'s refusal: tell the player and send them to the first running
 /// arena they can enter: one whose packs they have now and that the zone's
-/// other entry rules let them stay in (`arenaown::may_stay`, oss-server#732).
+/// other entry rules let them stay in (`arenaown::may_stay`, oss-server#732),
+/// in the zone's redirect order (`Arenas::redirect_order`, oss-server#734).
 fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     // its arena-only packs, before the player enters (zone-link 0.5.0)
     offer_arena_only(zone, player, arena);
@@ -964,7 +965,7 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         .get(arena)
         .map(|a| a.name.clone())
         .unwrap_or_default();
-    let elsewhere = zone.arenas.ids().into_iter().find(|&id| {
+    let elsewhere = zone.arenas.redirect_order().into_iter().find(|&id| {
         id != arena
             && zone
                 .arenas

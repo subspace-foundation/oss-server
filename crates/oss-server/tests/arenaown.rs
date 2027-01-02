@@ -1812,6 +1812,113 @@ fn the_rule_holds_with_arenaperm_loaded_before_arenaown() {
     assert!(t.playing(helpful));
 }
 
+/// How many fresh zones the order tests try: the arena table's order must
+/// not change from one zone (or run) to the next (oss-server#734).
+const ORDER_RUNS: usize = 8;
+
+/// A zone where `staff` needs a capability only staff have, `arenaperm` runs,
+/// and `Bob` asks for `staff` once `before` has put the others in place.
+fn refused_from_staff(before: impl Fn(&mut T)) -> (T, PlayerId) {
+    let mut t = T::new(CONTROLS);
+    write(
+        &t.dir,
+        "arenas/staff/arena.conf",
+        b"[Lua]\nModules =\n[General]\nNeedCap = zonelink_arenas\n",
+    );
+    oss_server::module::insert(&mut t.zone, "arenaperm").expect("load arenaperm");
+    before(&mut t);
+    let bob = t.join("Bob", "staff");
+    for _ in 0..30 {
+        t.tick();
+    }
+    (t, bob)
+}
+
+/// #734: `arenaperm` sends a refused player to a public arena before any
+/// other, whichever was made first, every time.
+#[test]
+fn arenaperm_sends_a_refused_player_to_a_public_arena_first() {
+    for _ in 0..ORDER_RUNS {
+        let (t, bob) = refused_from_staff(|t| {
+            let carol = t.join("Carol", "taken");
+            let alice = t.join("Alice", "0");
+            assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+            assert_eq!(t.arena_of(alice).as_deref(), Some("0"));
+        });
+        assert_eq!(
+            t.arena_of(bob).as_deref(),
+            Some("0"),
+            "a public arena first"
+        );
+    }
+}
+
+/// #734: among arenas that aren't public, `arenaperm` takes the one made
+/// first, every time.
+#[test]
+fn arenaperm_sends_a_refused_player_to_the_arena_made_first() {
+    for _ in 0..ORDER_RUNS {
+        let (t, bob) = refused_from_staff(|t| {
+            let carol = t.join("Carol", "taken");
+            let helpful = t.join("Helpful", "other");
+            assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+            assert_eq!(t.arena_of(helpful).as_deref(), Some("other"));
+        });
+        assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "made first");
+        let (t, bob) = refused_from_staff(|t| {
+            let helpful = t.join("Helpful", "other");
+            let carol = t.join("Carol", "taken");
+            assert_eq!(t.arena_of(helpful).as_deref(), Some("other"));
+            assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+        });
+        assert_eq!(t.arena_of(bob).as_deref(), Some("other"), "made first");
+    }
+}
+
+/// #734: the required-packs refusal takes the arena made first too.
+#[test]
+fn the_packs_refusal_sends_a_player_to_the_arena_made_first() {
+    for _ in 0..ORDER_RUNS {
+        let mut t = T::new(CONTROLS);
+        t.public_needs_packs();
+        let carol = t.join("Carol", "taken");
+        let helpful = t.join("Helpful", "other");
+        assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+        assert_eq!(t.arena_of(helpful).as_deref(), Some("other"));
+        let bob = t.join("Bob", "0");
+        for _ in 0..30 {
+            t.tick();
+        }
+        assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "made first");
+    }
+}
+
+/// #734: a player kept out of an invite-only arena, with no way back and no
+/// public arena running, goes to the arena made first.
+#[test]
+fn a_player_kept_out_goes_to_the_arena_made_first() {
+    for _ in 0..ORDER_RUNS {
+        let mut t = T::new(CONTROLS);
+        t.request("b_alice", "duel");
+        let alice = t.join("Alice", "duel");
+        assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+        t.ok(
+            "b_alice",
+            "set_arena_privacy",
+            json!({"name": "duel", "privacy": "invite", "invited": []}),
+        );
+        let carol = t.join("Carol", "taken");
+        let helpful = t.join("Helpful", "other");
+        assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+        assert_eq!(t.arena_of(helpful).as_deref(), Some("other"));
+        let bob = t.join("Bob", "duel");
+        for _ in 0..30 {
+            t.tick();
+        }
+        assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "made first");
+    }
+}
+
 #[test]
 fn a_hidden_arena_is_entered_by_name_but_not_listed() {
     let mut t = T::new(CONTROLS);

@@ -3,7 +3,9 @@
 //!
 //! An arena with `General:NeedCap` set may only be entered by players whose
 //! group has that capability. Someone who asks for such an arena is told so
-//! and sent to the first arena they are allowed into instead. An arena the
+//! and sent to the first arena they are allowed into instead, in the zone's
+//! redirect order: public arenas first, then the rest, each in the order
+//! they were made (`Arenas::redirect_order`, oss-server#734). An arena the
 //! zone's other entry rules would not let them stay in (suspended,
 //! archived, invite only to them, or requiring packs their client can't
 //! take) is not one they are allowed into: see `arenaown::may_stay`
@@ -54,7 +56,7 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         .unwrap_or_default();
     let permitted: Vec<ArenaId> = zone
         .arenas
-        .ids()
+        .redirect_order()
         .into_iter()
         .filter(|&id| id != arena && has_permission(zone, player, id))
         .collect();
