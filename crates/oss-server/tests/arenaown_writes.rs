@@ -730,3 +730,162 @@ fn a_write_fetched_before_a_transfer_is_refused_in_its_turn() {
     assert!(events.is_empty());
     assert!(t.file("arenas/duel/owner/late.lvz").is_none());
 }
+
+/// oss-server#715: the `i`th owner file name of the longest kind, 32
+/// characters before `.lvz`.
+fn long_name(i: usize) -> String {
+    format!("f{i:03}{}.lvz", "x".repeat(28))
+}
+
+/// The arena's level files as owner.conf lists them with the first `n` of
+/// [`long_name`] added after the template's own.
+fn long_level_files(n: usize) -> String {
+    std::iter::once("base.lvz".to_owned())
+        .chain((0..n).map(|i| format!("owner/{}", long_name(i))))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[test]
+fn owner_level_files_are_refused_before_their_line_is_cut() {
+    let mut t = T::new("FilesMax = 65535\nWritesPerMinute = 65535");
+    let f = lvz("x.bm2", b"x");
+    let add = |t: &mut T, name: &str| {
+        t.write(
+            "b_alice",
+            "add_arena_file",
+            json!({"name": "duel", "file": name, "url": format!("https://files.example/{name}"),
+                   "sha256": sha(&f), "size": f.len()}),
+            Some(&f),
+        )
+        .0
+    };
+    let mut n = 0;
+    let refused = loop {
+        let res = add(&mut t, &long_name(n));
+        if !res["error"].is_null() {
+            break res;
+        }
+        n += 1;
+        assert!(n < 200, "never refused");
+    };
+    assert_eq!(refused["error"]["code"], "limit_reached", "{refused}");
+    // refused as it begins, before anything is fetched
+    let args: Map<String, Value> = serde_json::from_value(json!({
+        "name": "duel", "file": long_name(n), "url": "https://files.example/f.lvz",
+        "sha256": sha(&f), "size": f.len()}))
+    .expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (begun, _) = arenaown::begin_write(
+        &mut t.zone,
+        &t.bindings,
+        &scopes,
+        0,
+        "early",
+        "add_arena_file",
+        "b_alice",
+        &args,
+    );
+    assert!(matches!(begun, Begun::Done(_)), "refused before the fetch");
+    // `Misc:LevelFiles = base.lvz` and 43 bytes for each file stay within
+    // the 4094 bytes a line holds before its line ending
+    assert_eq!(n, 94);
+    let line = format!("Misc:LevelFiles = {}", long_level_files(n));
+    assert!(
+        line.len() < 4095 && line.len() + 43 >= 4095,
+        "{}",
+        line.len()
+    );
+    // and the arena reads every one of them back, whole
+    assert_eq!(
+        t.setting("Misc", "LevelFiles").as_deref(),
+        Some(long_level_files(n).as_str())
+    );
+    // a short name still fits in what is left; a file already there is
+    // replaced without counting again
+    t.ok(
+        "b_alice",
+        "add_arena_file",
+        json!({"name": "duel", "file": "s.lvz",
+        "url": "https://files.example/s.lvz", "sha256": sha(&f), "size": f.len()}),
+        Some(&f),
+    );
+    t.ok(
+        "b_alice",
+        "add_arena_file",
+        json!({"name": "duel", "file": long_name(0),
+        "url": "https://files.example/again.lvz", "sha256": sha(&f), "size": f.len()}),
+        Some(&f),
+    );
+    let all = t.setting("Misc", "LevelFiles").expect("level files");
+    assert!(all.ends_with(",owner/s.lvz") && all.len() < 4095 - 18);
+}
+
+#[test]
+fn owner_level_files_fetched_together_are_checked_against_the_line_in_their_turn() {
+    let mut t = T::new("FilesMax = 65535\nWritesPerMinute = 65535");
+    let f = lvz("x.bm2", b"x");
+    for i in 0..93 {
+        t.ok(
+            "b_alice",
+            "add_arena_file",
+            json!({"name": "duel", "file": long_name(i),
+            "url": "https://files.example/f.lvz", "sha256": sha(&f), "size": f.len()}),
+            Some(&f),
+        );
+    }
+    // room for one more: both begin while it is there
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let plans: Vec<_> = [93, 94]
+        .into_iter()
+        .map(|i| {
+            let args: Map<String, Value> = serde_json::from_value(json!({
+                "name": "duel", "file": long_name(i), "url": "https://files.example/f.lvz",
+                "sha256": sha(&f), "size": f.len()}))
+            .expect("args");
+            let (begun, dir) = arenaown::begin_write(
+                &mut t.zone,
+                &t.bindings,
+                &scopes,
+                0,
+                &format!("w{i}"),
+                "add_arena_file",
+                "b_alice",
+                &args,
+            );
+            let Begun::Go(plan) = begun else {
+                panic!("refused at once");
+            };
+            let (need, check) = plan.fetch.clone().expect("a fetch");
+            let fetched = writes::fetch_and_check(
+                &need,
+                check,
+                |_| Ok(f.clone()),
+                pack_archive::ANY,
+                pack_archive::ANY,
+            );
+            let staged = match &fetched {
+                Ok(Some(c)) => Some(
+                    arenaown::owner::stage(&dir.clone().expect("dir"), &c.data).expect("staged"),
+                ),
+                _ => None,
+            };
+            (plan, fetched, staged)
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for (plan, fetched, staged) in plans {
+        let (res, _) = arenaown::finish_write(&mut t.zone, &t.bindings, &plan, fetched, staged);
+        let res = serde_json::to_value(res).expect("res");
+        codes.push(res["error"]["code"].as_str().unwrap_or("ok").to_owned());
+    }
+    assert_eq!(codes, ["ok", "limit_reached"]);
+    assert_eq!(
+        t.setting("Misc", "LevelFiles").as_deref(),
+        Some(long_level_files(94).as_str())
+    );
+    assert!(
+        t.staged_left().is_empty(),
+        "the refused write's file is gone"
+    );
+}

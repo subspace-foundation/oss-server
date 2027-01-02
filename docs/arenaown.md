@@ -417,7 +417,7 @@ Sources = https://subspacefoundation.com
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `TimersMax` | Most [owner timers](#owner-timers) one arena may have (0–16). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
-| `FilesMax` | Most level files an owner adds to one arena (0–65535). |
+| `FilesMax` | Most level files an owner adds to one arena (0–65535). Whatever it allows, `owner.conf` lists the arena's level files on one line, and the zone reads a line only up to 4,095 bytes, so an add that wouldn't fit on it is refused as this limit (`limit_reached`, `files`): about 94 files with the longest names (32 characters before `.lvz`), about 315 with the shortest, fewer the longer the arena's own list. Players are sent at most 16 of an arena's level files. |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
 | `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. For testing, an `http://` origin on the zone's own machine (`localhost`, `127.0.0.1` or `[::1]`, with an optional port) is taken too, as for `[Features] Sources` ([the zone link](zone-link.md#feature-bundles)). |
 
@@ -597,7 +597,9 @@ In the arena's folder the zone keeps:
   arena's own. Setting a value to null takes the owner's value away, and the
   arena's own value (if it has one) applies again. `owner.conf` also names
   the owner's map and lists the arena's own level files followed by the
-  owner's. Edits to
+  owner's, all on one line (see `FilesMax` for how many fit). An owner
+  file that no longer fits, one added before that check or after the
+  arena's own list grew, is left out, with a warning in the log. Edits to
   it are lost at the next owner write; change `arena.conf` instead;
 - `owner/`: the owner's map and level files, and `owner/pending/` a new map
   waiting for the arena to empty;

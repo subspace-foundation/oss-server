@@ -610,6 +610,9 @@ impl<'a> OwnerModel<'a> {
                         .map(|f| f["name"].as_str().expect("name").to_owned())
                         .collect(),
                     owner_files: list("owner_files").iter().map(info).collect(),
+                    // the vectors have no level-file line: a short one, so
+                    // only FilesMax limits them
+                    level_files_line: Default::default(),
                     packs: list("packs")
                         .iter()
                         .map(|p| p.as_str().expect("pack").to_owned())
