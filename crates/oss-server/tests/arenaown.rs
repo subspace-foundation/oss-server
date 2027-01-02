@@ -1274,6 +1274,188 @@ fn an_invite_only_arena_sends_out_and_keeps_out_the_uninvited() {
     assert_eq!(t.arena_of(carol).as_deref(), Some("0"));
 }
 
+/// #724: a player partway into an arena, past the check that keeps the
+/// uninvited out, when it becomes invite only ends up in the default arena,
+/// told it is invite only; the owner, entering the same way, stays.
+#[test]
+fn a_player_entering_as_the_arena_becomes_invite_only_is_sent_out() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "not in duel");
+    assert!(t.playing(bob), "in the default arena");
+    assert!(
+        t.texts(bob)
+            .iter()
+            .any(|m| m.contains("duel is now invite only")),
+        "told why"
+    );
+
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "open", "invited": []}),
+    );
+    let alice = t.join("Alice", "0");
+    t.enter_partway(alice, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(
+        t.arena_of(alice).as_deref(),
+        Some("duel"),
+        "the owner stays"
+    );
+    assert!(t.playing(alice));
+}
+
+/// #724: the same for a player taken off the invite list while entering;
+/// one still on it, entering as someone else is taken off, stays.
+#[test]
+fn a_player_entering_as_they_are_taken_off_the_invite_list_is_sent_out() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Bob", "Carol", "Helpful"]}),
+    );
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Carol", "Helpful"]}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "not in duel");
+    assert!(t.playing(bob), "in the default arena");
+    assert!(
+        t.texts(bob)
+            .iter()
+            .any(|m| m.contains("duel is now invite only")),
+        "told why"
+    );
+
+    let carol = t.join("Carol", "0");
+    t.enter_partway(carol, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Carol"]}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(carol).as_deref(), Some("duel"), "still invited");
+    assert!(t.playing(carol));
+}
+
+/// #724 review: with the public arenas invite only (staff set it on `1`;
+/// every public arena shares it) and `1` running, an uninvited player
+/// who asks for `0` has no arena they may be in: they are disconnected
+/// once, not bounced between `0` and `1`.
+#[test]
+fn an_uninvited_player_with_nowhere_to_go_is_disconnected_not_bounced() {
+    let mut t = T::new(CONTROLS);
+    let op = t.join("Zone Op", "1");
+    assert_eq!(t.arena_of(op).as_deref(), Some("1"), "keeps 1 running");
+    t.ok(
+        "b_op",
+        "set_arena_privacy",
+        json!({"name": "1", "privacy": "invite", "invited": []}),
+    );
+    let bob = t.join("Bob", "0");
+    for _ in 0..100 {
+        t.tick();
+    }
+    let gone = t.zone.players.get(bob).is_none_or(|p| {
+        matches!(
+            p.status,
+            PlayerStatus::LeavingZone | PlayerStatus::WaitGlobalSync2 | PlayerStatus::TimeWait
+        )
+    });
+    assert!(gone, "disconnected");
+    let told = t
+        .texts(bob)
+        .iter()
+        .filter(|m| m.contains("invite only"))
+        .count();
+    assert!(told <= 2, "told once or twice, not over and over: {told}");
+}
+
+/// #724 review: the same, with an open arena running too: the uninvited
+/// player settles there and stays.
+#[test]
+fn an_uninvited_player_settles_in_an_arena_they_may_be_in() {
+    let mut t = T::new(CONTROLS);
+    let op = t.join("Zone Op", "1");
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(op).as_deref(), Some("1"));
+    assert_eq!(
+        t.arena_of(carol).as_deref(),
+        Some("taken"),
+        "keeps it running"
+    );
+    t.ok(
+        "b_op",
+        "set_arena_privacy",
+        json!({"name": "1", "privacy": "invite", "invited": []}),
+    );
+    let bob = t.join("Bob", "0");
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "settled");
+    assert!(t.playing(bob));
+}
+
+/// #724 review: a player sent out of an arena made invite only goes to `0`;
+/// with the public arenas invite only to them too, they settle in an arena
+/// they may be in instead of going round.
+#[test]
+fn a_player_sent_out_uninvited_settles_where_they_may_be() {
+    let mut t = T::new(CONTROLS);
+    let op = t.join("Zone Op", "1");
+    let carol = t.join("Carol", "taken");
+    assert_eq!(t.arena_of(op).as_deref(), Some("1"));
+    assert_eq!(t.arena_of(carol).as_deref(), Some("taken"));
+    t.ok(
+        "b_op",
+        "set_arena_privacy",
+        json!({"name": "1", "privacy": "invite", "invited": []}),
+    );
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "duel");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    for _ in 0..100 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("taken"), "settled");
+    assert!(t.playing(bob));
+}
+
 #[test]
 fn a_hidden_arena_is_entered_by_name_but_not_listed() {
     let mut t = T::new(CONTROLS);
