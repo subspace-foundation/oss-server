@@ -978,14 +978,36 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId)
         return;
     }
     tell(zone, player, &format!("Arena {base} is closed."));
+    tracing::info!(target: "arenaown", arena = %base, pid = player.0, "kept out of a closed arena");
     keep_out(zone, player, arena);
 }
 
-/// Sends a player who may not enter `arena` to another arena that is open
-/// to them, as `arenaperm` does, or out of the zone when there is none: a
-/// public arena first, then any other. An arena that is closed, or invite
-/// only to a player not on its list, is not open to them; sending them to
-/// one would only send them out again (oss-server#724).
+/// Whether `player` may stay in the arena of base name `base` as far as
+/// arena ownership goes: it is not suspended or archived, and not invite
+/// only to them. `arenaperm` asks this of an arena before sending a player
+/// it refuses there (oss-server#729).
+pub fn open_to(zone: &mut Zone, player: PlayerId, base: &str) -> bool {
+    !is_closed(zone, base) && controls::may_be_in(zone, player, base)
+}
+
+/// Whether a player kept out of an arena may be sent to `arena` (running,
+/// base name `base`): [`open_to`] them and, where `arenaperm` runs, one
+/// whose `General:NeedCap` they have. Sending them where either module
+/// refuses them would only send them on again (oss-server#724, #729).
+pub(super) fn may_stay(
+    zone: &mut Zone,
+    player: PlayerId,
+    arena: crate::arena::ArenaId,
+    base: &str,
+) -> bool {
+    open_to(zone, player, base)
+        && (!zone.modules.is_loaded("arenaperm")
+            || crate::modules::arenaperm::has_permission(zone, player, arena))
+}
+
+/// Sends a player who may not enter `arena` to another arena they may stay
+/// in ([`may_stay`]), as `arenaperm` does, or out of the zone when there is
+/// none: a public arena first, then any other. The caller logs why.
 fn keep_out(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
     let base = zone
         .arenas
@@ -1001,14 +1023,19 @@ fn keep_out(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
     open.sort_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)");
     let other = open
         .into_iter()
-        .find(|(_, b)| !is_closed(zone, b) && controls::may_be_in(zone, player, b))
+        .find(|(id, b)| may_stay(zone, player, *id, b))
         .map(|(id, _)| id);
     match other {
         Some(o) => {
+            let to = zone
+                .arenas
+                .get(o)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
             if let Some(p) = zone.players.get_mut(player) {
                 p.arena = Some(o);
             }
-            tracing::info!(target: "arenaown", arena = %base, pid = player.0, "kept out of a closed arena");
+            tracing::info!(target: "arenaown", arena = %base, %to, pid = player.0, "sent to another arena");
         }
         None => {
             tracing::warn!(target: "arenaown", arena = %base, pid = player.0, "no open arena to send them to: disconnecting them");
