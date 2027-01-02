@@ -39,11 +39,21 @@ fn zone_dir(tag: &str, site: &str, extra_global: &str) -> PathBuf {
         b"[(global)]\nZone Op = sysop\n[duel]\nArena Boss = owner\n",
     );
     w("conf/passwd.conf", b"[General]\nAllowUnknown = yes\n");
+    // the zone's own settings an arena includes, with keys named for a
+    // password or a token, and a section named for a secret whose key
+    // isn't (oss-server#710)
+    w(
+        "conf/zone-shared.conf",
+        b"[Relay]\nApiToken = invented-token\nPort = 5000\n\
+          [Secrets]\nShown = yes\n[Misc]\nSpecPASSWD = invented\n",
+    );
     w("arenas/(default)/arena.conf", b"");
     w(
         "arenas/duel/arena.conf",
-        b"[General]\nMap = duel.lvl\nLevelFiles = duel.lvz,+absent.lvz\n\
-          [Misc]\nTeleportDelay = 250\n[Modules]\nAttachModules = fg_wz\n",
+        b"#include zone-shared.conf\n\
+          [General]\nMap = duel.lvl\nLevelFiles = duel.lvz,+absent.lvz\n\
+          [Misc]\nTeleportDelay = 250\nAdminPassword = invented\n\
+          [Chat]\nBotSecret = invented\n[Modules]\nAttachModules = fg_wz\n",
     );
     w("arenas/duel/duel.lvl", LVL);
     w("arenas/duel/duel.lvz", b"invented lvz");
@@ -192,8 +202,13 @@ fn stored_link_answers_requests_with_the_zones_groups() {
     let settings = next(&rt, &mut rx);
     assert_eq!(
         settings["ok"]["settings"],
-        json!([{"section": "Misc", "key": "TeleportDelay", "value": "250"}]),
-        "General:Map, General:LevelFiles and Modules are never sent"
+        json!([
+            {"section": "Misc", "key": "TeleportDelay", "value": "250"},
+            {"section": "Relay", "key": "Port", "value": "5000"},
+            {"section": "Secrets", "key": "Shown", "value": "yes"},
+        ]),
+        "General:Map, General:LevelFiles, Modules, and keys named for a \
+         password, a secret or a token, are never sent"
     );
     assert_eq!(next(&rt, &mut rx)["error"]["code"], "forbidden");
     let map = next(&rt, &mut rx);

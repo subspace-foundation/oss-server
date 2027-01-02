@@ -385,6 +385,14 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **`get_settings` no longer sends keys named for a password, secret or
+  token** (oss-server#710, zone-link 0.27.0 "Locked settings"). A key
+  whose name holds `password`, `passwd`, `secret` or `token`, in any case
+  and in any section, is a denied setting, and the site is no longer sent
+  one when it reads an arena's settings. Before, only `[Modules]` and a
+  few `[General]` and `[Misc]` keys (the map, the level files, the score
+  group and the capability needed) were left out. A section named for
+  one of the words is still sent; only the key counts.
 - **A declined record grants no owner capabilities** (oss-server#589). On
   an arena that exists, a record that was declined no longer gives its
   owner any of an owner's capabilities there: the arena is a zone arena,
