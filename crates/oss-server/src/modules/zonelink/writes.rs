@@ -341,7 +341,6 @@ const LOCKED_SECTIONS: &[&str] = &[
 /// co-mods and the rest) outside the arena's configuration, except the
 /// pack and features, whose sections are locked already.
 pub fn locked_setting<S: AsRef<str>>(section: &str, key: &str, modules: &[S]) -> bool {
-    let key_lower = key.to_ascii_lowercase();
     super::ops::denied(section, key)
         || LOCKED_SECTIONS
             .iter()
@@ -349,9 +348,7 @@ pub fn locked_setting<S: AsRef<str>>(section: &str, key: &str, modules: &[S]) ->
         || modules
             .iter()
             .any(|m| section.eq_ignore_ascii_case(m.as_ref()))
-        || ["password", "passwd", "secret", "token"]
-            .iter()
-            .any(|w| key_lower.contains(w))
+        || super::ops::secret_key(key)
 }
 
 /// A warning for each of `keys` (the `[Arenas]` section's keys, as written)

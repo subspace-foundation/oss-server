@@ -222,8 +222,9 @@ pub struct Tap {
 }
 
 /// A brick in the copy, and the tiles it took when it arrived, all on the
-/// map: as many as it has (a brick is any length: `Brick:BrickSpan` is
-/// not capped, and an encounter's walls run as long as they need).
+/// map: as many as it has (a brick is as long as `Brick:BrickSpan`, up to
+/// 2048 tiles, more than the map, and an encounter's walls run as long as
+/// they need).
 struct Held {
     brick: Brick,
     taken: Vec<(i32, i32)>,
