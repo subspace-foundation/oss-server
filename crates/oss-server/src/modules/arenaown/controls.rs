@@ -124,7 +124,7 @@ pub(super) fn refuse(zone: &mut Zone, player: PlayerId, arena: ArenaId, base: &s
         .map(|a| (a.id, a.basename.clone()));
     tell(zone, player, &format!("Arena {base} is invite only."));
     match back {
-        Some((id, b)) if !super::is_closed(zone, &b) && may_be_in(zone, player, &b) => {
+        Some((id, b)) if super::may_stay(zone, player, id, &b) => {
             if let Some(p) = zone.players.get_mut(player) {
                 p.arena = Some(id);
             }
