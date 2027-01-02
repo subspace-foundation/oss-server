@@ -36,7 +36,9 @@ use crate::config::search::{LVL_SEARCH_PATH, is_valid_path};
 use crate::modules::zonelink::arenas::ArenaWorld;
 use crate::modules::zonelink::scripts::Scripts;
 use crate::modules::zonelink::timers::{self, Timer};
-use crate::modules::zonelink::writes::{Change, Content, FileInfo, OwnerWorld, PackInfo};
+use crate::modules::zonelink::writes::{
+    Change, Content, FileInfo, LevelFilesLine, OwnerWorld, PackInfo,
+};
 use crate::zone::Zone;
 
 const STATE: &str = "owner.json";
@@ -380,6 +382,17 @@ fn level_files(cfg: &crate::config::ConfigFile) -> (&'static str, Vec<String>) {
     )
 }
 
+/// The line the arena's owner files are written on: its level-file
+/// setting's section and the arena's own entries.
+fn level_files_line(cfg: &crate::config::ConfigFile) -> LevelFilesLine {
+    let (section, entries) = level_files(cfg);
+    LevelFilesLine {
+        section: section.to_owned(),
+        others: entries.into_iter().filter(|e| !is_owners(e)).collect(),
+        dir: FILES.to_owned(),
+    }
+}
+
 fn is_owners(entry: &str) -> bool {
     entry
         .strip_prefix('+')
@@ -476,12 +489,12 @@ pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
         let shown = p.file_name()?.to_string_lossy().into_owned();
         Some(FileInfo::of(&shown, &data))
     });
-    let level_files = level_files(&cfg)
-        .1
-        .into_iter()
-        .filter(|e| !is_owners(e))
+    let level_files_line = level_files_line(&cfg);
+    let level_files = level_files_line
+        .others
+        .iter()
         .map(|e| {
-            let e = e.strip_prefix('+').unwrap_or(&e).to_owned();
+            let e = e.strip_prefix('+').unwrap_or(e).to_owned();
             Path::new(&e)
                 .file_name()
                 .map_or(e.clone(), |n| n.to_string_lossy().into_owned())
@@ -503,6 +516,7 @@ pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
         map,
         pending_map: st.pending_map.clone(),
         level_files,
+        level_files_line,
         owner_files: st.files.clone(),
         packs,
         owner_pack,
@@ -539,12 +553,22 @@ fn conf_text(st: &OwnerState, cfg: &crate::config::ConfigFile, old: &OwnerState)
     }
     let (section, entries) = level_files(cfg);
     if !st.files.is_empty() || entries.iter().any(|e| is_owners(e)) {
-        let list: Vec<String> = entries
-            .into_iter()
-            .filter(|e| !is_owners(e))
-            .chain(st.files.iter().map(|f| format!("{FILES}/{}", f.name)))
-            .collect();
-        line(&mut out, section, "LevelFiles", &list.join(","));
+        // every add checks the line; files kept from before it was checked
+        // are left out from the first that doesn't fit, rather than let the
+        // line be cut where it is read
+        let lf = level_files_line(cfg);
+        let mut names: Vec<&str> = Vec::new();
+        for f in &st.files {
+            names.push(&f.name);
+            if !lf.fits(names.iter().copied()) {
+                names.pop();
+                tracing::warn!(
+                    "owner.conf: the owner file {} would not fit on the arena's level-file line: left out",
+                    f.name
+                );
+            }
+        }
+        line(&mut out, section, "LevelFiles", &lf.value(names));
     }
     if st.pack.is_some() || old.pack.is_some() {
         let optional: Vec<String> = packs(cfg)
@@ -1056,6 +1080,39 @@ mod tests {
         assert_eq!(
             std::fs::read(&file).ok().as_deref(),
             Some(&b"{ not json"[..])
+        );
+    }
+
+    #[test]
+    fn owner_files_past_the_line_are_left_out_of_owner_conf() {
+        // 120 of the longest names, as an owner.json from before the check
+        // might hold: only as many as fit are written, in order
+        let cfg = crate::config::ConfigFile::from_text("[General]\nLevelFiles = base.lvz\n");
+        let st = OwnerState {
+            files: (0..120)
+                .map(|i| FileInfo::of(&format!("f{i:03}{}.lvz", "x".repeat(28)), b"x"))
+                .collect(),
+            ..OwnerState::default()
+        };
+        let text = conf_text(&st, &cfg, &OwnerState::default());
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("General:LevelFiles = "))
+            .expect("the line");
+        assert!(
+            line.len() < crate::config::app::MAX_LINE - 1,
+            "{}",
+            line.len()
+        );
+        let listed: Vec<&str> = line["General:LevelFiles = ".len()..].split(',').collect();
+        assert_eq!(listed[0], "base.lvz");
+        assert_eq!(listed.len() - 1, 94);
+        assert_eq!(listed[94], format!("{FILES}/f093{}.lvz", "x".repeat(28)));
+        // read back, it is the same list
+        let back = crate::config::ConfigFile::from_text(&text);
+        assert_eq!(
+            back.get("General", "LevelFiles"),
+            Some(&line["General:LevelFiles = ".len()..])
         );
     }
 }

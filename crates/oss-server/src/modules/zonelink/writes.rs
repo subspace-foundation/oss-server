@@ -982,6 +982,56 @@ pub struct Content {
     /// named after one is locked. `None` when the zone can't say, so `all`
     /// adds no owner setting.
     pub lock_modules: Option<LockModules>,
+    /// The level-file line the owner files are written on, to tell whether
+    /// one more still fits on it.
+    pub level_files_line: LevelFilesLine,
+}
+
+/// The line an owned arena's level files are written on in its owner
+/// settings file: `<section>:LevelFiles = <the arena's own entries>,<dir>/<owner
+/// file>,...`. The configuration reader reads a line of at most
+/// [`MAX_LINE`](crate::config::app::MAX_LINE) − 1 bytes, and would read
+/// what is past that as a line of its own, so every owner file must fit on
+/// it with the arena's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LevelFilesLine {
+    /// `General` or `Misc`, whichever the arena reads its level files from.
+    pub section: String,
+    /// The arena's own entries, as its configuration lists them.
+    pub others: Vec<String>,
+    /// The folder the owner files are listed under.
+    pub dir: String,
+}
+
+impl LevelFilesLine {
+    /// The line's value with `names` as the owner files, in that order.
+    pub fn value<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> String {
+        self.others
+            .iter()
+            .cloned()
+            .chain(names.into_iter().map(|n| format!("{}/{n}", self.dir)))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Whether the line, with `names` as the owner files, reads back whole
+    /// ([`owner_conf_line_fits`]).
+    pub fn fits<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
+        owner_conf_line_fits(&self.section, "LevelFiles", &self.value(names))
+    }
+
+    /// Whether one more owner file, `file`, fits after `files`.
+    fn fits_another(&self, files: &[FileInfo], file: &str) -> bool {
+        self.fits(files.iter().map(|f| f.name.as_str()).chain([file]))
+    }
+}
+
+/// The refusal for an arena that has as many owner files as it may: its
+/// `FilesMax`, or as many as its level-file line holds.
+fn files_limit() -> ErrorObj {
+    let mut e = err("limit_reached", "The arena has as many files as it may.");
+    e.extra.insert("limit".into(), "files".into());
+    e
 }
 
 /// The modules an arena's locked settings count (0.27.0).
@@ -1649,10 +1699,13 @@ pub fn begin(
                     "That file is larger than this zone allows.",
                 ));
             }
-            if !owned && content.owner_files.len() >= policy.files_max as usize {
-                let mut e = err("limit_reached", "The arena has as many files as it may.");
-                e.extra.insert("limit".into(), "files".into());
-                return done(e);
+            if !owned
+                && (content.owner_files.len() >= policy.files_max as usize
+                    || !content
+                        .level_files_line
+                        .fits_another(&content.owner_files, &file))
+            {
+                return done(files_limit());
             }
             (
                 Some((need(policy.file_max_bytes), Check::Lvz)),
@@ -2444,10 +2497,13 @@ pub fn finish(
                     "The arena has a level file of that name.",
                 ));
             }
-            if !owned && content.owner_files.len() >= *files_max {
-                let mut e = err("limit_reached", "The arena has as many files as it may.");
-                e.extra.insert("limit".into(), "files".into());
-                return fail(e);
+            if !owned
+                && (content.owner_files.len() >= *files_max
+                    || !content
+                        .level_files_line
+                        .fits_another(&content.owner_files, file))
+            {
+                return fail(files_limit());
             }
             let (info, data) = fetched_file(file, checked);
             let mut files = content.owner_files.clone();
