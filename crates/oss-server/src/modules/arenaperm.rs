@@ -5,9 +5,10 @@
 //! group has that capability. Someone who asks for such an arena is told so
 //! and sent to the first arena they are allowed into instead; if there is no
 //! such arena, the attempt is logged and they stay where they were sent, as
-//! in ASSS. Where `arenaown` runs, an arena it would not let them stay in
-//! (suspended, archived, or invite only to them) is not one they are
-//! allowed into (oss-server#729).
+//! in ASSS. An arena the zone's other entry rules would not let them stay
+//! in (suspended, archived, invite only to them, or requiring packs they
+//! lack) is not one they are allowed into: see `arenaown::may_stay`
+//! (oss-server#729, #732).
 //!
 //! Load this globally (it is not an arena-attached module): the check runs
 //! for every arena entry in the zone.
@@ -36,17 +37,6 @@ pub fn has_permission(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> bool
         .is_some_and(|c| c.has_capability(zone, player, &cap))
 }
 
-/// Whether `arenaown`, where it runs, would let `player` stay in `arena`.
-fn open_to(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> bool {
-    if !zone.modules.is_loaded("arenaown") {
-        return true;
-    }
-    let Some(base) = zone.arenas.get(arena).map(|a| a.basename.clone()) else {
-        return false;
-    };
-    super::arenaown::open_to(zone, player, &base)
-}
-
 fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     if has_permission(zone, player, arena) {
         return;
@@ -61,7 +51,9 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         .ids()
         .into_iter()
         .filter(|&id| id != arena)
-        .find(|&id| has_permission(zone, player, id) && open_to(zone, player, id));
+        .find(|&id| {
+            has_permission(zone, player, id) && super::arenaown::may_stay(zone, player, id)
+        });
     let Some(other) = elsewhere else {
         let who = zone
             .players

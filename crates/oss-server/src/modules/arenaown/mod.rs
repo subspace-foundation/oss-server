@@ -984,25 +984,27 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId)
 
 /// Whether `player` may stay in the arena of base name `base` as far as
 /// arena ownership goes: it is not suspended or archived, and not invite
-/// only to them. `arenaperm` asks this of an arena before sending a player
-/// it refuses there (oss-server#729).
+/// only to them.
 pub fn open_to(zone: &mut Zone, player: PlayerId, base: &str) -> bool {
     !is_closed(zone, base) && controls::may_be_in(zone, player, base)
 }
 
-/// Whether a player kept out of an arena may be sent to `arena` (running,
-/// base name `base`): [`open_to`] them and, where `arenaperm` runs, one
-/// whose `General:NeedCap` they have. Sending them where either module
-/// refuses them would only send them on again (oss-server#724, #729).
-pub(super) fn may_stay(
-    zone: &mut Zone,
-    player: PlayerId,
-    arena: crate::arena::ArenaId,
-    base: &str,
-) -> bool {
-    open_to(zone, player, base)
+/// Whether a player refused one arena may be sent to `arena` instead: the
+/// one rule every module that sends a refused player elsewhere follows
+/// (`arenaown`, `arenaperm` and the required packs of `extension`). The
+/// arena must be [`open_to`] them; where `arenaperm` runs, its
+/// `General:NeedCap` must be one they have; and they must have its
+/// required packs. Sending them where any one of those refuses them would
+/// only send them on again, or leave them where they may not be
+/// (oss-server#724, #729, #732). The caller checks that `arena` is running.
+pub fn may_stay(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) -> bool {
+    let Some(base) = zone.arenas.get(arena).map(|a| a.basename.clone()) else {
+        return false;
+    };
+    open_to(zone, player, &base)
         && (!zone.modules.is_loaded("arenaperm")
             || crate::modules::arenaperm::has_permission(zone, player, arena))
+        && crate::modules::extension::packs_ok(zone, player, arena)
 }
 
 /// Sends a player who may not enter `arena` to another arena they may stay
@@ -1023,7 +1025,7 @@ fn keep_out(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
     open.sort_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)");
     let other = open
         .into_iter()
-        .find(|(id, b)| may_stay(zone, player, *id, b))
+        .find(|(id, _)| may_stay(zone, player, *id))
         .map(|(id, _)| id);
     match other {
         Some(o) => {
