@@ -981,25 +981,28 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId)
     keep_out(zone, player, arena);
 }
 
-/// Sends a player who may not enter `arena` to another arena that is open,
-/// as `arenaperm` does, or out of the zone when there is none.
+/// Sends a player who may not enter `arena` to another arena that is open
+/// to them, as `arenaperm` does, or out of the zone when there is none: a
+/// public arena first, then any other. An arena that is closed, or invite
+/// only to a player not on its list, is not open to them; sending them to
+/// one would only send them out again (oss-server#724).
 fn keep_out(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
     let base = zone
         .arenas
         .get(arena)
         .map(|a| a.basename.clone())
         .unwrap_or_default();
-    let open: Vec<(crate::arena::ArenaId, String)> = zone
+    let mut open: Vec<(crate::arena::ArenaId, String)> = zone
         .arenas
         .iter()
         .filter(|a| a.id != arena && a.status == crate::arena::ArenaStatus::Running)
         .map(|a| (a.id, a.basename.clone()))
         .collect();
+    open.sort_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)");
     let other = open
-        .iter()
-        .filter(|(_, b)| !is_closed(zone, b))
-        .min_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)")
-        .map(|(id, _)| *id);
+        .into_iter()
+        .find(|(_, b)| !is_closed(zone, b) && controls::may_be_in(zone, player, b))
+        .map(|(id, _)| id);
     match other {
         Some(o) => {
             if let Some(p) = zone.players.get_mut(player) {
