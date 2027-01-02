@@ -741,6 +741,52 @@ fn a_player_entering_a_suspended_arena_is_sent_out() {
     );
 }
 
+/// #706: a player who finishes entering a suspended arena and disconnects
+/// before the next tick, when they would be sent out, is simply gone: the
+/// zone moves no one, and the arena is left empty.
+#[test]
+fn a_player_who_leaves_before_being_sent_out_is_left_alone() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    for _ in 0..10 {
+        if t.playing(bob) {
+            break;
+        }
+        t.tick();
+    }
+    assert!(t.playing(bob), "in duel until the next tick");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+    t.texts(bob);
+    core_mod::kick(&mut t.zone, bob);
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert!(!t.playing(bob), "gone, not sent anywhere");
+    assert!(
+        !t.texts(bob).iter().any(|s| s.contains("has closed")),
+        "told nothing after leaving"
+    );
+    let duel: Vec<_> = t
+        .zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename == "duel")
+        .map(|a| a.id)
+        .collect();
+    assert!(
+        duel.iter()
+            .all(|&a| t.zone.players.in_arena(a).next().is_none()),
+        "duel is empty"
+    );
+}
+
 /// #706: a player who has asked for an arena and is on their way in counts
 /// as in it, and is kept out once it is archived.
 #[test]

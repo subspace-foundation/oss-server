@@ -637,7 +637,9 @@ nothing behind.
 
 A new map for an arena with players in it waits in `owner/pending/` (a newer
 one replaces it) and goes in once the arena is empty; the zone looks every
-second. Each write that succeeds appends a `changed` event to the arena log,
+second. Players on their way in count as in it, as they do for `occupied`:
+one who asked to go there and is waiting to go in, or is partway in, holds
+the map back too, and so do the players going back in after a restart. Each write that succeeds appends a `changed` event to the arena log,
 which only sites that ask for them (`ready.arena_changes`) are sent.
 
 ### The owner's pack
