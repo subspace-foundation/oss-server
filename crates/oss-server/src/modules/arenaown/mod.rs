@@ -1644,17 +1644,23 @@ impl Module for ArenaOwnModule {
                     .arena
                     .and_then(|a| z.arenas.get(a))
                     .map(|a| a.basename.to_ascii_lowercase());
-                // Closed while they were entering, after the pre-enter check
-                // let them through (oss-server#706): out again on the next
-                // tick, once every module has seen them enter.
+                // Closed while they were entering, or made invite only (or
+                // they were taken off its list) so that they may no longer be
+                // in it, after the pre-enter check let them through
+                // (oss-server#706, #724): out again on the next tick, once
+                // every module has seen them enter.
                 if let (Some(a), Some(b)) = (ev.arena, &base)
-                    && is_closed(z, b)
+                    && (is_closed(z, b) || !controls::may_be_in(z, ev.player, b))
                 {
                     let (p, b) = (ev.player, b.clone());
                     z.set_timer(me, 1, 0, move |z| {
-                        let inside = z.players.get(p).is_some_and(|x| x.is_playing_in(a));
-                        if inside && is_closed(z, &b) {
+                        if !z.players.get(p).is_some_and(|x| x.is_playing_in(a)) {
+                            return false;
+                        }
+                        if is_closed(z, &b) {
                             send_one_out(z, p, &b);
+                        } else if !controls::may_be_in(z, p, &b) {
+                            controls::send_uninvited_out(z, p, &b);
                         }
                         false
                     });

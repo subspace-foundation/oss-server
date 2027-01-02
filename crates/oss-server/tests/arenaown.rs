@@ -1274,6 +1274,99 @@ fn an_invite_only_arena_sends_out_and_keeps_out_the_uninvited() {
     assert_eq!(t.arena_of(carol).as_deref(), Some("0"));
 }
 
+/// #724: a player partway into an arena, past the check that keeps the
+/// uninvited out, when it becomes invite only ends up in the default arena,
+/// told it is invite only; the owner, entering the same way, stays.
+#[test]
+fn a_player_entering_as_the_arena_becomes_invite_only_is_sent_out() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "not in duel");
+    assert!(t.playing(bob), "in the default arena");
+    assert!(
+        t.texts(bob)
+            .iter()
+            .any(|m| m.contains("duel is now invite only")),
+        "told why"
+    );
+
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "open", "invited": []}),
+    );
+    let alice = t.join("Alice", "0");
+    t.enter_partway(alice, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(
+        t.arena_of(alice).as_deref(),
+        Some("duel"),
+        "the owner stays"
+    );
+    assert!(t.playing(alice));
+}
+
+/// #724: the same for a player taken off the invite list while entering;
+/// one still on it, entering as someone else is taken off, stays.
+#[test]
+fn a_player_entering_as_they_are_taken_off_the_invite_list_is_sent_out() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Bob", "Carol", "Helpful"]}),
+    );
+    let bob = t.join("Bob", "0");
+    t.enter_partway(bob, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Carol", "Helpful"]}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "not in duel");
+    assert!(t.playing(bob), "in the default arena");
+    assert!(
+        t.texts(bob)
+            .iter()
+            .any(|m| m.contains("duel is now invite only")),
+        "told why"
+    );
+
+    let carol = t.join("Carol", "0");
+    t.enter_partway(carol, "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Carol"]}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(carol).as_deref(), Some("duel"), "still invited");
+    assert!(t.playing(carol));
+}
+
 #[test]
 fn a_hidden_arena_is_entered_by_name_but_not_listed() {
     let mut t = T::new(CONTROLS);
