@@ -22,8 +22,9 @@ in an arena's section is enough for what stays in that arena.
 
 ## `?setgroup` and `?rmgroup`
 
-Giving or taking away a group also needs `higher_than_<group>` for every
-group that counts for the target, as before. On top of that:
+As before, in every form, `?setgroup <group>` needs `higher_than_<group>`
+for the group being given, and both commands need `higher_than_<g>` for
+every group `g` that counts for the target. On top of that:
 
 | Form | Needs, in a zone-wide group |
 | --- | --- |
@@ -49,7 +50,10 @@ in the target's arena. A zone that adds them to a group gets the sender's
 rights over the target judged there too: the `higher_than_<group>` checks
 above count the groups the sender has in the target's arena, not in their
 own. An arena's staff have no rights over players in another arena unless
-their groups there give them.
+their groups there give them. A session group of the sender's
+(`?grplogin`, `?setgroup -t`) doesn't count there either, for these checks
+or for `rprivcmd_<name>`: they count the groups the staff list and the
+arena's record give the sender in that arena.
 
 `?setgroup` still refuses `arenaowner` and `arenacomod` in a zone with owned
 arenas, whoever asks: they come from the arenas' records (`?arenaowner`).
