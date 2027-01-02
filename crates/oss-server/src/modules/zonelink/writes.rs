@@ -1038,6 +1038,13 @@ pub trait OwnerWorld: ArenaWorld {
     fn features(&mut self, _arena: &str) -> Vec<Value> {
         Vec::new()
     }
+    /// Whether the arena owner's files (`owner.json`, `owner.conf`) are
+    /// held by a feature op under way, whose rollback would put them back
+    /// as they were before it (zone-link 0.27.0: an op that adds a module
+    /// clears the owner's values in its section).
+    fn owner_files_held(&mut self, _arena: &str) -> bool {
+        false
+    }
     /// The settings the owner set, (section, key, value), without the
     /// template's: what a settings write replaces, for an exact undo.
     fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
@@ -2373,6 +2380,22 @@ pub fn finish(
         Ok(c) => c,
         Err(e) => return fail(e),
     };
+    // a write of the owner's files waits for a feature op that holds them:
+    // its rollback would put them back, and lose this write
+    let owner_files = !matches!(
+        plan.what,
+        What::SetScript(..)
+            | What::RemoveScript(_)
+            | What::EnableScript(..)
+            | What::WipeScriptData
+            | What::Timers(_)
+    );
+    if owner_files && world.owner_files_held(&plan.arena) {
+        return fail(err(
+            "busy",
+            "A feature op is changing this arena; try again.",
+        ));
+    }
     let content = world.content(&plan.arena).unwrap_or_default();
     let name = plan.arena.clone();
     let (change, ok, what) = match &plan.what {
@@ -2382,6 +2405,13 @@ pub fn finish(
             let settings_content = world.settings_content(&name);
             let owned = ArenaOwnerSettings::new(policy, settings_content.as_ref());
             if let Err(e) = all_set_fits(&owned, &world.owner_values(&name), list) {
+                return fail(e);
+            }
+            // and each is still an owner setting: an op that added a module
+            // to the arena since has locked its section, and cleared it
+            // (zone-link 0.27.0, Applying), so a value written now would
+            // reach the module
+            if let Err(e) = owner_rows(&owned, list, false) {
                 return fail(e);
             }
             settings_change(&name, list)
@@ -2877,12 +2907,15 @@ pub struct SettingsWritten {
 }
 
 /// A settings write from inside the zone (`?ownerset`, and modules such as
-/// an assistant), by an authenticated `player` (lower case): the same
-/// checks as a site's `set_arena_settings`, in the same order (who may, the
-/// zone allows settings writes, each key is an owner setting, an active
-/// record, the per-minute limit shared with the site, each value fits), then
-/// the change and its `changed` event. `None` removes the owner's value, so
-/// the arena takes the template's again.
+/// an assistant), by an authenticated `player` (lower case): the checks of
+/// a site's `set_arena_settings` (who may, the zone allows settings writes,
+/// each key is an owner setting, an active record, the owner's files not
+/// held by a feature op under way (`busy`), the per-minute limit shared
+/// with the site, each value fits), then the change and its `changed`
+/// event. A site's write takes its minute when it begins and meets `busy`
+/// at its turn ([`finish`]); this one meets `busy` before the minute, so a
+/// write refused `busy` here uses none. `None` removes the owner's value,
+/// so the arena takes the template's again.
 pub fn set_settings(
     book: &mut Book,
     world: &mut dyn OwnerWorld,
@@ -2906,6 +2939,14 @@ pub fn set_settings(
     let owned = ArenaOwnerSettings::new(policy, content.as_ref());
     let rows = owner_rows(&owned, changes, false)?;
     active(record)?;
+    // as a site's write waits at its turn ([`finish`]): a feature op's
+    // rollback would put the owner's files back, and lose this write
+    if world.owner_files_held(&name) {
+        return Err(err(
+            "busy",
+            "A feature op is changing this arena; try again.",
+        ));
+    }
     take_minute(world, policy, &name)?;
     values_fit(&owned, &rows)?;
     let had = world.owner_values(&name);

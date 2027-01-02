@@ -391,6 +391,139 @@ pub fn facts(zone: &Zone) -> Facts {
     }
 }
 
+/// The settings sections this server's own code reads, lower case, beside
+/// the client settings' sections ([`crate::clientset::names`]) and the
+/// zone's native modules' names. See [`server_section`].
+const SERVER_SECTIONS: &[&str] = &[
+    "admin",
+    "anticheat",
+    "arenas",
+    "assistant",
+    "ban",
+    "banners",
+    "billing",
+    "bots",
+    "brick",
+    "chat",
+    "config",
+    "cost",
+    "directory",
+    "extensions",
+    "features",
+    "flag",
+    "general",
+    "grants",
+    "grouppasswords",
+    "hill",
+    "hud",
+    "items",
+    "kill",
+    "king",
+    "lag",
+    "latency",
+    "listen",
+    "lua",
+    "matchmaking",
+    "message",
+    "misc",
+    "modules",
+    "nameeffects",
+    "net",
+    "notify",
+    "npc",
+    "opensec",
+    "owner",
+    "ownersettingtext",
+    "packs",
+    "packsettings",
+    "periodic",
+    "persist",
+    "prize",
+    "redirects",
+    "rewards",
+    "rpg",
+    "security",
+    "shipvisual",
+    "skins",
+    "soccer",
+    "spawn",
+    "spectator",
+    "squad",
+    "staff",
+    "team",
+    "turfreward",
+    "turfstats",
+    "users",
+    "voicemenu",
+    "webstatus",
+    "zonelink",
+];
+
+/// Whether a module `id` (any case) names one of the server's own settings
+/// sections: one its code reads (a list kept beside this), a client settings
+/// section (a ship's, `Bullet`, `Flag`, `Soccer`, `PrizeWeight` and the
+/// rest), or a native module's. A feature module may not take such an id:
+/// the op that adds a module clears the module's section in each arena it
+/// adds it to (zone-link 0.27.0, Applying), which would take out the
+/// staff's own settings of the server, and the module would read them as
+/// its own.
+pub fn server_section(zone: &Zone, id: &str) -> bool {
+    code_section(id) || zone.modules.is_loaded(&id.to_ascii_lowercase())
+}
+
+/// Whether `id` (any case) is a section the server's code reads or a client
+/// settings section: [`server_section`] without the native modules.
+fn code_section(id: &str) -> bool {
+    use crate::clientset::names;
+    let client = names::LONG_NAMES
+        .iter()
+        .chain(names::SHORT_NAMES.iter())
+        .chain(names::BYTE_NAMES.iter())
+        .chain(names::PRIZEWEIGHT_NAMES.iter())
+        .filter_map(|n| n.split_once(':').map(|(s, _)| s))
+        .chain(names::SHIP_NAMES.iter().copied());
+    SERVER_SECTIONS.iter().any(|s| s.eq_ignore_ascii_case(id))
+        || client.into_iter().any(|s| s.eq_ignore_ascii_case(id))
+}
+
+/// [`bundle::resolve`], with `module_taken` for a module id that names one
+/// of the server's own settings sections ([`server_section`]), as for a
+/// native module (feature-bundle, Module identity): `have` is none, no
+/// feature holds it. Not for a module this feature's installed version
+/// already runs: an update that keeps it adds it nowhere, so clears
+/// nothing, and a feature installed before this check stays updatable.
+fn resolve(
+    zone: &Zone,
+    f: &bundle::Feature,
+    module_id: Option<&str>,
+    module_api: Option<&str>,
+    view: &ZoneView,
+    scope: &str,
+) -> Vec<Unmet> {
+    let mut unmet = bundle::resolve(f, module_id, module_api, view, scope);
+    if let Some(id) = module_id
+        && server_section(zone, id)
+        && view.modules.get(id) != Some(&Some(f.id.clone()))
+        && !unmet.iter().any(|u| u.kind == "module_taken")
+    {
+        // in the spec's order: after the API checks, where module_taken is
+        let at = unmet
+            .iter()
+            .take_while(|u| matches!(u.kind, "server_api" | "module_api"))
+            .count();
+        unmet.insert(
+            at,
+            Unmet {
+                kind: "module_taken",
+                name: Some(id.into()),
+                need: f.id.clone(),
+                have: None,
+            },
+        );
+    }
+    unmet
+}
+
 fn zone_view(zone: &Zone, p: &Paths, records: &Records) -> ZoneView {
     let (a, b, c) = settings::API;
     let api = zone
@@ -822,7 +955,8 @@ fn checking(
         Scope::Arenas(_) => "arena",
     };
     let module = checked.module.as_ref().map(|m| &m.manifest);
-    let unmet = bundle::resolve(
+    let unmet = resolve(
+        zone,
         f,
         module.map(|m| m.id.as_str()),
         module.map(|m| m.api.as_str()),
@@ -1314,6 +1448,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -1636,6 +1771,7 @@ pub fn update(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -1969,6 +2105,7 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(
         zone,
@@ -2059,6 +2196,7 @@ pub fn remove(zone: &mut Zone, who: Who, req: Remove, done: Done<bool>) {
         to: None,
         sha256: Some(installed.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let module = installed.module.clone();
     let delete = req.delete_data;
@@ -2612,7 +2750,8 @@ pub fn owner_install(
         }
         let module = checked.module.as_ref().map(|m| &m.manifest);
         if installed.is_none() {
-            let unmet = bundle::resolve(
+            let unmet = resolve(
+                zone,
                 f,
                 module.map(|m| m.id.as_str()),
                 module.map(|m| m.api.as_str()),
@@ -2628,6 +2767,24 @@ pub fn owner_install(
                 e.detail.unmet = unmet;
                 return Err(e);
             }
+        } else if let Some(id) = module.map(|m| m.id.as_str())
+            && server_section(zone, id)
+        {
+            // a feature installed before [`resolve`] refused such an id:
+            // adding its module to one more arena would clear the section
+            // there, the staff's own settings of the server
+            let mut e = OpError::new(
+                "unmet",
+                STAGE,
+                "The bundle does not resolve against the zone.",
+            );
+            e.detail.unmet = vec![Unmet {
+                kind: "module_taken",
+                name: Some(id.into()),
+                need: f.id.clone(),
+                have: None,
+            }];
+            return Err(e);
         }
         let given: BTreeMap<String, Option<String>> = req
             .settings
@@ -2767,6 +2924,7 @@ pub fn owner_install(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -2931,6 +3089,7 @@ pub fn owner_set(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(
         zone,
@@ -3155,6 +3314,7 @@ pub fn owner_graphics(
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(
         zone,
@@ -3243,6 +3403,7 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         to: None,
         sha256: Some(installed.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     apply(zone, p, tx, plan, done);
 }
@@ -3402,6 +3563,19 @@ struct Tx {
     /// succeeds: each store's arena base name, pack and changed `look.`
     /// keys.
     looks: Vec<(String, String, Vec<String>)>,
+    /// The module sections it clears (zone-link 0.27.0), logged when it
+    /// succeeds.
+    cleared: Vec<Cleared>,
+}
+
+/// A module's section cleared in an arena the op adds the module to
+/// (zone-link 0.27.0, Applying): the keys the arena's own configuration
+/// held there, and those its owner had set.
+struct Cleared {
+    arena: String,
+    module: String,
+    own: Vec<String>,
+    owner: Vec<String>,
 }
 
 /// What an op will change.
@@ -3967,6 +4141,22 @@ pub fn op_under_way(zone: &Zone) -> bool {
     zone.res.get::<Store>().is_some() && paths(zone).journal().exists()
 }
 
+/// Whether a feature op under way (or one a crash left, not rolled back
+/// yet) holds `file` in its journal: a rollback would put the file back as
+/// it was before the op, so nothing else may write it meanwhile. An op
+/// that clears a module's section holds the arena owner's files
+/// (zone-link 0.27.0, Applying). A journal written only in part holds
+/// nothing: its op changed nothing.
+pub fn journal_holds(zone: &Zone, file: &Path) -> bool {
+    if !op_under_way(zone) {
+        return false;
+    }
+    match store::read_journal(&paths(zone)) {
+        store::Found::Whole(j) => j.snapshot.iter().any(|s| s.path == file),
+        store::Found::Partial | store::Found::None => false,
+    }
+}
+
 /// `file_too_large` (0.45.0): the first arena, in name order, where a
 /// graphics file the op would build, one that `old` did not decide the
 /// same, holds pictures adding up to more than 7 MiB.
@@ -4036,6 +4226,29 @@ fn render(
     records: &Records,
     edits: &Edits,
     unpack: Option<&Unpack>,
+) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let mut out = render_conf(zone, p, records, edits)?;
+    // the graphics files (zone-link 0.29.0): rebuilt in the transaction
+    // of every change to a feature's pictures in an arena, removed with it
+    let old = store::read_records(p)?;
+    out.extend(gfx_writes(zone, p, records, &old, false, unpack));
+    let new = store::records_bytes(records);
+    let current = std::fs::read(p.records()).ok();
+    if new != current {
+        out.push((p.records(), new));
+    }
+    Ok(out)
+}
+
+/// [`render`]'s config files and the stores' files, without the graphics
+/// files or the records file: what the zone's configuration will read once
+/// an op's writes are made. Builds no pictures; a pack settings file it
+/// can't read is logged, as [`render`] logs it.
+fn render_conf(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    edits: &Edits,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let src = zone.cfg.source();
     let strip = Stripped(src);
@@ -4213,15 +4426,6 @@ fn render(
         }
     }
     out.extend(store_writes(zone, p, records, edits)?);
-    // the graphics files (zone-link 0.29.0): rebuilt in the transaction
-    // of every change to a feature's pictures in an arena, removed with it
-    let old = store::read_records(p)?;
-    out.extend(gfx_writes(zone, p, records, &old, false, unpack));
-    let new = store::records_bytes(records);
-    let current = std::fs::read(p.records()).ok();
-    if new != current {
-        out.push((p.records(), new));
-    }
     Ok(out)
 }
 
@@ -4575,9 +4779,21 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     let before = last_errors(zone, plan.module.as_deref());
     const STAGE: Option<&str> = Some("installing");
     stage(zone, "installing");
+    let clears = store::read_records(&p)
+        .map_err(|e| e.to_string())
+        .and_then(|old| {
+            let added = added_modules(zone, &p, &old, &plan.records, &plan.edits)?;
+            section_clears(zone, &p, &added, &plan.edits)
+        });
+    let (edits, owner_writes, cleared) = match clears {
+        Ok(v) => v,
+        Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
+    };
+    tx.cleared = cleared;
     let prepared = (|| {
-        let mut writes = render(zone, &p, &plan.records, &plan.edits, plan.unpack.as_ref())?;
+        let mut writes = render(zone, &p, &plan.records, &edits, plan.unpack.as_ref())?;
         writes.extend(plan.archive.as_ref().and_then(|a| a.signature.clone()));
+        writes.extend(owner_writes.into_iter().map(|(path, b)| (path, Some(b))));
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
@@ -4610,7 +4826,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
                 .map(|(d, _)| d.clone())
                 // a new arena file's folder (a zone pack's look values)
                 .chain(
-                    plan.edits
+                    edits
                         .keys()
                         .filter_map(|f| f.parent())
                         .filter(|d| !d.exists())
@@ -4874,6 +5090,20 @@ fn look_writes(
 }
 
 fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish: Done<()>) {
+    // the arenas that lost keys to a module added there (zone-link 0.27.0):
+    // an operator who wants a key a member of staff wrote sets it again
+    for c in &tx.cleared {
+        tracing::warn!(
+            target: "features",
+            op = tx.op,
+            feature = %tx.id,
+            arena = %c.arena,
+            module = %c.module,
+            keys = %c.own.join(","),
+            owner_keys = %c.owner.join(","),
+            "the module's section was cleared in the arena it was added to"
+        );
+    }
     // the record of every accepted look write (zone-link 0.18.0)
     for (arena, pack, keys) in &tx.looks {
         tracing::info!(
@@ -5101,6 +5331,133 @@ fn look_file(p: &Paths, target: &str) -> PathBuf {
     } else {
         arena_conf(p, &crate::arena::basename(target))
     }
+}
+
+/// The (arena, module) pairs an op adds (zone-link 0.27.0, Applying): a
+/// module runs in an arena after it that it did not run in before. A
+/// feature's module is a candidate in its arenas, or for scope `"zone"` in
+/// every arena that scope covers now, the public arenas' `(public)`
+/// included when it has a configuration of its own (the other template
+/// folders are not arenas). A candidate is kept only where the arena's
+/// configuration, as the op's config writes (`new` rendered over `edits`,
+/// [`render_conf`]) leave it, names the module in `[Lua] Modules` and does
+/// not now: an arena
+/// whose own `Modules` the zone scope doesn't reach, or that includes no
+/// file that names it, won't run the module, and nothing of it is cleared.
+fn added_modules(
+    zone: &Zone,
+    p: &Paths,
+    old: &Records,
+    new: &Records,
+    edits: &Edits,
+) -> Result<BTreeSet<(String, String)>, String> {
+    let now = zone.cfg.source();
+    let next = Rendered {
+        inner: now,
+        root: &p.root,
+        files: render_conf(zone, p, new, edits)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect(),
+    };
+    let runs_in = |src: &dyn crate::config::ConfSource, arena: &str, module: &str| {
+        ConfigFile::load(src, Some(&crate::arena::basename(arena)), "arena.conf").is_some_and(|c| {
+            parse_modules(c.get("Lua", "Modules").unwrap_or(""))
+                .contains_key(&module.to_ascii_lowercase())
+        })
+    };
+    let mut covered: Vec<String> = arenas_of(zone, p, &Scope::Zone)
+        .into_iter()
+        .filter(|a| !a.starts_with('('))
+        .collect();
+    let public = crate::arena::PUBLIC_BASENAME;
+    if arena_conf(p, public).is_file() {
+        covered.push(public.to_owned());
+    }
+    let runs = |records: &Records| -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        for r in records.values() {
+            let Some(m) = &r.module else { continue };
+            let arenas = if r.scope == "zone" {
+                &covered
+            } else {
+                &r.arenas
+            };
+            for a in arenas
+                .iter()
+                .filter(|a| !a.starts_with('(') || a.as_str() == public)
+            {
+                out.insert((a.clone(), m.clone()));
+            }
+        }
+        out
+    };
+    let before = runs(old);
+    Ok(runs(new)
+        .into_iter()
+        .filter(|pair| !before.contains(pair))
+        .filter(|(arena, module)| runs_in(&next, arena, module) && !runs_in(now, arena, module))
+        .collect())
+}
+
+/// What clearing the module's section in each arena of `added` changes
+/// (zone-link 0.27.0, Applying): `edits` with each arena file's own text
+/// cleared of the section, the writes of the arena owner's values without
+/// it, and what was taken out. An arena is cleared in the folder it reads
+/// its configuration from, a public arena's in `(public)`, each folder
+/// once. The store's block is left alone: the op's own settings for the
+/// module are written there.
+fn section_clears(
+    zone: &mut Zone,
+    p: &Paths,
+    added: &BTreeSet<(String, String)>,
+    edits: &Edits,
+) -> Result<
+    (
+        Edits,
+        crate::modules::arenaown::owner::FileWrites,
+        Vec<Cleared>,
+    ),
+    String,
+> {
+    let mut edits = edits.clone();
+    let mut owner_writes = Vec::new();
+    let mut cleared = Vec::new();
+    let folders: BTreeSet<(String, String)> = added
+        .iter()
+        .map(|(arena, module)| {
+            let base = crate::modules::arenaown::owner::folder_base(zone, arena)
+                .unwrap_or_else(|| crate::modules::arenaown::owner::base_of(arena));
+            (base, module.clone())
+        })
+        .collect();
+    for (arena, module) in &folders {
+        let path = arena_conf(p, arena);
+        let mut own = Vec::new();
+        if path.is_file() || edits.contains_key(&path) {
+            let (text, keys) = conf::clear_section(&own_text(&path, &edits), module);
+            if !keys.is_empty() {
+                edits.insert(path, text);
+                own = keys;
+            }
+        }
+        let mut owner = Vec::new();
+        if let Some((writes, keys)) =
+            crate::modules::arenaown::owner::without_section(zone, arena, module)?
+        {
+            owner_writes.extend(writes);
+            owner = keys;
+        }
+        if !own.is_empty() || !owner.is_empty() {
+            cleared.push(Cleared {
+                arena: arena.clone(),
+                module: module.clone(),
+                own,
+                owner,
+            });
+        }
+    }
+    Ok((edits, owner_writes, cleared))
 }
 
 /// A config file's own text, without the store's block: `edits`' when it
@@ -5548,6 +5905,7 @@ pub fn set_arena_zone_pack(
         to: Some(c.zp.version.clone()),
         sha256: Some(c.zp.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let (id, arena, changes) = (c.zp.pack_id, req.arena, c.changes);
     apply(
@@ -5689,6 +6047,7 @@ pub fn configure_zone_pack(
         to: Some(zp.version.clone()),
         sha256: Some(zp.sha256.clone()),
         looks: Vec::new(),
+        cleared: Vec::new(),
     };
     let id = zp.pack_id;
     apply(
@@ -6055,6 +6414,85 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every section the crate's code reads a setting of is one a module may
+    /// not take ([`code_section`]): a section read by new code has to join
+    /// the list too (oss-server#714). What it sees: a literal section as the
+    /// first argument of `.get` and the typed getters, on the same line or
+    /// the next, with a literal key after it; and every `const …SECTION…:
+    /// &str` a section is named by. A section name built at run time
+    /// (`Item<n>`, `Listen<n>`) it doesn't see; those are global-only.
+    #[test]
+    fn every_section_the_code_reads_is_a_server_section() {
+        fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("src").flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+        let calls = [
+            ".get(",
+            ".get_int(",
+            ".get_bool(",
+            ".get_str(",
+            ".get_u32(",
+            ".get_i32(",
+        ];
+        let name_ok = |name: &str| {
+            name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric())
+        };
+        let mut read = BTreeSet::new();
+        for path in &all {
+            let text = std::fs::read_to_string(path).expect("source");
+            for call in calls {
+                for (at, _) in text.match_indices(call) {
+                    // not in a comment
+                    let line = text[..at].rsplit('\n').next().unwrap_or_default();
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let Some(rest) = text[at + call.len()..].trim_start().strip_prefix('"') else {
+                        continue;
+                    };
+                    let Some(end) = rest.find('"') else { continue };
+                    let name = &rest[..end];
+                    let second = rest[end + 1..].trim_start();
+                    if name_ok(name)
+                        && second.starts_with(",")
+                        && second[1..].trim_start().starts_with('"')
+                    {
+                        read.insert(name.to_owned());
+                    }
+                }
+            }
+            for line in text.lines() {
+                let line = line.trim_start();
+                let line = line.strip_prefix("pub ").unwrap_or(line);
+                let Some((decl, value)) = line
+                    .strip_prefix("const ")
+                    .and_then(|l| l.split_once(": &str = \""))
+                else {
+                    continue;
+                };
+                let name = value.split('"').next().unwrap_or_default();
+                if decl.contains("SECTION") && name_ok(name) {
+                    read.insert(name.to_owned());
+                }
+            }
+        }
+        for seen in ["Flag", "General", "Rpg", "Staff", "Config"] {
+            assert!(read.contains(seen), "{seen}: {read:?}");
+        }
+        let missing: Vec<&String> = read.iter().filter(|s| !code_section(s)).collect();
+        assert!(missing.is_empty(), "not server sections: {missing:?}");
+    }
     use crate::config::{ConfSource, MemSource};
 
     /// A file the install would remove is skipped: the search goes on to the
