@@ -417,6 +417,11 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A player entering an arena as it becomes invite only ends up outside
+  it** (oss-server#724). When an arena becomes invite only, or a player is
+  taken off its invite list, one who was partway into it, past the check
+  that keeps the uninvited out, is now sent to arena `0` as soon as they
+  are in, told it is invite only. Before, they stayed in it.
 - **A player entering an arena as it closes ends up outside it**
   (oss-server#706). Suspending or archiving an arena, by staff or by its
   owner's discard, now also counts the players on their way into it: one
