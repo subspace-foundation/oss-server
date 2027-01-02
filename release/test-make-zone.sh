@@ -28,7 +28,24 @@ server=$(cd "$(dirname "$server")" && pwd)/$(basename "$server")
 
 work=$(mktemp -d)
 pid=
-cleanup() { [ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$work"; }
+# Stops the zone, then removes the work folder. The zone may still be writing
+# in its folder as it stops, so wait for it to exit first (killing it harder
+# after ten seconds, so this can't hang). The script keeps its own exit
+# status: a folder that won't go is a warning, not a failed run.
+cleanup() {
+	local rc=$?
+	if [ -n "$pid" ]; then
+		kill "$pid" 2>/dev/null || true
+		for _ in $(seq 50); do
+			kill -0 "$pid" 2>/dev/null || break
+			sleep 0.2
+		done
+		kill -9 "$pid" 2>/dev/null || true
+		wait "$pid" 2>/dev/null || true
+	fi
+	rm -rf "$work" || printf 'test-make-zone: warning: could not remove %s\n' "$work" >&2
+	exit "$rc"
+}
 trap cleanup EXIT
 
 # Refuses to write over a folder.
