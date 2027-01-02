@@ -516,6 +516,26 @@ pub fn counted_groups_of(zone: &Zone, player: PlayerId) -> Vec<(String, Counted)
         .collect()
 }
 
+/// Whether a group that counts for `player` zone-wide, or for the session,
+/// has `cap`. A group from one arena's section of the staff list, or from an
+/// owned arena's record, covers that arena only, so the forms of a staff
+/// command that reach past the arena (a group written to the zone-wide
+/// section or set for the session, `?setgroup -a` and `-t`) ask this rather
+/// than [`Capabilities::has_capability`].
+pub fn zone_wide_has_cap(zone: &mut Zone, player: PlayerId, cap: &str) -> bool {
+    counted_groups_of(zone, player)
+        .into_iter()
+        .filter(|(_, c)| matches!(c, Counted::ZoneWide | Counted::Session))
+        .any(|(g, _)| group_has(zone, &g, cap))
+}
+
+/// Whether the group `player` is reported in counts zone-wide: it is their
+/// staff list group for the whole zone, or a group for the session alone.
+/// `default` without a staff line is not: taking it away writes nothing.
+pub fn reported_group_is_zone_wide(zone: &Zone, player: PlayerId) -> bool {
+    matches!(current(zone, player).source, Source::Global | Source::Temp)
+}
+
 fn current(zone: &Zone, player: PlayerId) -> GroupData {
     zone.players
         .get(player)

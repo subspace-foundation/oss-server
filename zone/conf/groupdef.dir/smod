@@ -6,7 +6,9 @@ bypasssecurity
 
 ; what groups can this group control; an smod ranks at least as high as an
 ; arena's owner (zone-link 0.28.0: arenaowner ranks as smod), so an smod who
-; owns an arena is reported as an smod there (capman)
+; owns an arena is reported as an smod there (capman). In an arena's section
+; of staff.conf these give ?setgroup and ?rmgroup for that arena only; -a,
+; -t and zone-wide groups need them in a zone-wide group (docs/staff.md)
 higher_than_mod
 higher_than_arenaowner
 

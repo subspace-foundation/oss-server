@@ -15,7 +15,10 @@ isstaff
 
 ; what groups can this group control; a mod ranks at least as high as an
 ; arena's co-moderators (zone-link 0.28.0: arenacomod ranks as mod), so a mod
-; who co-moderates an arena is reported as a mod there (capman)
+; who co-moderates an arena is reported as a mod there (capman). In an
+; arena's section of staff.conf these give ?setgroup and ?rmgroup for that
+; arena only; -a, -t and zone-wide groups need them in a zone-wide group
+; (docs/staff.md)
 higher_than_default
 higher_than_arenacomod
 
