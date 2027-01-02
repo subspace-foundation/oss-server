@@ -779,7 +779,9 @@ pub struct Answer {
 fn takes(op: &str) -> &'static [(&'static str, bool)] {
     match op {
         "request_arena" => &[("name", true), ("pitch", true), ("template", false)],
-        "arena_status" | "approve_arena" | "archive_arena" | "revive_arena" => &[("name", true)],
+        "arena_status" | "approve_arena" | "revive_arena" => &[("name", true)],
+        // since 0.40.0 `move_players`
+        "archive_arena" => &[("name", true), ("move_players", false)],
         "list_my_arenas" => &[],
         "arena_log" => &[("name", false), ("after", false), ("with_changes", false)],
         "decline_arena" | "suspend_arena" => &[("name", true), ("reason", true)],
@@ -809,6 +811,8 @@ struct Args {
     with_changes: bool,
     /// `set_arena_limit`'s `per_player`: `None` for `null`.
     per_player: Option<u32>,
+    /// `archive_arena`'s `move_players` (since 0.40.0): `false` when absent.
+    move_players: bool,
 }
 
 fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Args> {
@@ -865,6 +869,11 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         None | Some(Value::Null) => None,
         Some(v) => Some(u32::try_from(v.as_u64().filter(|n| *n <= MAX_PER_PLAYER)?).ok()?),
     };
+    // a boolean; anything else, `null` included, is bad_request
+    let move_players = match args.get("move_players") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
     Some(Args {
         name,
         pitch,
@@ -875,7 +884,33 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         after,
         with_changes,
         per_player,
+        move_players,
     })
+}
+
+/// Since 0.40.0, the rate of an owner's discard and revive: whether one may
+/// begin now, sharing the arena's `WritesPerMinute` count with the owner
+/// writes. One that passes is begun, whether it then succeeds or fails.
+fn owner_rate(world: &mut dyn ArenaWorld, policy: &Policy, name: &str, now: u64) -> bool {
+    let recent = world
+        .begun(name)
+        .into_iter()
+        .filter(|&t| t + 60 > now)
+        .count();
+    if recent >= policy.writes_per_minute as usize {
+        return false;
+    }
+    world.begin(name, now);
+    true
+}
+
+/// The `limit_reached` answer of [`owner_rate`].
+fn owner_rate_fail(id: &str) -> Answer {
+    limit_fail(
+        id,
+        "Too many changes to this arena in a minute; try again soon.",
+        "per_minute",
+    )
 }
 
 /// A `limit_reached` answer for the policy limit `which`.
@@ -962,7 +997,6 @@ pub fn answer(
         "approve_arena"
             | "decline_arena"
             | "suspend_arena"
-            | "archive_arena"
             | "transfer_arena"
             | "adopt_arena"
             | "create_arena"
@@ -986,10 +1020,25 @@ pub fn answer(
             );
         }
     }
-    if op == "revive_arena" && !world.has_global_cap(&player, CAP_ARENAS) {
+    // an owner's discard and revive: the op is the owner's when the
+    // player's global group lacks zonelink_arenas
+    let by_owner = matches!(op, "archive_arena" | "revive_arena")
+        && !world.has_global_cap(&player, CAP_ARENAS);
+    if op == "revive_arena" && by_owner {
         let r = &book.records[&name];
         if !(r.owner == player && r.state == State::Archived) {
             return fail("forbidden", "Only the zone's staff may revive this arena.");
+        }
+    }
+    // since 0.40.0 the owner of a record that isn't declined may discard it
+    // where OwnerControls has discard; co-moderators never may
+    if op == "archive_arena" && by_owner {
+        let r = &book.records[&name];
+        if !(policy.controls.allows("discard") && r.owner == player && r.state != State::Declined) {
+            return fail(
+                "forbidden",
+                "Only the zone's staff, or the arena's owner where the zone allows it, may close this arena.",
+            );
         }
     }
     if in_flight >= super::ops::MAX_IN_FLIGHT {
@@ -1153,7 +1202,12 @@ pub fn answer(
             if book.records[&name].state != State::Active {
                 return fail("wrong_state", "Only an active arena can be archived.");
             }
-            if world.occupied(&name) {
+            if by_owner && !owner_rate(world, policy, &name, now) {
+                return owner_rate_fail(id);
+            }
+            // since 0.40.0 `move_players` sends them to the default arena,
+            // as `close` does for a suspended arena
+            if !a.move_players && world.occupied(&name) {
                 return fail("occupied", "Players are in that arena.");
             }
             book.records.get_mut(&name).expect("record").state = State::Archived;
@@ -1170,6 +1224,9 @@ pub fn answer(
                     "wrong_state",
                     "Only a suspended or archived arena can be revived.",
                 );
+            }
+            if by_owner && !owner_rate(world, policy, &name, now) {
+                return owner_rate_fail(id);
             }
             let r = book.records.get_mut(&name).expect("record");
             r.state = State::Active;
