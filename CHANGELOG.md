@@ -408,6 +408,15 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A player entering an arena as it closes ends up outside it**
+  (oss-server#706). Suspending or archiving an arena, by staff or by its
+  owner's discard, now also counts the players on their way into it: one
+  who asked to go there and is waiting to go in, or is partway in, is
+  counted for `occupied`, so an archive without `move_players` is refused
+  for them too. Such a player is kept out, or, if they were already past
+  the check that keeps players out, sent to arena `0` as soon as they are
+  in, told that it closed. Before, they were neither counted nor sent out,
+  and could end up in the closed arena.
 - **`get_settings` no longer sends keys named for a password, secret or
   token** (oss-server#710, zone-link 0.27.0 "Locked settings"). A key
   whose name holds `password`, `passwd`, `secret` or `token`, in any case

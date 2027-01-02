@@ -477,7 +477,8 @@ run the module and offered in the rest. These are the same settings an
 
 `OwnerSettings` may begin with the word `all`, in any case, alone or
 followed by typed entries (zone-link 0.27.0). Before writing it, read the
-[known limit](#known-limits) on a module added to an arena:
+[known limit](#known-limits) on a module that staff add to an arena by
+hand:
 
 ```ini
 [Arenas]
@@ -1103,14 +1104,15 @@ write nothing over it.
 - **A setting opened by `all` has no check beyond its type**: this server
   has no per-setting checks of a value for staff either, so any text of at
   most 1024 characters is written as it is.
-- **Adding a module to an arena doesn't clear its section yet**
-  (oss-server#714). A section named after a module is locked only while the
-  arena runs the module, so with `all` an owner can write keys there
-  before an owner feature or an update adds that module, and the module
-  then reads them. zone-link requires the op that adds a module to clear
-  its section first; until this server does, a zone that offers owner
-  features should weigh that before writing `all`. The test zone kit
-  doesn't write it yet for this reason.
+- **A module that staff add to an owned arena by hand doesn't clear its
+  section.** A section named after a module is locked only while the arena
+  runs the module, so with `all` an owner can write keys there while it
+  doesn't. A feature op that adds the module clears the section first, in
+  the arena's `arena.conf` and in the owner's values (zone-link 0.27.0,
+  oss-server#714; see [Feature bundles](zone-link.md#feature-bundles)). A
+  module named in the arena's configuration by hand is not a feature op:
+  it starts with a warning in the log naming the keys its owner wrote in
+  its section, and reads them until they are taken out (oss-server#725).
 - **An owner's value is kept as Latin-1**, as every setting is: a
   character above U+00FF is written as `?`. A value may not end in `\`,
   which would join the next line of `owner.conf` to it; it is `bad_value`.
