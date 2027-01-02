@@ -4242,7 +4242,8 @@ fn render(
 
 /// [`render`]'s config files and the stores' files, without the graphics
 /// files or the records file: what the zone's configuration will read once
-/// an op's writes are made. Builds no pictures and logs nothing.
+/// an op's writes are made. Builds no pictures; a pack settings file it
+/// can't read is logged, as [`render`] logs it.
 fn render_conf(
     zone: &Zone,
     p: &Paths,
