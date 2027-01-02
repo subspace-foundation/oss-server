@@ -28,8 +28,10 @@ pub const OPS: &[&str] = &[
 ];
 
 /// The kinds of control `OwnerControls` may allow, in the order `zone_info`
-/// reports them.
-pub const KINDS: &[&str] = &["privacy", "restart", "messages"];
+/// reports them. Since zone-link 0.40.0 `discard` lets an arena's owner
+/// archive it ([`archive_arena`](super::arenas::answer)); it allows none of
+/// the control ops.
+pub const KINDS: &[&str] = &["privacy", "restart", "messages", "discard"];
 
 /// The highest `InvitesMax`, and the most names `invited` may give.
 pub const MAX_INVITES: u32 = 1000;
@@ -97,7 +99,7 @@ impl ControlPolicy {
                     allowed.insert(*k);
                 }
                 None => warn.push(format!(
-                    "Arenas:OwnerControls entry {e:?} is not privacy, restart or messages: ignored"
+                    "Arenas:OwnerControls entry {e:?} is not privacy, restart, messages or discard: ignored"
                 )),
             }
         }
@@ -150,7 +152,8 @@ impl ControlPolicy {
         into["restarts_per_hour"] = self.restarts_per_hour.into();
     }
 
-    fn allows(&self, kind: &str) -> bool {
+    /// Whether `OwnerControls` allows `kind`, one of [`KINDS`].
+    pub fn allows(&self, kind: &str) -> bool {
         self.kinds.contains(&kind)
     }
 }

@@ -1,6 +1,7 @@
 //! The chat commands: how classic clients, and anyone without the pack, use
 //! matchmaking. Each runs the same function a pack's request does.
 
+use super::board;
 use super::group::{self, GroupOp};
 use super::queue::{self, say, st};
 use super::{MatchId, Outcome, lifecycle};
@@ -226,18 +227,27 @@ fn c_mm(zone: &mut Zone, inv: &Invocation<'_>) {
     let admin = zone
         .iface::<dyn Capabilities>()
         .is_some_and(|c| c.has_capability(zone, inv.sender, super::CAP_ADMIN));
-    if !admin {
-        say(
-            zone,
-            inv.sender,
-            "?mm is for matchmaking staff (the matchmaking_admin capability).",
-        );
-        return;
-    }
     let params = inv.params.trim();
     let (first, rest) = params
         .split_once(char::is_whitespace)
         .map_or((params, ""), |(a, b)| (a, b.trim()));
+    // the leaderboard and ranks are for everyone
+    if first.eq_ignore_ascii_case("top") {
+        board::top(zone, inv.sender, rest);
+        return;
+    }
+    if first.eq_ignore_ascii_case("rating") {
+        board::rating(zone, inv.sender, rest, admin);
+        return;
+    }
+    if !admin {
+        say(
+            zone,
+            inv.sender,
+            "Usage: ?mm top <group> [page] | rating [name] [group]. The rest of ?mm is for matchmaking staff (the matchmaking_admin capability).",
+        );
+        return;
+    }
     let mut words = rest.split_whitespace();
     match (!first.is_empty())
         .then(|| first.to_ascii_lowercase())
@@ -282,7 +292,12 @@ fn c_mm(zone: &mut Zone, inv: &Invocation<'_>) {
         Some(other) => match super::mm_command(zone, other) {
             Some(f) => f(zone, inv.sender, rest),
             None => {
-                let mut usage = vec!["queues".to_owned(), "cancel <match>".to_owned()];
+                let mut usage = vec![
+                    "queues".to_owned(),
+                    "cancel <match>".to_owned(),
+                    "top <group> [page]".to_owned(),
+                    "rating [name] [group]".to_owned(),
+                ];
                 for (name, args) in super::mm_usages(zone) {
                     usage.push(if args.is_empty() {
                         name
@@ -363,8 +378,8 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         (
             "mm",
             help(
-                "[queues | cancel <match>]",
-                "Staff: shows the queues and matches, or cancels a match.",
+                "[top <group> [page] | rating [name] [group] | queues | cancel <match>]",
+                "Everyone: a rating group's leaderboard this season, or a player's rating and rank. Staff: also the queues and matches, or cancels a match.",
             ),
             c_mm,
         ),

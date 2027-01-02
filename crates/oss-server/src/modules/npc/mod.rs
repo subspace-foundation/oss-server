@@ -117,8 +117,8 @@ pub struct Npcs {
     /// Arenas whose world was dropped while the worlds were taken; [`put`]
     /// drops them.
     drops: Vec<ArenaId>,
-    /// Players who left while the worlds were taken.
-    leaves: Vec<PlayerId>,
+    /// Players who left while the worlds were taken, with their names.
+    leaves: Vec<(PlayerId, String)>,
     /// Players who left the zone while the worlds were taken.
     disconnects: Vec<PlayerId>,
     /// The zone's spawn queue: spawns waiting for room, first come first
@@ -213,8 +213,8 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     let stand_in = WORLDS
         .with(|w| w.borrow_mut().remove(&k))
         .unwrap_or_default();
-    for player in stand_in.leaves {
-        remove_player(&mut npcs, player);
+    for (player, name) in stand_in.leaves {
+        remove_player(&mut npcs, player, &name);
     }
     for player in stand_in.disconnects {
         forget_player(&mut npcs, player);
@@ -521,20 +521,23 @@ fn on_kill(zone: &mut Zone, ev: &Kill) {
     }
 }
 
-fn remove_player(npcs: &mut Npcs, player: PlayerId) {
+/// Player `player`, named `name`, left the arena.
+fn remove_player(npcs: &mut Npcs, player: PlayerId, name: &str) {
     let pid = i64::from(player.0);
     for st in npcs.arenas.values_mut() {
         if st.players.remove(&pid) {
             st.world.run(|eng| eng.remove_player(pid));
         }
         // nothing of theirs is kept, so a pid used again inherits no
-        // waiting estimate, report time, position history or count, nor
-        // damage dealt (a kill's credit or a share of its loot) (#594)
+        // waiting estimate, report time, position history or count (#594)
         st.estimates.forget(pid);
         st.estimated.remove(&pid);
-        for by in st.damage.values_mut() {
-            by.remove(&pid);
-        }
+        st.spectating.remove(&pid);
+        // the engine keeps their damage to an NPC, so they forfeit their
+        // share of its kill: a kill is credited to no one for damage that
+        // is out of the tally, and neither they, back without hitting it,
+        // nor another given their id, is paid a share (#688)
+        world::went_away(st, pid, name);
     }
 }
 
@@ -553,10 +556,15 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
         _ => {}
     }
     if ev.action == Action::LeaveArena {
+        let name = zone
+            .players
+            .get(ev.player)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
         with(zone, |npcs| {
-            remove_player(npcs, ev.player);
+            remove_player(npcs, ev.player, &name);
             if npcs.taken {
-                npcs.leaves.push(ev.player);
+                npcs.leaves.push((ev.player, name));
             }
         });
     }
