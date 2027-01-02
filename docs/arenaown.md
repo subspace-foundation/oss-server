@@ -123,7 +123,7 @@ arena) or like another record that wasn't declined.
 | `requested` | Waiting for staff (`Mode = approve`). Nothing is made yet. |
 | `active` | The arena exists, from its template; the owner has `arenaowner` in it. |
 | `declined` | Staff said no, with a public reason. A new request for the name replaces the record. |
-| `suspended` | Staff closed it, with a public reason. Players in it are sent to arena `0`, and nobody may enter. The files are kept. |
+| `suspended` | Staff closed it, with a public reason. Players in it, or on their way in, are sent to arena `0`, and nobody may enter. The files are kept. |
 | `archived` | Closed because nobody used it, or staff or its owner archived it. Nobody may enter; the files are kept; the owner or staff can revive it. An arena with players in it is not archived, unless the archive asks for them to be moved (`move_players`). |
 
 Staff may suspend an active or archived arena, archive an active one, revive
@@ -137,6 +137,12 @@ unless it sets `move_players` to `true` (zone-link 0.40.0): then the arena
 is archived and the players in it are sent to arena `0`, each told that it
 has closed. `move_players` is a boolean and may be left out (meaning
 `false`); any other value is `bad_request`.
+
+A player on their way into the arena counts as in it, for `occupied` and
+when it closes: one who asked to go there and is waiting to go in, or who
+is partway in. When the arena is suspended or archived, such a player is
+kept out, or, if they were already past the check that keeps players out,
+sent to arena `0` as soon as they are in, told that it has closed.
 
 ## Giving an arena from the configuration an owner
 
