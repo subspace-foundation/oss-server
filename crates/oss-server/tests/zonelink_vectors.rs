@@ -1155,8 +1155,9 @@ fn script_states_follow_the_record_and_the_running_arena() {
 /// `set_arena_settings` and `arena_content` ones), and `get_settings`'
 /// (keys named for a password, a secret or a token left out). Not here:
 /// the `owner_script` cases, which run scripts, the two feature cases,
-/// whose op clears a module's section first (oss-server#714), and
-/// `oall-setting-text`, which expects
+/// whose op clears a module's section first, which need a features store
+/// (`module_section_clear_vectors` in zonelink_features_vectors runs
+/// them), and `oall-setting-text`, which expects
 /// `forbidden` for a key outside the owner settings alphabet where the
 /// spec's text says `bad_request` (subspace-extensions#520;
 /// `locked_settings_stay_refused` in owner_settings_all checks a locked

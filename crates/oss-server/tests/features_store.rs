@@ -76,6 +76,8 @@ struct Spec<'a> {
     pack_extra: &'a str,
     /// More `feature.toml` lines, at its end (`[pack_settings]`).
     feature_extra: &'a str,
+    /// The module's id in `server/module.toml`.
+    module_id: &'a str,
 }
 
 impl Default for Spec<'_> {
@@ -92,6 +94,7 @@ impl Default for Spec<'_> {
             module: true,
             pack_extra: "",
             feature_extra: "",
+            module_id: MODULE,
         }
     }
 }
@@ -129,8 +132,8 @@ fn bundle(s: &Spec<'_>) -> Bundle {
     };
     feature.push_str(&format!("\n{}", s.feature_extra));
     let module = format!(
-        "id = \"{MODULE}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
-        s.version, s.settings
+        "id = \"{}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
+        s.module_id, s.version, s.settings
     );
     let pack_path = format!("pack/{}-{}.zip", s.pack_id, s.version);
     let mut files: Vec<(&str, &[u8])> = vec![("feature.toml", feature.as_bytes())];
@@ -1155,6 +1158,190 @@ fn a_zone_wide_install_goes_in_the_default_arena_config() {
     })
     .expect("removed");
     assert_eq!(tree(&dir.0), before);
+}
+
+/// zone-link 0.27.0 (Applying): a zone-wide install clears the module's
+/// section only in the arenas that will run the module once it is in: one
+/// that sets its own `[Lua] Modules` (which the install adds it to), one
+/// that reads the zone's defaults' (where the install names it), but not
+/// one that does neither, whose keys are its staff's for something else
+/// (oss-server#714).
+#[test]
+fn a_zone_wide_install_clears_the_section_only_where_the_module_will_run() {
+    let dir = temp_zone();
+    let w = |path: &str, text: &str| {
+        let p = dir.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, text).expect("write");
+    };
+    w(
+        "arenas/turf/arena.conf",
+        &format!("{ARENA_CONF}[beacon_run]\nStale = 1\n"),
+    );
+    w(
+        "arenas/inherits/arena.conf",
+        "#include arenas/(default)/arena.conf\n[General]\nMap = inherits.lvl\n[beacon_run]\nStale = 1\n",
+    );
+    w(
+        "arenas/plain/arena.conf",
+        "[General]\nMap = plain.lvl\n[beacon_run]\nStale = 1\n",
+    );
+    let mut h = H::new(&dir);
+    let mut req = install_req(bundle(&Spec::default()), "0.1.0");
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed");
+    for arena in ["turf", "inherits"] {
+        let conf = read(&dir, &format!("arenas/{arena}/arena.conf"));
+        assert!(!conf.contains("Stale"), "{arena}: {conf}");
+    }
+    let plain = read(&dir, "arenas/plain/arena.conf");
+    assert!(plain.contains("[beacon_run]\nStale = 1\n"), "{plain}");
+    assert!(!plain.contains("beacon_run:"), "{plain}");
+}
+
+/// A module may not take the id of a settings section the server reads
+/// itself (a client setting's, a native one's): adding it would clear that
+/// section of the staff's settings in each arena (zone-link 0.27.0,
+/// Applying), so the install is refused `module_taken`, as for a native
+/// module, with no feature holding it (oss-server#714).
+#[test]
+fn a_module_named_for_a_server_settings_section_is_refused() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let before = tree(&dir.0);
+    for id in ["flag", "soccer", "warbird", "prizeweight", "general"] {
+        let b = bundle(&Spec {
+            module_id: id,
+            ..Spec::default()
+        });
+        let e = h.install(install_req(b, "0.1.0")).expect_err("unmet");
+        assert_eq!((e.code, e.stage), ("unmet", Some("checking")), "{id}");
+        assert_eq!(e.detail.unmet.len(), 1, "{id}: {:?}", e.detail.unmet);
+        let u = &e.detail.unmet[0];
+        assert_eq!(
+            (
+                u.kind,
+                u.name.as_deref(),
+                u.need.as_str(),
+                u.have.as_deref()
+            ),
+            ("module_taken", Some(id), ID, None),
+            "{id}"
+        );
+        assert_eq!(tree(&dir.0), before, "{id}");
+    }
+    // an arena owner's first install of such a bundle, the same
+    for id in ["flag", "rpg"] {
+        let b = bundle(&Spec {
+            module_id: id,
+            feature_extra: "[owner.settings]\nRoundSecs = { min = 10, max = 3600 }\n",
+            ..Spec::default()
+        });
+        let (s, done) = slot();
+        let req = ops::OwnerInstall {
+            arena: "turf".into(),
+            id: ID.into(),
+            version: "0.1.0".into(),
+            bundle: b,
+            settings: BTreeMap::new(),
+        };
+        ops::owner_install(
+            &mut h.zone,
+            Who::default(),
+            req,
+            8,
+            Box::new(|_| true),
+            done,
+        );
+        let e = h.wait(&s).expect_err("unmet");
+        assert_eq!(
+            (e.code, e.stage),
+            ("unmet", Some("checking")),
+            "{id}: {e:?}"
+        );
+        let u = &e.detail.unmet[0];
+        assert_eq!(
+            (u.kind, u.name.as_deref(), u.have.as_deref()),
+            ("module_taken", Some(id), None),
+            "{id}"
+        );
+        assert_eq!(tree(&dir.0), before, "{id}");
+    }
+    assert!(oss_server::modules::features::ops::server_section(
+        &h.zone, "Flag"
+    ));
+    assert!(!oss_server::modules::features::ops::server_section(
+        &h.zone, MODULE
+    ));
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+}
+
+/// A feature installed before the check on server sections, whose module
+/// has such an id, is still updated (an update that keeps its module adds
+/// it nowhere), but not added to one more arena by its owner, which would
+/// clear the section there (oss-server#714).
+#[test]
+fn a_feature_holding_a_server_section_id_updates_but_goes_in_no_new_arena() {
+    let dir = temp_zone();
+    std::fs::create_dir_all(dir.0.join("arenas/duel")).expect("duel");
+    std::fs::write(dir.0.join("arenas/duel/arena.conf"), ARENA_CONF).expect("duel");
+    let mut h = H::new(&dir);
+    let spec = |version| Spec {
+        version,
+        module_id: "king",
+        feature_extra: "[owner.settings]\nRoundSecs = { min = 10, max = 3600 }\n",
+        ..Spec::default()
+    };
+    assert_eq!(
+        h.install(install_req(bundle(&spec("0.1.0")), "0.1.0"))
+            .expect_err("refused now")
+            .code,
+        "unmet"
+    );
+    // as it was installed before: the same feature, its module renamed in
+    // the record and the zone's configuration
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let p = paths(&dir);
+    let mut records = store::read_records(&p).expect("records");
+    records.get_mut(ID).expect("record").module = Some("king".into());
+    std::fs::write(p.records(), store::records_bytes(&records).expect("bytes")).expect("write");
+    ops::render_records(&mut h.zone).expect("render");
+    let turf = read(&dir, "arenas/turf/arena.conf");
+    assert!(turf.contains("king"), "{turf}");
+    let update = Update {
+        id: ID.into(),
+        version: "0.2.0".into(),
+        bundle: bundle(&spec("0.2.0")),
+        settings: BTreeMap::new(),
+    };
+    h.update(update).expect("updated, its module kept");
+    let (s, done) = slot();
+    let req = ops::OwnerInstall {
+        arena: "duel".into(),
+        id: ID.into(),
+        version: "0.2.0".into(),
+        bundle: bundle(&spec("0.2.0")),
+        settings: BTreeMap::new(),
+    };
+    let before = read(&dir, "arenas/duel/arena.conf");
+    ops::owner_install(
+        &mut h.zone,
+        Who::default(),
+        req,
+        8,
+        Box::new(|_| true),
+        done,
+    );
+    let e = h.wait(&s).expect_err("unmet");
+    assert_eq!(e.code, "unmet", "{e:?}");
+    let u = &e.detail.unmet[0];
+    assert_eq!(
+        (u.kind, u.name.as_deref(), u.have.as_deref()),
+        ("module_taken", Some("king"), None)
+    );
+    assert_eq!(read(&dir, "arenas/duel/arena.conf"), before);
 }
 
 #[test]

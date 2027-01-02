@@ -304,8 +304,13 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `oss_server::modules::zonelink::{scripts, writes}` implement.
   `tests/zonelink_vectors.rs` runs the script ops' `answer` cases and
   `transfer_arena`'s, checking their count, and `zone_info`'s script policy;
-  the `owner_script` cases, which run scripts, and the cases of
-  `OwnerSettings` `all` wait for those parts.
+  `OwnerSettings` `all`'s `set_arena_settings` and `arena_content` cases
+  (all but one, as the test says),
+  and `get_settings`'; the `owner_script` cases, which run scripts, wait
+  for that part. `tests/zonelink_features_vectors.rs` runs the two feature
+  cases, whose op clears a module's section first, with the archive of
+  `fixtures/zone-link/beacon-skin-1.2.0.feature.zip` copied from the same
+  commit.
 - `zone-link/owner-settings-keys.json` (copied at commit
   `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.31.0 wrote it):
   owner settings over several keys, `OwnerSettings` then `OwnerSettings2`

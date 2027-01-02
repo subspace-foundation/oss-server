@@ -353,6 +353,10 @@ fn zone_dir(i: &Value) -> TempDir {
     if let Some(v) = i["policy"]["owner_writes"].as_str() {
         arenas += &format!("OwnerWrites = {v}\n");
     }
+    // zone-link 0.27.0: `all` opens every setting that is not locked
+    if let Some(v) = i["policy"]["owner_settings"].as_str() {
+        arenas += &format!("OwnerSettings = {v}\n");
+    }
     if !arenas.is_empty() {
         global += &format!("[Arenas]\n{arenas}");
     }
@@ -438,10 +442,39 @@ fn zone_dir(i: &Value) -> TempDir {
             owner_files.push(json!({"name": n, "size": data.len(), "sha256": sha_hex(&data)}));
             level_files.push(format!("owner/{n}"));
         }
-        if !owner_files.is_empty() {
+        // the arena's own settings, as its configuration holds them, or
+        // with `seed_owner` (this harness's, oss-server#714) as its owner's
+        // values, in owner.json and the owner.conf the arena includes
+        let seeded: Vec<(&str, &str, &str)> = a["settings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|st| {
+                (
+                    st["section"].as_str().expect("section"),
+                    st["key"].as_str().expect("key"),
+                    st["value"].as_str().expect("value"),
+                )
+            })
+            .collect();
+        let as_owner = i["seed_owner"] == true && !seeded.is_empty();
+        let lines = |list: &[(&str, &str, &str)]| -> String {
+            list.iter()
+                .map(|(s, k, v)| format!("{s}:{k} = {v}\n"))
+                .collect()
+        };
+        if !owner_files.is_empty() || as_owner {
+            let mut state = json!({"files": owner_files});
+            if as_owner {
+                state["settings"] = json!(seeded);
+                w(
+                    &format!("arenas/{folder}/owner.conf"),
+                    lines(&seeded).as_bytes(),
+                );
+            }
             w(
                 &format!("arenas/{folder}/owner.json"),
-                json!({"files": owner_files}).to_string().as_bytes(),
+                state.to_string().as_bytes(),
             );
         }
         let level_line = if level_files.is_empty() {
@@ -449,10 +482,15 @@ fn zone_dir(i: &Value) -> TempDir {
         } else {
             format!("LevelFiles = {}\n", level_files.join(","))
         };
+        let own = if as_owner {
+            "#include owner.conf\n".to_string()
+        } else {
+            lines(&seeded)
+        };
         w(
             &format!("arenas/{folder}/arena.conf"),
             format!(
-                "[General]\nMap = {name}.lvl\n{level_line}[Lua]\nModules =\n{}",
+                "[General]\nMap = {name}.lvl\n{level_line}[Lua]\nModules =\n{}{own}",
                 look_lines(i, name)
             )
             .as_bytes(),
@@ -1291,6 +1329,9 @@ fn finish(
 ) -> Value {
     let i = &c["input"];
     model.over.store(true, Ordering::SeqCst);
+    if i["check_cleared"] == true {
+        check_cleared(&mut h.zone, p, i);
+    }
     // a rollback that failed left the records unreadable; put them back as
     // the operator would, to read what is installed
     if model.sabotaged.load(Ordering::SeqCst) {
@@ -1459,6 +1500,65 @@ fn finish(
         "frames": frames,
         "after": after,
     })
+}
+
+/// After an op that adds a module to an arena (zone-link 0.27.0, Applying),
+/// what the case seeded in the arenas' settings is gone from the
+/// configuration the module reads, the arena's merged one: a key is there
+/// only as the feature's own settings give it. The owner's values hold
+/// none of the module's section either (oss-server#714). A setting this
+/// harness marks `kept`, in an arena the op does not add the module to or
+/// after an op that rolled back, is still there as it was, in the owner's
+/// values too when the case seeded it there.
+fn check_cleared(zone: &mut oss_server::zone::Zone, p: &store::Paths, i: &Value) {
+    use oss_server::modules::arenaown::owner;
+    let records = store::read_records(p).expect("records");
+    for a in i["zone"]["arenas"].as_array().expect("arenas") {
+        let name = a["name"].as_str().expect("arena name");
+        for st in a["settings"].as_array().into_iter().flatten() {
+            let section = st["section"].as_str().expect("section");
+            let key = st["key"].as_str().expect("key");
+            if st["kept"] == true {
+                let cfg = zone
+                    .cfg
+                    .open_arena(&owner::base_of(name))
+                    .expect("arena config");
+                assert_eq!(
+                    cfg.get(section, key),
+                    st["value"].as_str(),
+                    "{name} {section}:{key} kept"
+                );
+                if i["seed_owner"] == true {
+                    let held = owner::section_keys(zone, name, section);
+                    assert!(held.iter().any(|k| k == key), "{name} owner keys {held:?}");
+                }
+                continue;
+            }
+            let Some(r) = records.values().find(|r| {
+                r.module
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(section))
+            }) else {
+                panic!("no feature runs {section} in {name}");
+            };
+            let written = [name, "zone"]
+                .iter()
+                .filter_map(|t| r.settings.get(*t))
+                .find_map(|s| s.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)))
+                .map(|(_, v)| v.clone());
+            let cfg = zone
+                .cfg
+                .open_arena(&owner::base_of(name))
+                .expect("arena config");
+            assert_eq!(
+                cfg.get(section, key).map(str::to_owned),
+                written,
+                "{name} {section}:{key}"
+            );
+            let held = owner::section_keys(zone, name, section);
+            assert!(held.is_empty(), "{name} owner keys {held:?}");
+        }
+    }
 }
 
 /// The `.pack.sig` files in the zone's pack folder.
@@ -1841,6 +1941,141 @@ fn zone_packs_owner_vectors() {
         grouped_stores(&mut c["expect"]["ok"]["after"]["stores"]);
     }
     run_all(cases, 30);
+}
+
+/// zone-link 0.27.0, locked settings: the owner-scripts cases of ops that
+/// add a module to an arena, which clear its section there first
+/// (oss-server#714).
+#[test]
+fn module_section_clear_vectors() {
+    let ids = [
+        "osc-install-clears-section",
+        "osc-update-adds-module-clears",
+    ];
+    let cases: Vec<Value> = load("owner-scripts")
+        .into_iter()
+        .filter(|c| ids.contains(&c["id"].as_str().unwrap_or_default()))
+        .map(|c| without_unbuilt(&c))
+        .collect();
+    // each as given, the seeded keys in the arena's configuration, and
+    // again as its owner's values; both times the harness reads what the
+    // arena's configuration holds after the op
+    let mut all = Vec::new();
+    for c in cases {
+        for owner in [false, true] {
+            let mut c = c.clone();
+            c["input"]["check_cleared"] = json!(true);
+            if owner {
+                c["input"]["seed_owner"] = json!(true);
+                c["id"] = json!(format!("{} (owner values)", c["id"].as_str().expect("id")));
+            }
+            all.push(c);
+        }
+    }
+    run_all(all, ids.len() * 2);
+}
+
+/// zone-link 0.27.0, Applying: an `install_feature` clears the module's
+/// section in each arena it adds the module to, one of its `arenas` or,
+/// for scope `"zone"`, each arena the zone has, a public one's in
+/// `(public)`; an arena it does not add the module to keeps its keys, and
+/// an install whose start fails rolls back, putting the keys back. The
+/// features cases, with keys the harness seeds in the module's section
+/// (oss-server#714).
+#[test]
+fn install_feature_clears_module_section() {
+    let set = |section: &str, key: &str, value: &str, kept: bool| json!({"section": section, "key": key, "value": value, "kept": kept});
+    // a start that fails rolls back: the cleared keys are back
+    let rollback: [(&str, Vec<(&str, Value)>); 1] = [(
+        "install-start-failed",
+        vec![
+            ("duel", set("beacon_run", "RoundSecs", "9", true)),
+            ("duel", set("Beacon_Run", "Stale", "1", true)),
+            ("pub", set("beacon_run", "Stale", "1", true)),
+        ],
+    )];
+    let seeds: [(&str, Vec<(&str, Value)>); 2] = [
+        (
+            "install-arena",
+            vec![
+                ("duel", set("beacon_run", "RoundSecs", "9", false)),
+                ("duel", set("Beacon_Run", "Stale", "1", false)),
+                ("pub", set("beacon_run", "Stale", "1", true)),
+            ],
+        ),
+        (
+            "install-zone",
+            vec![
+                ("duel", set("Beacon_Run", "Stale", "1", false)),
+                ("pub", set("beacon_run", "RoundSecs", "9", false)),
+                ("0", set("beacon_run", "Stale", "1", false)),
+            ],
+        ),
+    ];
+    let features = load("features");
+    let mut cases = Vec::new();
+    for (id, seeded) in seeds.iter().chain(&rollback) {
+        let c = features.iter().find(|c| c["id"] == *id).expect("case");
+        for owner in [false, true] {
+            let mut c = c.clone();
+            for (arena, st) in seeded {
+                let a = c["input"]["zone"]["arenas"]
+                    .as_array_mut()
+                    .expect("arenas")
+                    .iter_mut()
+                    .find(|a| a["name"] == *arena)
+                    .expect("arena");
+                a["settings"]
+                    .as_array_mut()
+                    .expect("settings")
+                    .push(st.clone());
+            }
+            c["input"]["check_cleared"] = json!(true);
+            if owner {
+                c["input"]["seed_owner"] = json!(true);
+                c["id"] = json!(format!("{id} (owner values)"));
+            }
+            cases.push(c);
+        }
+    }
+    // no public arena runs: (public) is cleared all the same, as its
+    // configuration is what one reads when it starts
+    let mut c = features
+        .iter()
+        .find(|c| c["id"] == "install-zone")
+        .expect("case")
+        .clone();
+    let zero = c["input"]["zone"]["arenas"]
+        .as_array_mut()
+        .expect("arenas")
+        .iter_mut()
+        .find(|a| a["name"] == "0")
+        .expect("arena 0");
+    zero["live"] = json!(false);
+    zero["settings"] = json!([set("beacon_run", "Stale", "1", false)]);
+    // the module runs in no public arena, so none is in its status
+    let frame = c["expect"]["ok"]["frames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .position(|f| f.pointer("/ok/feature/status").is_some())
+        .expect("the answer frame");
+    for at in [
+        "/expect/ok/after/features/0/status".to_owned(),
+        format!("/expect/ok/frames/{frame}/ok/feature/status"),
+    ] {
+        let status = c
+            .pointer_mut(&at)
+            .and_then(Value::as_array_mut)
+            .expect("status");
+        let before = status.len();
+        status.retain(|s| s["arena"] != "0");
+        assert_eq!(status.len(), before - 1, "arena 0 was in the status");
+    }
+    c["input"]["check_cleared"] = json!(true);
+    c["id"] = json!("install-zone (no public arena running)");
+    cases.push(c);
+    run_all(cases, 7);
 }
 
 /// The pack signature files beside the pack archives (zone-link 0.42.0 to
