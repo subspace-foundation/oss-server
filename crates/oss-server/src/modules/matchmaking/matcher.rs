@@ -100,9 +100,9 @@
 //! | `PatienceSeconds` | `120` | Seconds after which an entry is out of patience (0 to 3600; 0 puts every entry's wait first). |
 //! | `MonthlySeasons` | (none) | Rating groups that start a new season each month. |
 //!
-//! Staff commands (with the `matchmaking_admin` capability):
-//! `?mm rating <name> [group]` shows a player's rating; `?mm season new
-//! <group>` starts a new season.
+//! Staff start a new season with `?mm season new <group>` (with the
+//! `matchmaking_admin` capability). Leaderboards and ranks, and `?mm
+//! rating`, are in [`board`](super::board), which reads the ratings here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -1213,17 +1213,22 @@ pub(crate) struct Book {
     dropped: u64,
     /// When the last warning about the store being behind was given.
     warned: Option<u64>,
-    /// Ratings by (lower-case name, group), each in the season it was
-    /// last played in.
+    /// Ratings by (lower-case name, lower-case group), each in the season
+    /// it was last played in: one per player and group however queues spell
+    /// the group.
     ratings: HashMap<(String, String), PlayerRating>,
     /// Holds by lower-case name, from the last [`HOLD_WINDOW`] seconds.
     pub(crate) holds: HashMap<String, Vec<Hold>>,
+    /// Manual season counts by lower-case group.
     manual: HashMap<String, u32>,
     /// Duel records by lower-case name.
     duels: HashMap<String, StoredDuel>,
     monthly: Vec<String>,
     next_match: u64,
     model: Model,
+    /// Bumped whenever a rating or a season changes, so a leaderboard knows
+    /// to rank again.
+    changes: u64,
     /// The Unix time at a tick, so times follow the zone's clock.
     clock: (u64, Ticks),
 }
@@ -1242,12 +1247,19 @@ impl Default for Book {
             monthly: Vec::new(),
             next_match: 1,
             model: Model::default(),
+            changes: 0,
             clock: (wall_unix(), Ticks(0)),
         }
     }
 }
 
 impl Book {
+    /// The key a group is kept under: its name in lower case, so queues
+    /// that spell it differently share its ratings and seasons.
+    fn group_key(group: &str) -> String {
+        group.to_ascii_lowercase()
+    }
+
     fn seasons(&self, group: &str) -> Seasons {
         if self.monthly.iter().any(|g| g.eq_ignore_ascii_case(group)) {
             Seasons::Monthly
@@ -1256,22 +1268,30 @@ impl Book {
         }
     }
 
-    fn season(&self, group: &str, now: u64) -> String {
-        let manual = self.manual.get(group).copied().unwrap_or(0);
+    /// The group's season now.
+    pub(crate) fn season(&self, group: &str, now: u64) -> String {
+        let manual = self
+            .manual
+            .get(&Self::group_key(group))
+            .copied()
+            .unwrap_or(0);
         self.seasons(group).season_at(now, manual)
     }
 
     /// The player's rating row for this season: carried over from an
-    /// earlier season (mean kept, uncertainty raised, placement again), or
-    /// new.
-    fn current(&self, key: &str, group: &str, now: u64) -> PlayerRating {
+    /// earlier season (mean kept, uncertainty raised, placement and record
+    /// again), or new.
+    pub(crate) fn current(&self, key: &str, group: &str, now: u64) -> PlayerRating {
         let season = self.season(group, now);
-        match self.ratings.get(&(key.to_owned(), group.to_owned())) {
+        match self.ratings.get(&(key.to_owned(), Self::group_key(group))) {
             Some(r) if r.season == season => r.clone(),
             Some(r) => PlayerRating {
                 season,
                 rating: self.model.new_season(r.rating),
                 games: 0,
+                wins: 0,
+                losses: 0,
+                draws: 0,
                 ..r.clone()
             },
             None => PlayerRating {
@@ -1281,18 +1301,39 @@ impl Book {
                 rating: self.model.rating(),
                 games: 0,
                 last_played: 0,
+                name: String::new(),
+                wins: 0,
+                losses: 0,
+                draws: 0,
             },
         }
     }
 
     /// The rating with decay since the last rated match.
-    fn decayed(&self, r: &PlayerRating, now: u64) -> Rating {
+    pub(crate) fn decayed(&self, r: &PlayerRating, now: u64) -> Rating {
         if r.last_played == 0 {
             r.rating
         } else {
             self.model
                 .decay(r.rating, now.saturating_sub(r.last_played))
         }
+    }
+}
+
+impl Book {
+    /// Every rating row of `group` (as a queue names it, case ignored), each
+    /// in the season it was last played in: read-only, for leaderboards.
+    pub(crate) fn rows<'a>(&'a self, group: &'a str) -> impl Iterator<Item = &'a PlayerRating> {
+        let g = Self::group_key(group);
+        self.ratings
+            .iter()
+            .filter(move |((_, k), _)| *k == g)
+            .map(|(_, r)| r)
+    }
+
+    /// Goes up whenever a rating or a season changes.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
     }
 }
 
@@ -1562,8 +1603,16 @@ impl Ratings for StoredRatings {
         let mut changes = Vec::new();
         let mut writes = Vec::new();
         let mut players = Vec::new();
+        let won = result
+            .winner
+            .filter(|w| result.teams.iter().any(|(f, _)| f == w));
         for (t, team) in teams.iter().enumerate() {
             let (freq, played) = &result.teams[t];
+            let outcome = match won {
+                None => Outcome::Draw,
+                Some(w) if w == *freq => Outcome::Win,
+                Some(_) => Outcome::Loss,
+            };
             for (k, (key, row, before, share)) in team.iter().enumerate() {
                 let new = after
                     .as_ref()
@@ -1571,10 +1620,19 @@ impl Ratings for StoredRatings {
                     .filter(|_| *share >= MIN_SHARE);
                 if let Some(new) = new {
                     let games = row.games + 1;
+                    let [wins, losses, draws] = match outcome {
+                        Outcome::Win => [1, 0, 0],
+                        Outcome::Loss => [0, 1, 0],
+                        Outcome::Draw => [0, 0, 1],
+                    };
                     let next = PlayerRating {
                         rating: new,
                         games,
                         last_played: now,
+                        name: played[k].name.clone(),
+                        wins: row.wins.saturating_add(wins),
+                        losses: row.losses.saturating_add(losses),
+                        draws: row.draws.saturating_add(draws),
                         ..row.clone()
                     };
                     let change = match rating::display(new, games) {
@@ -1587,7 +1645,9 @@ impl Ratings for StoredRatings {
                         change.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
                     ));
                     writes.push(Write::Rating(next.clone()));
-                    b.ratings.insert((key.clone(), group.clone()), next);
+                    b.ratings
+                        .insert((key.clone(), Book::group_key(group)), next);
+                    b.changes += 1;
                 }
                 players.push(MatchPlayer {
                     player: key.clone(),
@@ -1624,7 +1684,7 @@ impl Ratings for StoredRatings {
                     };
                     let rating = b
                         .ratings
-                        .get(&(key.clone(), group.clone()))
+                        .get(&(key.clone(), Book::group_key(group)))
                         .and_then(|r| rating::display(r.rating, r.games));
                     let mut d = b.duels.get(&key).cloned().unwrap_or_else(|| StoredDuel {
                         player: key.clone(),
@@ -1781,7 +1841,8 @@ pub fn update(
 
 // ---- staff commands --------------------------------------------------------
 
-fn rating_groups(zone: &mut Zone) -> Vec<String> {
+/// Every queue's rating group, once each, as the first queue names it.
+pub(crate) fn rating_groups(zone: &mut Zone) -> Vec<String> {
     let mut gs: Vec<String> = Vec::new();
     for q in &st(zone).queues {
         if !gs.iter().any(|g| g.eq_ignore_ascii_case(&q.rating_group)) {
@@ -1789,51 +1850,6 @@ fn rating_groups(zone: &mut Zone) -> Vec<String> {
         }
     }
     gs
-}
-
-fn mm_rating(zone: &mut Zone, sender: PlayerId, args: &str) {
-    let mut words = args.split_whitespace();
-    let Some(name) = words.next() else {
-        say(zone, sender, "Usage: ?mm rating <name> [group]");
-        return;
-    };
-    let groups = match words.next() {
-        // a queue's group, however it is typed
-        Some(g) => vec![
-            rating_groups(zone)
-                .into_iter()
-                .find(|q| q.eq_ignore_ascii_case(g))
-                .unwrap_or_else(|| g.to_owned()),
-        ],
-        None => rating_groups(zone),
-    };
-    if groups.is_empty() {
-        say(zone, sender, "This zone has no rating groups.");
-        return;
-    }
-    let now = unix(zone);
-    let key = name.to_ascii_lowercase();
-    let lines: Vec<String> = {
-        let b = book(zone);
-        groups
-            .iter()
-            .map(|g| {
-                let row = b.current(&key, g, now);
-                let r = b.decayed(&row, now);
-                let shown = match rating::display(r, row.games) {
-                    Some(d) => d.to_string(),
-                    None => format!("placement, {} of {PLACEMENT_MATCHES}", row.games),
-                };
-                format!(
-                    "{name} in {g} (season {}): {shown}; mu {:.2}, sigma {:.2}, {} game(s)",
-                    row.season, r.mu, r.sigma, row.games
-                )
-            })
-            .collect()
-    };
-    for l in lines {
-        say(zone, sender, &l);
-    }
 }
 
 fn mm_season(zone: &mut Zone, sender: PlayerId, args: &str) {
@@ -1860,8 +1876,9 @@ fn mm_season(zone: &mut Zone, sender: PlayerId, args: &str) {
     let now = unix(zone);
     let (n, season) = {
         let b = book(zone);
-        let n = b.manual.get(&group).copied().unwrap_or(0) + 1;
-        b.manual.insert(group.clone(), n);
+        let n = b.manual.get(&Book::group_key(&group)).copied().unwrap_or(0) + 1;
+        b.manual.insert(Book::group_key(&group), n);
+        b.changes += 1;
         (n, b.season(&group, now))
     };
     submit(zone, Write::ManualSeason(group.clone(), n));
@@ -1905,20 +1922,30 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         clock: (now_unix, zone.now()),
         ..Book::default()
     };
+    // a group stored under two spellings keeps the row played last
     for r in snap.ratings {
-        book.ratings.insert((r.player.clone(), r.group.clone()), r);
+        let k = (r.player.clone(), Book::group_key(&r.group));
+        if book
+            .ratings
+            .get(&k)
+            .is_none_or(|old| old.last_played <= r.last_played)
+        {
+            book.ratings.insert(k, r);
+        }
     }
     for h in snap.holds {
         book.holds.entry(h.player.clone()).or_default().push(h);
     }
-    book.manual = snap.manual_seasons.into_iter().collect();
+    for (g, n) in snap.manual_seasons {
+        let m = book.manual.entry(Book::group_key(&g)).or_default();
+        *m = (*m).max(n);
+    }
     for d in snap.duel_stats {
         book.duels.insert(d.player.clone(), d);
     }
     book.writer = Some(Writer::spawn(store, Box::new(report)));
     zone.res.insert(book);
     super::set_ratings(zone, Arc::new(StoredRatings));
-    super::register_mm_command(zone, "rating", "<name> [group]", Arc::new(mm_rating));
     super::register_mm_command(zone, "season", "new <group>", Arc::new(mm_season));
     let now = zone.now();
     zone.timers.add(

@@ -102,3 +102,6 @@ cmd_return
 cmd_sub
 cmd_requestsub
 cmd_duelstats
+; ?mm top and ?mm rating: the leaderboard and ranks (the rest of ?mm also needs
+; matchmaking_admin, which only staff groups have)
+cmd_mm
