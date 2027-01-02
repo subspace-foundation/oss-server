@@ -790,7 +790,7 @@ fn owner_lock_modules(
 ) -> Vec<String> {
     let mut m = running.to_vec();
     for (sec, k, v) in cfg {
-        if sec == "lua"
+        if sec.eq_ignore_ascii_case("lua")
             && (k.eq_ignore_ascii_case("Modules") || k.eq_ignore_ascii_case("NpcModules"))
         {
             // `name` or `name:pack`, the module being `name` either way
@@ -799,6 +799,45 @@ fn owner_lock_modules(
     }
     m.extend(zone.modules.loaded().map(str::to_owned));
     m
+}
+
+/// The modules the locked settings of the arena whose base name is `base`
+/// count (zone-link 0.27.0), for its owner settings: the Lua modules
+/// running in each arena of that base name, the ones its `[Lua] Modules`
+/// and `NpcModules` name, and every module of the zone's own, as its owner
+/// scripts count them. `cfg` is the arena's configuration, (section, key,
+/// value). When what runs can't be read now, the rest, marked not
+/// complete, so `all` opens nothing while they still lock their sections.
+pub fn owner_settings_lock_modules(
+    zone: &Zone,
+    base: &str,
+    cfg: &[(String, String, String)],
+) -> crate::modules::zonelink::writes::LockModules {
+    let mut running = Vec::new();
+    let mut complete = true;
+    if let Some(k) = key(zone) {
+        let ids: Vec<ArenaId> = zone
+            .arenas
+            .iter()
+            .filter(|a| a.basename.eq_ignore_ascii_case(base))
+            .map(|a| a.id)
+            .collect();
+        complete = ZONES.with(|z| {
+            let Ok(z) = z.try_borrow() else {
+                return false;
+            };
+            for id in &ids {
+                if let Some(m) = z.get(&k).and_then(|zl| zl.arenas.get(id)) {
+                    running.extend(m.keys().filter(|n| owner_script_of(n).is_none()).cloned());
+                }
+            }
+            true
+        });
+    }
+    crate::modules::zonelink::writes::LockModules {
+        modules: owner_lock_modules(zone, cfg, &running),
+        complete,
+    }
 }
 
 /// Whether an owner script may run in `arena`, one of the zone's or a

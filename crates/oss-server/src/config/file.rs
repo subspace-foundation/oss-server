@@ -16,6 +16,9 @@ pub const MAX_KEY_LEN: usize = 64;
 struct Entry {
     key: String,
     value: String,
+    /// Where the key was first defined, counting every definition: its
+    /// place in [`ConfigFile::iter_in_order`].
+    seq: usize,
 }
 
 /// A config file with everything it includes, flattened into `Section:Key`
@@ -27,6 +30,8 @@ pub struct ConfigFile {
     sources: Vec<PathBuf>,
     table: HashMap<String, Entry>,
     warnings: Vec<String>,
+    /// The next definition's [`Entry::seq`].
+    next: usize,
 }
 
 fn is_space(b: u8) -> bool {
@@ -143,8 +148,16 @@ impl ConfigFile {
     }
 
     fn insert(&mut self, key: String, value: String) {
+        let next = self.next;
+        self.next += 1;
+        // a later definition replaces the value and spelling, and keeps the
+        // place of the first
+        let seq = self
+            .table
+            .get(&key.to_ascii_lowercase())
+            .map_or(next, |e| e.seq);
         self.table
-            .insert(key.to_ascii_lowercase(), Entry { key, value });
+            .insert(key.to_ascii_lowercase(), Entry { key, value, seq });
     }
 
     /// Resolved path of the base file.
@@ -217,6 +230,16 @@ impl ConfigFile {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.table
             .values()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+    }
+
+    /// [`ConfigFile::iter`] in the order the keys were first defined, the
+    /// base file's before what it includes after them.
+    pub fn iter_in_order(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut entries: Vec<&Entry> = self.table.values().collect();
+        entries.sort_unstable_by_key(|e| e.seq);
+        entries
+            .into_iter()
             .map(|e| (e.key.as_str(), e.value.as_str()))
     }
 
@@ -335,6 +358,25 @@ mod tests {
         assert_eq!(cf.get_raw("orphan"), None);
         assert_eq!(cf.warnings().len(), 1);
         assert_eq!(cf.get_int("Misc", "Missing", -5), -5);
+    }
+
+    #[test]
+    fn in_order_keeps_where_each_key_was_first_defined() {
+        let cf = ConfigFile::from_text(
+            "[Ship1]\nInitialSpeed = 1\n[Misc]\nGreetMessage = a\n\
+             [Kill]\nBounty = 4\n[ship1]\ninitialspeed = 2\n[Misc]\nLate = z\n",
+        );
+        let keys: Vec<(&str, &str)> = cf.iter_in_order().collect();
+        assert_eq!(
+            keys,
+            [
+                ("ship1:initialspeed", "2"),
+                ("Misc:GreetMessage", "a"),
+                ("Kill:Bounty", "4"),
+                ("Misc:Late", "z"),
+            ],
+            "a later definition keeps the first one's place and gives its spelling"
+        );
     }
 
     #[test]

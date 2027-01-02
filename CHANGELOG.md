@@ -7,11 +7,32 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **`OwnerSettings = all`: every setting that is not locked**
+  (oss-server#698, zone-link 0.27.0 "Every setting"). `OwnerSettings` may
+  begin with `all`, alone or followed by typed entries. Then an owner may
+  set any setting of their arena that is not locked: one a typed entry
+  names keeps its type, and any other is text of at most 1024 characters.
+  `arena_content` lists the typed entries, then the arena's other settings
+  in the order its configuration has them, and `zone_info` reports
+  `owner_settings_all`. The locked settings are zone-link's: the ones the
+  link never sends, the sections `Packs`, `Modules`, `Lua`, `Npc`,
+  `Grants`, `Security`, `Features`, `ZoneLink`, `OwnerSettingText` and
+  `Arenas`, a section named after a module the arena runs (the zone's own
+  modules included, so `[Chat]` in a zone that loads `chat`), and any key
+  holding `password`, `passwd`, `secret` or `token`. An owner holds at most
+  1024 values this way (then `limit_reached`, `limit` `"settings"`), and a
+  `Section:Key` longer than 62 characters is refused. `?ownerset` lists
+  the owner's other values and says any other setting may be set. `all` is
+  off unless the operator writes it. Until oss-server#714, adding a module
+  to an arena doesn't clear its section, so keys an owner wrote there
+  beforehand reach the module; the test-zone kit keeps its short list
+  until then. See docs/arenaown.md#every-setting.
+
 - **Owners may discard their arena** (oss-server#699, zone-link 0.40.0).
   A new `OwnerControls` kind, `discard`, lets the owner of an arena whose
   record is active archive it themselves from the site, and revive it
-  later. It is off by default: a zone that doesn't list `discard` is as
-  before, and only staff archive. Co-moderators never may. `archive_arena`
+  later. It is off by default: in a zone that doesn't list `discard`,
+  only staff archive, as before. Co-moderators never may. `archive_arena`
   now takes `move_players`: an arena with players in it is still refused
   as `occupied` unless it is `true`, which sends them to arena `0`, for
   staff as for the owner. An owner's discard and an owner's revive count
@@ -84,6 +105,35 @@ notes on GitHub cover what is listed under its version here.
   by hand.
 
 ### Changed
+
+- **A typed owner setting that is now locked is ignored** (oss-server#698,
+  zone-link 0.27.0). An `OwnerSettings` entry for a locked setting, such
+  as one in a section of the zone's own modules (`[Chat]`, say) or a key
+  holding `password`, is ignored at startup with a warning, and no longer
+  offered in `zone_info`; one for a section of a Lua module that only some
+  arenas run is refused in those arenas. `all` at the start of
+  `OwnerSettings2` or later, even with `OwnerSettings` empty, is ignored
+  with a warning, and so is a typed entry whose `Section:Key` is longer
+  than 62 characters, which never took effect.
+
+- **An owner's value may not end in a backslash** (oss-server#698). The
+  configuration reader joins a line ending in `\` to the next, so such a
+  value swallowed the next line of the arena's `owner.conf`. It is now
+  `bad_value`, for a typed `text` entry as for `all`; a value kept from
+  before is left out of `owner.conf`, with a warning in the log.
+
+- **`Brick:BrickSpan` and `Brick:BrickTime` are read within bounds**
+  (oss-server#698). `BrickSpan` is read as 0 to 2048 tiles, which drops
+  the same bricks as any longer span on a 1024-tile map, and `BrickTime`,
+  with the 10 ticks kept for lag, as at most 2^30 ticks (about 124 days),
+  so bricks drop and expire as they should for any value. Both are
+  settings an arena's owner may write under `OwnerSettings = all`.
+
+- `?setgroup -a`, `?setgroup -t` and `?rmgroup` of a zone-wide or session
+  group now need the capability in a zone-wide group; an arena's staff
+  give and take away groups for their own arena only. A zone whose groups
+  have `rprivcmd_setgroup` or `rprivcmd_rmgroup` gets rights over a player
+  in another arena judged in that arena (oss-server#707). See docs/staff.md.
 
 - NPCs: a spectator reaches the NPC world on ship 9 with `alive` as their
   death state says, instead of as dead, following npc 0.35.0. A spectator

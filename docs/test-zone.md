@@ -266,8 +266,11 @@ It also loads the `arenaown` module in `conf/modules.conf`, which these need and
 bundled zone leaves commented out. Owners reach these through the zone link, once the zone is
 linked to a site.
 
-- `OwnerSettings` is a short list to try. zone-link also defines `OwnerSettings = all`, which
-  oss-server doesn't offer yet; put in the settings you want owners to change.
+- `OwnerSettings` is a short list to try; put in the settings you want owners to change.
+  `OwnerSettings = all` opens every setting that isn't locked (see
+  [arenaown.md](arenaown.md#every-setting)). The kit doesn't write it yet: until oss-server#714,
+  adding a module to an arena doesn't clear the module's section, so keys an owner wrote there
+  beforehand would reach the module.
 - **To stop owner scripts at once,** staff with `cmd_ownerscripts` (`smod` and above in the
   bundled zone) type `?ownerscripts off`, or `?ownerscripts off <arena>` for one arena. That
   lasts until `?ownerscripts on` or a restart. `?ownerscripts` lists them. The zone-wide forms

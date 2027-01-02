@@ -55,6 +55,17 @@ impl BrickMode {
 
 /// Ticks the server keeps a brick past `Brick:BrickTime`, as ASSS does.
 const KEEP_MARGIN: u32 = 10;
+/// The longest `Brick:BrickSpan` that means anything: no brick reaches
+/// past the 1024-tile map, so a longer span drops the same bricks. Reading
+/// it no longer keeps `length + 1` and the map sums from overflowing for
+/// an extreme value, which an arena's owner may now write.
+const MAX_SPAN: i32 = 2048;
+/// The longest `Brick:BrickTime`, in ticks, with [`KEEP_MARGIN`]: 2^30
+/// ticks, about 124 days. Whether a brick has expired is worked out on the
+/// 32-bit wire clock, which compares times less than 2^31 ticks apart, and
+/// a brick may start a little after now (each later brick of one tick a
+/// tick later), so half of that is kept free.
+const MAX_TIME: u32 = 1 << 30;
 
 #[derive(Default)]
 struct ArenaBricks {
@@ -250,6 +261,20 @@ pub fn brick_lifetime(zone: &Zone, a: ArenaId) -> Option<u32> {
         .get(a)
         .and_then(|x| x.ext.get::<ArenaBricks>())
         .map(|d| d.time.saturating_sub(KEEP_MARGIN))
+}
+
+/// `Brick:BrickSpan` as the arena's bricks use it: 0 to [`MAX_SPAN`].
+fn brick_span(v: i32) -> i32 {
+    v.clamp(0, MAX_SPAN)
+}
+
+/// How long the server keeps a brick for `Brick:BrickTime` `v`: `v` and
+/// [`KEEP_MARGIN`], at most [`MAX_TIME`]; a negative `v` is the default.
+fn brick_keep(v: i32) -> u32 {
+    u32::try_from(v)
+        .unwrap_or(6000)
+        .saturating_add(KEEP_MARGIN)
+        .min(MAX_TIME)
 }
 
 fn data(zone: &mut Zone, a: ArenaId) -> Option<&mut ArenaBricks> {
@@ -458,10 +483,9 @@ impl Module for BricksModule {
                 }
                 let was_walls = d.as_walls;
                 d.as_walls = cfg.get_int("Brick", "CountBricksAsWalls", 1) != 0;
-                d.span = cfg.get_int("Brick", "BrickSpan", 10);
+                d.span = brick_span(cfg.get_int("Brick", "BrickSpan", 10));
                 d.mode = BrickMode::from_cfg(cfg.get("Brick", "BrickMode"));
-                d.time = u32::try_from(cfg.get_int("Brick", "BrickTime", 6000)).unwrap_or(6000)
-                    + KEEP_MARGIN;
+                d.time = brick_keep(cfg.get_int("Brick", "BrickTime", 6000));
                 if changed && d.as_walls != was_walls {
                     // the bricks still live become walls, or stop being
                     // walls, now: expiry and lifts only touch the map while
@@ -501,6 +525,24 @@ impl Module for BricksModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_span_and_time_are_bounded() {
+        assert_eq!(brick_span(10), 10);
+        assert_eq!(brick_span(i32::MAX), MAX_SPAN);
+        assert_eq!(brick_span(i32::MIN), 0);
+        assert_eq!(brick_keep(6000), 6010);
+        assert_eq!(brick_keep(-1), 6010);
+        assert_eq!(brick_keep(i32::MAX), MAX_TIME);
+        // the widest span: a cage no bigger than the map, with no overflow
+        let sides = find_brick_endpoints(&map(&[]), BrickMode::Cage, 1023, 0, 0, MAX_SPAN, 0)
+            .expect("open tile");
+        for (x1, y1, x2, y2) in sides {
+            for c in [x1, y1, x2, y2] {
+                assert!((0..1024).contains(&c), "{c}");
+            }
+        }
+    }
 
     fn map(tiles: &[(u32, u32)]) -> ArenaMap {
         let mut b = Vec::new();

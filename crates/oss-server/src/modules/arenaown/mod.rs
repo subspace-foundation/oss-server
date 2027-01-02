@@ -481,6 +481,10 @@ pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
             .then_some((key, v))
     });
     warn.extend(policy.read_text(text));
+    // zone-link 0.27.0: the zone's own modules lock their sections in every
+    // arena, so what names one is dropped, and the operator told
+    let loaded: Vec<&str> = zone.modules.loaded().collect();
+    warn.extend(policy.drop_module_sections(&loaded));
     (policy, warn)
 }
 
@@ -1317,6 +1321,7 @@ pub fn finish_write(
     fetched: Fetched,
     staged: Option<PathBuf>,
 ) -> (Frame, Vec<Event>) {
+    let (policy, _) = owner_policy(zone);
     let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
         if let Some(p) = staged {
             let _ = std::fs::remove_file(p);
@@ -1338,7 +1343,7 @@ pub fn finish_write(
         w: World { zone, bindings },
         staged,
     };
-    let a = writes::finish(&mut book, &mut live, plan, fetched);
+    let a = writes::finish(&mut book, &mut live, &policy, plan, fetched);
     if let Some(p) = live.staged.take() {
         let _ = std::fs::remove_file(p);
     }

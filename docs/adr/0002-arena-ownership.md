@@ -38,7 +38,7 @@ policy is what it is.
 3. **Arenas no one uses are archived after 30 days.** An active owned arena
    that no player has entered for `ArchiveAfterDays` (30) is archived: it
    stops running, its files are kept, and its owner can revive it. It is
-   never archived while someone is in it.
+   never archived automatically while someone is in it.
 4. **Everything is in a public log.** Every request, approval, decline,
    suspension, archive, revival and transfer is an event with who did it
    and, for declines and suspensions, why. The log is never edited through

@@ -45,7 +45,7 @@
 #   [Arenas] OwnerScripts      on: owner scripts run (?ownerscripts off stops them
 #                              until a restart; set this to off to keep them off)
 #   [Arenas] OwnerSettings     a short list to try: Ship1:InitialSpeed, Flag:FlagDropOnDeath,
-#                              Soccer:Mode (oss-server doesn't offer `all` yet)
+#                              Soccer:Mode (not `all` until oss-server#714)
 # and it loads the arenaown module (in conf/modules.conf), which owner settings,
 # scripts and timers need;
 # and, with --ship-visual, in arenas/(default)/arena.conf:

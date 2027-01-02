@@ -8,7 +8,9 @@
 //! checks as a site's `set_arena_settings` ([`super::set_settings`]):
 //!
 //! - `?ownerset` lists each owner setting with its value, marking the ones
-//!   the owner set;
+//!   the owner set; with `OwnerSettings = all` (zone-link 0.27.0) that is
+//!   each typed entry and each other setting the owner set, then a line
+//!   saying any other setting that is not locked may be set too;
 //! - `?ownerset <section>:<key> <value>` sets one;
 //! - `?ownerset <section>:<key> -` removes the owner's value, so the arena
 //!   takes its template's value again.
@@ -18,7 +20,7 @@
 //! co-moderator groups (both apply only in their own arena) and sysops.
 
 use crate::modules::chat::message;
-use crate::modules::zonelink::writes::OwnerPolicy;
+use crate::modules::zonelink::writes::ArenaOwnerSettings;
 use crate::zone::Zone;
 use crate::{commands::Invocation, player::PlayerId};
 
@@ -55,32 +57,71 @@ pub fn parse(params: &str) -> Result<Ask, &'static str> {
     Ok(Ask::Set(section.to_owned(), key.to_owned(), value))
 }
 
-/// The lines `?ownerset` lists: each owner setting, its value and whether
-/// the owner set it.
+/// The line `?ownerset` ends its list with when every setting that is not
+/// locked is an owner setting (`OwnerSettings = all`, and the arena's
+/// modules are known).
+pub const ALL_LINE: &str =
+    "Any other setting that is not locked may be set too: ?ownerset <section>:<key> <value>.";
+
+/// The line `?ownerset` adds in place of [`ALL_LINE`] with `all` while the
+/// zone can't say which modules the arena runs, so it opens nothing there
+/// for that moment.
+pub const WAIT_LINE: &str =
+    "The arena's other settings can't be set just now: try again in a moment.";
+
+/// The lines `?ownerset` lists: each typed owner setting, its value and
+/// whether the owner set it; with `all`, then each other setting the owner
+/// set, and [`ALL_LINE`].
 pub fn list_lines(
-    policy: &OwnerPolicy,
+    owned: &ArenaOwnerSettings<'_>,
+    all: bool,
     now: impl Fn(&str, &str) -> Option<String>,
     mine: &[(String, String, String)],
 ) -> Vec<String> {
-    if policy.settings.is_empty() {
-        return vec!["This zone opens no settings to arena owners.".to_owned()];
+    let typed = owned.typed();
+    // all, when the zone can't say now which modules the arena runs
+    let waiting = !all && owned.all_configured();
+    if typed.is_empty() && !all {
+        let only = if waiting {
+            WAIT_LINE
+        } else {
+            "This zone opens no settings to arena owners."
+        };
+        return vec![only.to_owned()];
     }
-    policy
-        .settings
+    let is_mine = |section: &str, key: &str| {
+        mine.iter()
+            .any(|(ms, mk, _)| ms.eq_ignore_ascii_case(section) && mk.eq_ignore_ascii_case(key))
+    };
+    let line = |section: &str, key: &str, set: bool| {
+        let v = now(section, key).unwrap_or_else(|| "(unset)".to_owned());
+        format!(
+            "{section}:{key} = {v}{}",
+            if set { "  (yours)" } else { "" }
+        )
+    };
+    let mut lines: Vec<String> = typed
         .iter()
-        .map(|s| {
-            let set = mine.iter().any(|(ms, mk, _)| {
-                ms.eq_ignore_ascii_case(&s.section) && mk.eq_ignore_ascii_case(&s.key)
-            });
-            let v = now(&s.section, &s.key).unwrap_or_else(|| "(unset)".to_owned());
-            format!(
-                "{}:{} = {v}{}",
-                s.section,
-                s.key,
-                if set { "  (yours)" } else { "" }
-            )
-        })
-        .collect()
+        .map(|s| line(&s.section, &s.key, is_mine(&s.section, &s.key)))
+        .collect();
+    if all {
+        for (ms, mk, _) in mine {
+            if typed
+                .iter()
+                .any(|t| t.section.eq_ignore_ascii_case(ms) && t.key.eq_ignore_ascii_case(mk))
+            {
+                continue;
+            }
+            if let Some(s) = owned.setting(ms, mk) {
+                lines.push(line(&s.section, &s.key, true));
+            }
+        }
+        lines.push(ALL_LINE.to_owned());
+    }
+    if waiting {
+        lines.push(WAIT_LINE.to_owned());
+    }
+    lines
 }
 
 /// The reply to a change that went through.
@@ -126,9 +167,12 @@ pub fn c_ownerset(zone: &mut Zone, inv: &Invocation<'_>) {
             let mine = super::owner::arena_dir(zone, &arena.to_ascii_lowercase())
                 .map(|d| super::owner::load(&d).settings)
                 .unwrap_or_default();
+            let content = super::owner::settings_content(zone, &arena.to_ascii_lowercase());
+            let owned = ArenaOwnerSettings::new(&policy, content.as_ref());
             let cfg = zone.cfg.open_arena(&arena).ok();
             let lines = list_lines(
-                &policy,
+                &owned,
+                owned.all_open(),
                 |s, k| cfg.as_ref().and_then(|c| c.get(s, k)).map(str::to_owned),
                 &mine,
             );
@@ -198,27 +242,69 @@ mod tests {
 
     #[test]
     fn the_list_marks_the_owners_values() {
+        use crate::modules::zonelink::writes::{Content, LockModules, OwnerPolicy};
         let (p, _) = OwnerPolicy::from_settings(|k| {
             (k == "OwnerSettings")
                 .then(|| "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000".to_owned())
         });
+        let c = Content {
+            lock_modules: Some(LockModules {
+                modules: vec!["ctf".to_owned()],
+                complete: true,
+            }),
+            ..Content::default()
+        };
         let mine = vec![(
             "misc".to_owned(),
             "greetmessage".to_owned(),
             "Hi".to_owned(),
         )];
-        let now = |s: &str, _: &str| (s == "Misc").then(|| "Hi".to_owned());
+        let now = |s: &str, _: &str| s.eq_ignore_ascii_case("misc").then(|| "Hi".to_owned());
+        let owned = ArenaOwnerSettings::new(&p, Some(&c));
         assert_eq!(
-            list_lines(&p, now, &mine),
+            list_lines(&owned, false, now, &mine),
             [
                 "Misc:GreetMessage = Hi  (yours)",
                 "Ship1:InitialSpeed = (unset)"
             ]
         );
         let (none, _) = OwnerPolicy::from_settings(|_| None);
+        let owned = ArenaOwnerSettings::new(&none, Some(&c));
         assert_eq!(
-            list_lines(&none, now, &[]),
+            list_lines(&owned, false, now, &[]),
             ["This zone opens no settings to arena owners."]
         );
+        // with all: the typed entries, the owner's others, not a locked
+        // one, and the line that says the rest may be set
+        let (all, _) = OwnerPolicy::from_settings(|k| {
+            (k == "OwnerSettings").then(|| "all, Ship1:InitialSpeed int 0 5000".to_owned())
+        });
+        let owned = ArenaOwnerSettings::new(&all, Some(&c));
+        let mine = vec![
+            (
+                "misc".to_owned(),
+                "greetmessage".to_owned(),
+                "Hi".to_owned(),
+            ),
+            ("ctf".to_owned(), "teams".to_owned(), "2".to_owned()),
+        ];
+        assert_eq!(
+            list_lines(&owned, true, now, &mine),
+            [
+                "Ship1:InitialSpeed = (unset)",
+                "misc:greetmessage = Hi  (yours)",
+                ALL_LINE,
+            ]
+        );
+        // all, while the zone can't say which modules the arena runs: the
+        // typed entries, and a line that says the rest must wait
+        assert_eq!(
+            list_lines(&owned, false, now, &mine),
+            ["Ship1:InitialSpeed = (unset)", WAIT_LINE]
+        );
+        let (bare, _) =
+            OwnerPolicy::from_settings(|k| (k == "OwnerSettings").then(|| "all".to_owned()));
+        let owned = ArenaOwnerSettings::new(&bare, Some(&c));
+        assert_eq!(list_lines(&owned, false, now, &[]), [WAIT_LINE]);
     }
 }
