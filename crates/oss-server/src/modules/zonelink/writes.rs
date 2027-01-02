@@ -2907,12 +2907,15 @@ pub struct SettingsWritten {
 }
 
 /// A settings write from inside the zone (`?ownerset`, and modules such as
-/// an assistant), by an authenticated `player` (lower case): the same
-/// checks as a site's `set_arena_settings`, in the same order (who may, the
-/// zone allows settings writes, each key is an owner setting, an active
-/// record, the per-minute limit shared with the site, each value fits), then
-/// the change and its `changed` event. `None` removes the owner's value, so
-/// the arena takes the template's again.
+/// an assistant), by an authenticated `player` (lower case): the checks of
+/// a site's `set_arena_settings` (who may, the zone allows settings writes,
+/// each key is an owner setting, an active record, the owner's files not
+/// held by a feature op under way (`busy`), the per-minute limit shared
+/// with the site, each value fits), then the change and its `changed`
+/// event. A site's write takes its minute when it begins and meets `busy`
+/// at its turn ([`finish`]); this one meets `busy` before the minute, so a
+/// write refused `busy` here uses none. `None` removes the owner's value,
+/// so the arena takes the template's again.
 pub fn set_settings(
     book: &mut Book,
     world: &mut dyn OwnerWorld,

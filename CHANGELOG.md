@@ -42,9 +42,9 @@ notes on GitHub cover what is listed under its version here.
   an owner write that changes them (settings, map, files or pack, from a
   site, `?ownerset` or the assistant) is refused `busy`, and a pending map
   waits for the next check. Each arena that lost keys is logged as a
-  warning for the operator, naming them. An owner's settings write that began while the section was
-  open and comes to its turn after the op is refused (`forbidden`), as it
-  would be if it began then. A module named in an owned arena by hand
+  warning for the operator, naming them. An owner's settings write that
+  began while the section was open and comes to its turn after the op is
+  refused (`forbidden`), as it would be if it began then. A module named in an owned arena by hand
   starts with a warning naming any keys its owner wrote into its section
   (a way for staff to clear them is oss-server#725). An update that
   keeps its module, `configure_feature` and `set_arena_feature_settings`
