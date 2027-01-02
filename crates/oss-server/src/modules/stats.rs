@@ -148,7 +148,9 @@ impl Stats for StatsImpl {
             let s = p.ext.get_or_default::<PlayerStats>();
             for m in [&mut s.values, &mut s.forever, &mut s.game] {
                 let v = m.entry(stat).or_default();
-                *v = v.wrapping_add(amount);
+                // saturating: a reward may be as large as the stat holds,
+                // and a second one must not wrap it negative
+                *v = v.saturating_add(amount);
             }
             s.dirty = true;
         }

@@ -614,10 +614,21 @@ fn extreme_capture_points_and_win_by_are_read_without_overflow() {
 
 #[test]
 fn an_extreme_reward_is_paid_as_its_message_says() {
-    // absolute scoring with WinBy 0 never ends, so the goal is the only
-    // payment; its reward from `-Reward` is 2^31, held to i32::MAX rather
+    // absolute scoring with WinBy 0 never ends, so the first goal is the only
+    // payment so far; its reward from `-Reward` is 2^31, held to i32::MAX rather
     // than wrapped to negative
-    let (h, s) = one_goal(&[("mode", 2), ("cpts", 0), ("reward", i64::from(i32::MIN))]);
+    let (mut h, s) = one_goal(&[("mode", 2), ("cpts", 0), ("reward", i64::from(i32::MIN))]);
     assert_eq!(s[..2], [1, 0]);
+    assert_eq!(h.points(), [i32::MAX, 0]);
+    // a second reward holds the stat at the top rather than wrapping it
+    let (arena, player) = (h.arena, h.players[0]);
+    h.zone.fire(&Goal {
+        arena,
+        player,
+        ball: 0,
+        x: 100,
+        y: 900,
+    });
+    h.lo.collect(&mut h.zone);
     assert_eq!(h.points(), [i32::MAX, 0]);
 }

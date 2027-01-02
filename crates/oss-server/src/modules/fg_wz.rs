@@ -102,7 +102,10 @@ impl Settings {
             spawn_r: cfg.get_int("Flag", "SpawnRadius", 50),
             drop_r: cfg.get_int("Flag", "DropRadius", 2),
             friendly_transfer: b("FriendlyTransfer", 1),
-            carry_flags: cfg.get_int("Flag", "CarryFlags", CARRY_ALL),
+            // the client settings send it in one byte: read the same low
+            // 8 bits, so server and client agree, and flagcore's i16 sums
+            // stay in range
+            carry_flags: cfg.get_int("Flag", "CarryFlags", CARRY_ALL) & 0xFF,
             drop_owned: b("DropOwned", 1),
             drop_center: b("DropCenter", 0),
             neut_owned: b("NeutOwned", 0),
@@ -575,9 +578,44 @@ mod tests {
         }
     }
 
+    /// `Settings` from an arena configuration holding `flag`, a `[Flag]`
+    /// section's lines.
+    fn settings(flag: &str) -> Settings {
+        Settings::load(&crate::config::ConfigFile::from_text(&format!(
+            "[Flag]\n{flag}\n"
+        )))
+    }
+
+    #[test]
+    fn extreme_flag_spawn_settings_draw_on_the_map() {
+        let mut rng = Prng::new(1);
+        for v in ["-2147483648", "2147483647"] {
+            let s = settings(&format!(
+                "SpawnX = {v}\nSpawnY = {v}\nSpawnRadius = {v}\nDropRadius = {v}"
+            ));
+            for r in [s.spawn_r, s.drop_r, s.spawn_r.saturating_add(29)] {
+                let (x, y) = circular_random(&mut rng, s.spawn_x, s.spawn_y, r);
+                assert!((0..1024).contains(&x) && (0..1024).contains(&y), "{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn carry_flags_are_read_as_the_client_gets_them() {
+        let carry = |v: &str| settings(&format!("CarryFlags = {v}")).carry_flags;
+        assert_eq!(carry("3"), 3);
+        assert_eq!(carry("255"), 255);
+        assert_eq!(carry("256"), 0);
+        assert_eq!(carry("65536"), 0);
+        assert_eq!(carry("65539"), 3);
+        assert_eq!(carry("2147483647"), 255);
+        assert_eq!(carry("-1"), 255);
+        assert_eq!(settings("").carry_flags, CARRY_ALL);
+    }
+
     #[test]
     fn a_huge_carry_limit_lets_a_player_carry() {
-        assert!(can_carry_another(65536, 0));
+        assert!(can_carry_another(255, 0));
         assert!(can_carry_another(i32::MAX, 5));
         assert!(can_carry_another(3, 1) && !can_carry_another(3, 2));
         // 1 is CARRY_ALL: any number, up to every flag there can be
