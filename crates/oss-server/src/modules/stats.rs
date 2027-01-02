@@ -69,7 +69,8 @@ pub mod stat {
 
 /// Statistics access (ASSS `Istats`).
 pub trait Stats: Send + Sync {
-    /// Adds `amount` to a stat.
+    /// Adds `amount` to a stat, saturating at the ends of the i32 range
+    /// rather than wrapping.
     fn increment(&self, zone: &mut Zone, player: PlayerId, stat: u16, amount: i32);
     /// Sets a stat.
     fn set(&self, zone: &mut Zone, player: PlayerId, stat: u16, value: i32);

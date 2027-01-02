@@ -433,9 +433,9 @@ notes on GitHub cover what is listed under its version here.
     overflow: the arithmetic is wider or saturates, and points are held to
     the range a stat can hold. A soccer score is held there too.
   - `Soccer:Reward` pays the winners' points stat the reward the goal
-    message shows, and a points stat stops at the largest value it holds
-    instead of wrapping negative, so a reward too large for it no longer
-    takes points off.
+    message shows, and a stat now stops at either end of its range instead
+    of wrapping round, so a reward too large for it no longer takes points
+    off.
   - `Flag:CarryFlags` is read from the same low 8 bits the client settings
     send, so server and client agree on how many flags a player may carry.
     Before, many values above 255 stopped everyone picking up a flag on

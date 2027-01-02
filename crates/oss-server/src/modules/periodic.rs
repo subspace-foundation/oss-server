@@ -54,9 +54,14 @@ impl PeriodicPoints for Basic {
         let rw = zone
             .arenas
             .get(arena)
-            .map_or(100, |a| a.cfg.get_int("Periodic", "RewardPoints", 100));
+            .map_or(100, |a| reward_points(&a.cfg));
         periodic_points(rw, flags as i32, total as i32)
     }
+}
+
+/// `Periodic:RewardPoints`, 100 when the arena doesn't set it.
+fn reward_points(cfg: &crate::config::ConfigFile) -> i32 {
+    cfg.get_int("Periodic", "RewardPoints", 100)
 }
 
 /// ASSS `points_periodic.c`: `flags × RewardPoints` when positive, else
@@ -189,9 +194,14 @@ mod tests {
 
     #[test]
     fn extreme_reward_points_are_held_to_the_i32_range() {
-        assert_eq!(periodic_points(i32::MIN, 0, 10), 0);
-        assert_eq!(periodic_points(i32::MIN, 2, 10), i32::MAX);
-        assert_eq!(periodic_points(i32::MAX, 3, 10), i32::MAX);
+        let rp = |v: &str| {
+            reward_points(&crate::config::ConfigFile::from_text(&format!(
+                "[Periodic]\nRewardPoints = {v}\n"
+            )))
+        };
+        assert_eq!(periodic_points(rp("-2147483648"), 0, 10), 0);
+        assert_eq!(periodic_points(rp("-2147483648"), 2, 10), i32::MAX);
+        assert_eq!(periodic_points(rp("2147483647"), 3, 10), i32::MAX);
         assert_eq!(periodic_points(100, 3, 10), 300);
         assert_eq!(periodic_points(-5, 3, 10), 150);
     }

@@ -52,6 +52,11 @@ impl Jackpot for JackpotImpl {
     }
 }
 
+/// `Kill:JackpotBountyPercent`, in tenths of a percent; 0 when unset.
+fn bounty_percent(cfg: &crate::config::ConfigFile) -> i32 {
+    cfg.get_int("Kill", "JackpotBountyPercent", 0)
+}
+
 /// What a kill with `bounty` adds to the jackpot at `Kill:JackpotBountyPercent`
 /// `percent` (tenths of a percent), in i64 and held to the i32 range: the
 /// percentage may be any i32.
@@ -71,7 +76,7 @@ impl Module for JackpotModule {
             let Some(a) = z.arenas.get_mut(k.arena) else {
                 return;
             };
-            let percent = a.cfg.get_int("Kill", "JackpotBountyPercent", 0);
+            let percent = bounty_percent(&a.cfg);
             if percent != 0 {
                 let jp = a.ext.get_or_default::<Jp>();
                 jp.0 = jp.0.saturating_add(jackpot_share(k.bounty, percent));
@@ -145,8 +150,13 @@ mod tests {
 
     #[test]
     fn an_extreme_bounty_percent_is_held_to_the_i32_range() {
-        assert_eq!(jackpot_share(32767, i32::MAX), i32::MAX);
-        assert_eq!(jackpot_share(32767, i32::MIN), i32::MIN);
-        assert_eq!(jackpot_share(200, 500), 100);
+        let percent = |v: &str| {
+            bounty_percent(&crate::config::ConfigFile::from_text(&format!(
+                "[Kill]\nJackpotBountyPercent = {v}\n"
+            )))
+        };
+        assert_eq!(jackpot_share(32767, percent("2147483647")), i32::MAX);
+        assert_eq!(jackpot_share(32767, percent("-2147483648")), i32::MIN);
+        assert_eq!(jackpot_share(200, percent("500")), 100);
     }
 }

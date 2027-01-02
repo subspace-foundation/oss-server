@@ -172,8 +172,8 @@ fn wz(zone: &mut Zone, a: ArenaId) -> Option<&mut Wz> {
 }
 
 /// Whether a player holding `held` flags may pick up another, under
-/// `Flag:CarryFlags` `carry`. Compared as i32, as ASSS does: the setting may
-/// be any i32.
+/// `Flag:CarryFlags` `carry` (as read, 0-255). Compared as i32, as ASSS
+/// does.
 fn can_carry_another(carry: i32, held: usize) -> bool {
     let can_carry = if carry == CARRY_ALL {
         MAX_FLAGS as i32
