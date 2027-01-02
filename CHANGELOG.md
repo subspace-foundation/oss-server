@@ -30,8 +30,10 @@ notes on GitHub cover what is listed under its version here.
   module's section is locked only while the arena runs the module, so with
   `OwnerSettings = all` an owner could write keys into it beforehand.
   `install_feature` (in each of its arenas, or for scope `"zone"` each
-  arena the zone has, with `(public)` whenever it has a configuration of
-  its own, running public arena or not),
+  arena the zone has that will run the module, with `(public)` whenever it
+  has a configuration of its own, running public arena or not; an arena
+  that neither sets its own `[Lua] Modules` nor includes the zone's
+  defaults' keeps its section),
   `install_arena_feature` and an `update_feature` that takes a feature from
   a version without a module to one with a module now take every key of
   the module's section out of the arena's own configuration, and out of
@@ -41,11 +43,16 @@ notes on GitHub cover what is listed under its version here.
   an owner's values is under way nothing else writes that owner's files:
   an owner write that changes them (settings, map, files or pack, from a
   site, `?ownerset` or the assistant) is refused `busy`, and a pending map
-  waits for the next check. Each arena that lost keys is logged as a
-  warning for the operator, naming them. An owner's settings write that
+  waits for the next check; after a failed rollback they stay held,
+  restarts included, until `?features unblock` (docs/arenaown.md, Known
+  limits). Each arena that lost keys is logged as a warning for the
+  operator, naming them. A module whose id is a settings section the
+  server reads itself (a ship's, `Flag`, `Soccer`, `General`,
+  `PrizeWeight`, a native module's and the rest) is refused `unmet` with
+  `module_taken`, so that clearing never takes the staff's own settings. An owner's settings write that
   began while the section was open and comes to its turn after the op is
-  refused (`forbidden`), as it would be if it began then. A module named in an owned arena by hand
-  starts with a warning naming any keys its owner wrote into its section
+  refused (`forbidden`), as it would be if it began then. A module named
+  in an owned arena by hand starts with a warning naming any keys its owner wrote into its section
   (a way for staff to clear them is oss-server#725). An update that
   keeps its module, `configure_feature` and `set_arena_feature_settings`
   clear nothing. The test-zone kit now writes `OwnerSettings = all`,

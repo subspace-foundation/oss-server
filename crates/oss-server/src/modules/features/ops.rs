@@ -391,6 +391,132 @@ pub fn facts(zone: &Zone) -> Facts {
     }
 }
 
+/// The settings sections this server's own code reads, lower case, beside
+/// the client settings' sections ([`crate::clientset::names`]) and the
+/// zone's native modules' names. See [`server_section`].
+const SERVER_SECTIONS: &[&str] = &[
+    "admin",
+    "anticheat",
+    "arenas",
+    "assistant",
+    "ban",
+    "banners",
+    "billing",
+    "bots",
+    "brick",
+    "chat",
+    "cost",
+    "directory",
+    "extensions",
+    "features",
+    "flag",
+    "general",
+    "grants",
+    "hill",
+    "hud",
+    "items",
+    "kill",
+    "king",
+    "lag",
+    "latency",
+    "listen",
+    "lua",
+    "matchmaking",
+    "message",
+    "misc",
+    "modules",
+    "nameeffects",
+    "net",
+    "notify",
+    "npc",
+    "opensec",
+    "owner",
+    "ownersettingtext",
+    "packs",
+    "packsettings",
+    "periodic",
+    "persist",
+    "prize",
+    "redirects",
+    "rewards",
+    "security",
+    "shipvisual",
+    "skins",
+    "soccer",
+    "spawn",
+    "spectator",
+    "squad",
+    "team",
+    "turfreward",
+    "turfstats",
+    "users",
+    "voicemenu",
+    "webstatus",
+    "zonelink",
+];
+
+/// Whether a module `id` (any case) names one of the server's own settings
+/// sections: one its code reads (a list kept beside this), a client settings
+/// section (a ship's, `Bullet`, `Flag`, `Soccer`, `PrizeWeight` and the
+/// rest), or a native module's. A feature module may not take such an id:
+/// the op that adds a module clears the module's section in each arena it
+/// adds it to (zone-link 0.27.0, Applying), which would take out the
+/// staff's own settings of the server, and the module would read them as
+/// its own.
+pub fn server_section(zone: &Zone, id: &str) -> bool {
+    code_section(id) || zone.modules.is_loaded(&id.to_ascii_lowercase())
+}
+
+/// Whether `id` (any case) is a section the server's code reads or a client
+/// settings section: [`server_section`] without the native modules.
+fn code_section(id: &str) -> bool {
+    use crate::clientset::names;
+    let client = names::LONG_NAMES
+        .iter()
+        .chain(names::SHORT_NAMES.iter())
+        .chain(names::BYTE_NAMES.iter())
+        .chain(names::PRIZEWEIGHT_NAMES.iter())
+        .filter_map(|n| n.split_once(':').map(|(s, _)| s))
+        .chain(names::SHIP_NAMES.iter().copied());
+    SERVER_SECTIONS.iter().any(|s| s.eq_ignore_ascii_case(id))
+        || client.into_iter().any(|s| s.eq_ignore_ascii_case(id))
+}
+
+/// [`bundle::resolve`], with `module_taken` for a module id that names one
+/// of the server's own settings sections ([`server_section`]), as for a
+/// native module (feature-bundle, Module identity): `have` is none, no
+/// feature holds it.
+fn resolve(
+    zone: &Zone,
+    f: &bundle::Feature,
+    module_id: Option<&str>,
+    module_api: Option<&str>,
+    view: &ZoneView,
+    scope: &str,
+) -> Vec<Unmet> {
+    let mut unmet = bundle::resolve(f, module_id, module_api, view, scope);
+    if let Some(id) = module_id
+        && server_section(zone, id)
+        && !unmet.iter().any(|u| u.kind == "module_taken")
+    {
+        // in the spec's order: after the API checks, where module_taken is
+        let at = unmet
+            .iter()
+            .take_while(|u| matches!(u.kind, "server_api" | "module_api"))
+            .count();
+        unmet.insert(
+            at,
+            Unmet {
+                kind: "module_taken",
+                name: Some(id.into()),
+                need: f.id.clone(),
+                have: None,
+            },
+        );
+    }
+    unmet
+}
+
 fn zone_view(zone: &Zone, p: &Paths, records: &Records) -> ZoneView {
     let (a, b, c) = settings::API;
     let api = zone
@@ -822,7 +948,8 @@ fn checking(
         Scope::Arenas(_) => "arena",
     };
     let module = checked.module.as_ref().map(|m| &m.manifest);
-    let unmet = bundle::resolve(
+    let unmet = resolve(
+        zone,
         f,
         module.map(|m| m.id.as_str()),
         module.map(|m| m.api.as_str()),
@@ -2616,7 +2743,8 @@ pub fn owner_install(
         }
         let module = checked.module.as_ref().map(|m| &m.manifest);
         if installed.is_none() {
-            let unmet = bundle::resolve(
+            let unmet = resolve(
+                zone,
                 f,
                 module.map(|m| m.id.as_str()),
                 module.map(|m| m.api.as_str()),
@@ -4615,7 +4743,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     let clears = store::read_records(&p)
         .map_err(|e| e.to_string())
         .and_then(|old| {
-            let added = added_modules(zone, &p, &old, &plan.records);
+            let added = added_modules(zone, &p, &old, &plan.records, &plan.edits)?;
             section_clears(zone, &p, &added, &plan.edits)
         });
     let (edits, owner_writes, cleared) = match clears {
@@ -5168,16 +5296,37 @@ fn look_file(p: &Paths, target: &str) -> PathBuf {
 
 /// The (arena, module) pairs an op adds (zone-link 0.27.0, Applying): a
 /// module runs in an arena after it that it did not run in before. A
-/// feature runs its module in its arenas, or for scope `"zone"` in every
-/// arena that scope covers now, the public arenas' `(public)` included
-/// when it has a configuration of its own (the other template folders are
-/// not arenas).
+/// feature's module is a candidate in its arenas, or for scope `"zone"` in
+/// every arena that scope covers now, the public arenas' `(public)`
+/// included when it has a configuration of its own (the other template
+/// folders are not arenas). A candidate is kept only where the arena's
+/// configuration, as the op's writes (`new` rendered over `edits`) leave
+/// it, names the module in `[Lua] Modules` and does not now: an arena
+/// whose own `Modules` the zone scope doesn't reach, or that includes no
+/// file that names it, won't run the module, and nothing of it is cleared.
 fn added_modules(
     zone: &Zone,
     p: &Paths,
     old: &Records,
     new: &Records,
-) -> BTreeSet<(String, String)> {
+    edits: &Edits,
+) -> Result<BTreeSet<(String, String)>, String> {
+    let after: BTreeMap<PathBuf, Option<Vec<u8>>> = render(zone, p, new, edits, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
+    let now = zone.cfg.source();
+    let next = conf::Overlay {
+        base: now,
+        root: &p.root,
+        files: &after,
+    };
+    let runs_in = |src: &dyn crate::config::ConfSource, arena: &str, module: &str| {
+        ConfigFile::load(src, Some(&crate::arena::basename(arena)), "arena.conf").is_some_and(|c| {
+            parse_modules(c.get("Lua", "Modules").unwrap_or(""))
+                .contains_key(&module.to_ascii_lowercase())
+        })
+    };
     let mut covered: Vec<String> = arenas_of(zone, p, &Scope::Zone)
         .into_iter()
         .filter(|a| !a.starts_with('('))
@@ -5205,10 +5354,11 @@ fn added_modules(
         out
     };
     let before = runs(old);
-    runs(new)
+    Ok(runs(new)
         .into_iter()
         .filter(|pair| !before.contains(pair))
-        .collect()
+        .filter(|(arena, module)| runs_in(&next, arena, module) && !runs_in(now, arena, module))
+        .collect())
 }
 
 /// What clearing the module's section in each arena of `added` changes
@@ -6225,6 +6375,64 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every section the crate's code reads a setting of, as a literal
+    /// (`.get("Section", "Key")` and the typed getters), is one a module may
+    /// not take ([`code_section`]): a section read by new code has to join
+    /// the list too (oss-server#714).
+    #[test]
+    fn every_section_the_code_reads_is_a_server_section() {
+        fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("src").flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+        let calls = [
+            ".get(\"",
+            ".get_int(\"",
+            ".get_bool(\"",
+            ".get_str(\"",
+            ".get_u32(\"",
+            ".get_i32(\"",
+        ];
+        let mut read = BTreeSet::new();
+        for path in &all {
+            let text = std::fs::read_to_string(path).expect("source");
+            for call in calls {
+                for (at, _) in text.match_indices(call) {
+                    // not in a comment
+                    let line = text[..at].rsplit('\n').next().unwrap_or_default();
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let rest = &text[at + call.len()..];
+                    let Some(end) = rest.find('"') else { continue };
+                    let name = &rest[..end];
+                    let second = rest[end + 1..].trim_start();
+                    if name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name.chars().all(|c| c.is_ascii_alphanumeric())
+                        && second.starts_with(",")
+                        && second[1..].trim_start().starts_with('"')
+                    {
+                        read.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        assert!(
+            read.contains("Flag") && read.contains("General"),
+            "{read:?}"
+        );
+        let missing: Vec<&String> = read.iter().filter(|s| !code_section(s)).collect();
+        assert!(missing.is_empty(), "not server sections: {missing:?}");
+    }
     use crate::config::{ConfSource, MemSource};
 
     /// A file the install would remove is skipped: the search goes on to the

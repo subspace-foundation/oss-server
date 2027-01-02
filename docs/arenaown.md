@@ -1113,6 +1113,18 @@ write nothing over it.
   module named in the arena's configuration by hand is not a feature op:
   it starts with a warning in the log naming the keys its owner wrote in
   its section, and reads them until they are taken out (oss-server#725).
+- **A feature op whose rollback fails keeps its arenas' owner files
+  held.** While an op that cleared an owner's values in a module's section
+  has its journal, an owner write to that owner's files is refused `busy`
+  and a pending map waits ([Feature bundles](zone-link.md#feature-bundles)).
+  The journal normally goes when the op ends, and one a crash left is
+  rolled back, and goes, at the zone's next start. If the rollback itself
+  fails, the features store is blocked and keeps the journal, restarts
+  included, so those writes stay `busy` until the operator runs
+  `?features unblock`, which rolls the op back again. If that fails too,
+  its answer names the journal's file: put back the files the journal
+  names (it holds each one's bytes from before the op), delete the
+  journal, then run `?features unblock` again.
 - **An owner's value is kept as Latin-1**, as every setting is: a
   character above U+00FF is written as `?`. A value may not end in `\`,
   which would join the next line of `owner.conf` to it; it is `bad_value`.

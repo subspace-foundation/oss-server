@@ -178,7 +178,11 @@ arena the zone has (and `arenas/(public)/` whenever it has an
 `arena.conf`, whether or not a public arena runs),
 `install_arena_feature` in its arena, and an `update_feature` that takes a
 feature from a version without a module (a pack-only one) to one with a
-module, in each arena the feature runs in. Every key of the module's
+module, in each arena the feature runs in. An arena is cleared only if it
+will run the module once the op's lines are written: for scope `"zone"`,
+one that sets its own `[Lua] Modules`, or reads the zone's defaults' by
+`#include arenas/(default)/arena.conf`; an arena that does neither won't
+run it, and its section is left as it is. Every key of the module's
 section goes from the arena's own `arena.conf` (not from a file it
 `#include`s) and from its owner's values, in the same transaction as the
 op's own settings, so the module reads only what its installer wrote; a
@@ -195,7 +199,13 @@ Each arena that lost keys is logged as
 a warning naming them: staff who want a key they wrote there by hand set
 it again after the op. An update that
 keeps its module, `configure_feature` and `set_arena_feature_settings`
-clear nothing. A module staff name in an owned arena by hand is not
+clear nothing. A module may not take the id of a settings section the
+server reads itself (a ship's, `Flag`, `Soccer`, `General`, `PrizeWeight`
+and the rest, or a native module's): clearing it would take out the
+staff's own settings, so such an install is refused `unmet` with
+`module_taken`, as for a native module, with no `have`. A failed rollback
+keeps the owner's files held, across restarts, until `?features unblock`
+([Known limits](arenaown.md#known-limits)). A module staff name in an owned arena by hand is not
 cleared: when it starts, the log warns of any keys the arena's owner wrote
 into its section, which the module reads until they are taken out of the
 arena's `owner.json` and `owner.conf`.
