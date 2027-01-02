@@ -405,6 +405,7 @@ const SERVER_SECTIONS: &[&str] = &[
     "bots",
     "brick",
     "chat",
+    "config",
     "cost",
     "directory",
     "extensions",
@@ -412,6 +413,7 @@ const SERVER_SECTIONS: &[&str] = &[
     "flag",
     "general",
     "grants",
+    "grouppasswords",
     "hill",
     "hud",
     "items",
@@ -439,6 +441,7 @@ const SERVER_SECTIONS: &[&str] = &[
     "prize",
     "redirects",
     "rewards",
+    "rpg",
     "security",
     "shipvisual",
     "skins",
@@ -446,6 +449,7 @@ const SERVER_SECTIONS: &[&str] = &[
     "spawn",
     "spectator",
     "squad",
+    "staff",
     "team",
     "turfreward",
     "turfstats",
@@ -485,7 +489,9 @@ fn code_section(id: &str) -> bool {
 /// [`bundle::resolve`], with `module_taken` for a module id that names one
 /// of the server's own settings sections ([`server_section`]), as for a
 /// native module (feature-bundle, Module identity): `have` is none, no
-/// feature holds it.
+/// feature holds it. Not for a module this feature's installed version
+/// already runs: an update that keeps it adds it nowhere, so clears
+/// nothing, and a feature installed before this check stays updatable.
 fn resolve(
     zone: &Zone,
     f: &bundle::Feature,
@@ -497,6 +503,7 @@ fn resolve(
     let mut unmet = bundle::resolve(f, module_id, module_api, view, scope);
     if let Some(id) = module_id
         && server_section(zone, id)
+        && view.modules.get(id) != Some(&Some(f.id.clone()))
         && !unmet.iter().any(|u| u.kind == "module_taken")
     {
         // in the spec's order: after the API checks, where module_taken is
@@ -2760,6 +2767,24 @@ pub fn owner_install(
                 e.detail.unmet = unmet;
                 return Err(e);
             }
+        } else if let Some(id) = module.map(|m| m.id.as_str())
+            && server_section(zone, id)
+        {
+            // a feature installed before [`resolve`] refused such an id:
+            // adding its module to one more arena would clear the section
+            // there, the staff's own settings of the server
+            let mut e = OpError::new(
+                "unmet",
+                STAGE,
+                "The bundle does not resolve against the zone.",
+            );
+            e.detail.unmet = vec![Unmet {
+                kind: "module_taken",
+                name: Some(id.into()),
+                need: f.id.clone(),
+                have: None,
+            }];
+            return Err(e);
         }
         let given: BTreeMap<String, Option<String>> = req
             .settings
@@ -4202,6 +4227,28 @@ fn render(
     edits: &Edits,
     unpack: Option<&Unpack>,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let mut out = render_conf(zone, p, records, edits)?;
+    // the graphics files (zone-link 0.29.0): rebuilt in the transaction
+    // of every change to a feature's pictures in an arena, removed with it
+    let old = store::read_records(p)?;
+    out.extend(gfx_writes(zone, p, records, &old, false, unpack));
+    let new = store::records_bytes(records);
+    let current = std::fs::read(p.records()).ok();
+    if new != current {
+        out.push((p.records(), new));
+    }
+    Ok(out)
+}
+
+/// [`render`]'s config files and the stores' files, without the graphics
+/// files or the records file: what the zone's configuration will read once
+/// an op's writes are made. Builds no pictures and logs nothing.
+fn render_conf(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+    edits: &Edits,
+) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let src = zone.cfg.source();
     let strip = Stripped(src);
     let mut out = Vec::new();
@@ -4378,15 +4425,6 @@ fn render(
         }
     }
     out.extend(store_writes(zone, p, records, edits)?);
-    // the graphics files (zone-link 0.29.0): rebuilt in the transaction
-    // of every change to a feature's pictures in an arena, removed with it
-    let old = store::read_records(p)?;
-    out.extend(gfx_writes(zone, p, records, &old, false, unpack));
-    let new = store::records_bytes(records);
-    let current = std::fs::read(p.records()).ok();
-    if new != current {
-        out.push((p.records(), new));
-    }
     Ok(out)
 }
 
@@ -5300,8 +5338,9 @@ fn look_file(p: &Paths, target: &str) -> PathBuf {
 /// every arena that scope covers now, the public arenas' `(public)`
 /// included when it has a configuration of its own (the other template
 /// folders are not arenas). A candidate is kept only where the arena's
-/// configuration, as the op's writes (`new` rendered over `edits`) leave
-/// it, names the module in `[Lua] Modules` and does not now: an arena
+/// configuration, as the op's config writes (`new` rendered over `edits`,
+/// [`render_conf`]) leave it, names the module in `[Lua] Modules` and does
+/// not now: an arena
 /// whose own `Modules` the zone scope doesn't reach, or that includes no
 /// file that names it, won't run the module, and nothing of it is cleared.
 fn added_modules(
@@ -5311,15 +5350,14 @@ fn added_modules(
     new: &Records,
     edits: &Edits,
 ) -> Result<BTreeSet<(String, String)>, String> {
-    let after: BTreeMap<PathBuf, Option<Vec<u8>>> = render(zone, p, new, edits, None)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .collect();
     let now = zone.cfg.source();
-    let next = conf::Overlay {
-        base: now,
+    let next = Rendered {
+        inner: now,
         root: &p.root,
-        files: &after,
+        files: render_conf(zone, p, new, edits)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect(),
     };
     let runs_in = |src: &dyn crate::config::ConfSource, arena: &str, module: &str| {
         ConfigFile::load(src, Some(&crate::arena::basename(arena)), "arena.conf").is_some_and(|c| {
@@ -6376,10 +6414,13 @@ fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> 
 mod tests {
     use super::*;
 
-    /// Every section the crate's code reads a setting of, as a literal
-    /// (`.get("Section", "Key")` and the typed getters), is one a module may
+    /// Every section the crate's code reads a setting of is one a module may
     /// not take ([`code_section`]): a section read by new code has to join
-    /// the list too (oss-server#714).
+    /// the list too (oss-server#714). What it sees: a literal section as the
+    /// first argument of `.get` and the typed getters, on the same line or
+    /// the next, with a literal key after it; and every `const …SECTION…:
+    /// &str` a section is named by. A section name built at run time
+    /// (`Item<n>`, `Listen<n>`) it doesn't see; those are global-only.
     #[test]
     fn every_section_the_code_reads_is_a_server_section() {
         fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -6395,13 +6436,17 @@ mod tests {
         let mut all = Vec::new();
         files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
         let calls = [
-            ".get(\"",
-            ".get_int(\"",
-            ".get_bool(\"",
-            ".get_str(\"",
-            ".get_u32(\"",
-            ".get_i32(\"",
+            ".get(",
+            ".get_int(",
+            ".get_bool(",
+            ".get_str(",
+            ".get_u32(",
+            ".get_i32(",
         ];
+        let name_ok = |name: &str| {
+            name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric())
+        };
         let mut read = BTreeSet::new();
         for path in &all {
             let text = std::fs::read_to_string(path).expect("source");
@@ -6412,12 +6457,13 @@ mod tests {
                     if line.trim_start().starts_with("//") {
                         continue;
                     }
-                    let rest = &text[at + call.len()..];
+                    let Some(rest) = text[at + call.len()..].trim_start().strip_prefix('"') else {
+                        continue;
+                    };
                     let Some(end) = rest.find('"') else { continue };
                     let name = &rest[..end];
                     let second = rest[end + 1..].trim_start();
-                    if name.starts_with(|c: char| c.is_ascii_uppercase())
-                        && name.chars().all(|c| c.is_ascii_alphanumeric())
+                    if name_ok(name)
                         && second.starts_with(",")
                         && second[1..].trim_start().starts_with('"')
                     {
@@ -6425,11 +6471,24 @@ mod tests {
                     }
                 }
             }
+            for line in text.lines() {
+                let line = line.trim_start();
+                let line = line.strip_prefix("pub ").unwrap_or(line);
+                let Some((decl, value)) = line
+                    .strip_prefix("const ")
+                    .and_then(|l| l.split_once(": &str = \""))
+                else {
+                    continue;
+                };
+                let name = value.split('"').next().unwrap_or_default();
+                if decl.contains("SECTION") && name_ok(name) {
+                    read.insert(name.to_owned());
+                }
+            }
         }
-        assert!(
-            read.contains("Flag") && read.contains("General"),
-            "{read:?}"
-        );
+        for seen in ["Flag", "General", "Rpg", "Staff", "Config"] {
+            assert!(read.contains(seen), "{seen}: {read:?}");
+        }
         let missing: Vec<&String> = read.iter().filter(|s| !code_section(s)).collect();
         assert!(missing.is_empty(), "not server sections: {missing:?}");
     }

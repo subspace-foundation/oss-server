@@ -107,40 +107,6 @@ pub fn with_block(base: &[u8], lines: &[(String, String, String)]) -> Vec<u8> {
     out
 }
 
-/// A config source that reads `files` (absolute path → new bytes, `None`
-/// for a file removed) as an op would leave them, and every other file as
-/// it is on disk under `root`: what an arena's configuration will say once
-/// the op's writes are made.
-pub struct Overlay<'a> {
-    pub base: &'a dyn ConfSource,
-    pub root: &'a Path,
-    pub files: &'a std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
-}
-
-impl ConfSource for Overlay<'_> {
-    fn find(&self, search_path: &str, repls: &[(char, &str)]) -> Option<PathBuf> {
-        crate::config::search::find_on_path(search_path, repls, |rel| {
-            let path = self.root.join(rel);
-            match self.files.get(&path) {
-                Some(bytes) => bytes.is_some(),
-                None => path.is_file(),
-            }
-        })
-        .map(|rel| self.root.join(rel))
-    }
-
-    fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        match self.files.get(path) {
-            Some(bytes) => bytes.clone(),
-            None => self.base.read(path),
-        }
-    }
-
-    fn modified(&self, path: &Path) -> Option<std::time::SystemTime> {
-        self.base.modified(path)
-    }
-}
-
 /// A config source that reads every file without the store's block: what
 /// the operator's own lines say.
 pub struct Stripped<'a>(pub &'a dyn ConfSource);

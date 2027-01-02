@@ -49,7 +49,9 @@ notes on GitHub cover what is listed under its version here.
   operator, naming them. A module whose id is a settings section the
   server reads itself (a ship's, `Flag`, `Soccer`, `General`,
   `PrizeWeight`, a native module's and the rest) is refused `unmet` with
-  `module_taken`, so that clearing never takes the staff's own settings. An owner's settings write that
+  `module_taken`, so that clearing never takes the staff's own settings;
+  a feature installed before with such a module still updates, but no
+  owner can add it to another arena. An owner's settings write that
   began while the section was open and comes to its turn after the op is
   refused (`forbidden`), as it would be if it began then. A module named
   in an owned arena by hand starts with a warning naming any keys its owner wrote into its section

@@ -1230,6 +1230,43 @@ fn a_module_named_for_a_server_settings_section_is_refused() {
         );
         assert_eq!(tree(&dir.0), before, "{id}");
     }
+    // an arena owner's first install of such a bundle, the same
+    for id in ["flag", "rpg"] {
+        let b = bundle(&Spec {
+            module_id: id,
+            feature_extra: "[owner.settings]\nRoundSecs = { min = 10, max = 3600 }\n",
+            ..Spec::default()
+        });
+        let (s, done) = slot();
+        let req = ops::OwnerInstall {
+            arena: "turf".into(),
+            id: ID.into(),
+            version: "0.1.0".into(),
+            bundle: b,
+            settings: BTreeMap::new(),
+        };
+        ops::owner_install(
+            &mut h.zone,
+            Who::default(),
+            req,
+            8,
+            Box::new(|_| true),
+            done,
+        );
+        let e = h.wait(&s).expect_err("unmet");
+        assert_eq!(
+            (e.code, e.stage),
+            ("unmet", Some("checking")),
+            "{id}: {e:?}"
+        );
+        let u = &e.detail.unmet[0];
+        assert_eq!(
+            (u.kind, u.name.as_deref(), u.have.as_deref()),
+            ("module_taken", Some(id), None),
+            "{id}"
+        );
+        assert_eq!(tree(&dir.0), before, "{id}");
+    }
     assert!(oss_server::modules::features::ops::server_section(
         &h.zone, "Flag"
     ));
@@ -1238,6 +1275,73 @@ fn a_module_named_for_a_server_settings_section_is_refused() {
     ));
     h.install(install_req(bundle(&Spec::default()), "0.1.0"))
         .expect("installed");
+}
+
+/// A feature installed before the check on server sections, whose module
+/// has such an id, is still updated (an update that keeps its module adds
+/// it nowhere), but not added to one more arena by its owner, which would
+/// clear the section there (oss-server#714).
+#[test]
+fn a_feature_holding_a_server_section_id_updates_but_goes_in_no_new_arena() {
+    let dir = temp_zone();
+    std::fs::create_dir_all(dir.0.join("arenas/duel")).expect("duel");
+    std::fs::write(dir.0.join("arenas/duel/arena.conf"), ARENA_CONF).expect("duel");
+    let mut h = H::new(&dir);
+    let spec = |version| Spec {
+        version,
+        module_id: "king",
+        feature_extra: "[owner.settings]\nRoundSecs = { min = 10, max = 3600 }\n",
+        ..Spec::default()
+    };
+    assert_eq!(
+        h.install(install_req(bundle(&spec("0.1.0")), "0.1.0"))
+            .expect_err("refused now")
+            .code,
+        "unmet"
+    );
+    // as it was installed before: the same feature, its module renamed in
+    // the record and the zone's configuration
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let p = paths(&dir);
+    let mut records = store::read_records(&p).expect("records");
+    records.get_mut(ID).expect("record").module = Some("king".into());
+    std::fs::write(p.records(), store::records_bytes(&records).expect("bytes")).expect("write");
+    ops::render_records(&mut h.zone).expect("render");
+    let turf = read(&dir, "arenas/turf/arena.conf");
+    assert!(turf.contains("king"), "{turf}");
+    let update = Update {
+        id: ID.into(),
+        version: "0.2.0".into(),
+        bundle: bundle(&spec("0.2.0")),
+        settings: BTreeMap::new(),
+    };
+    h.update(update).expect("updated, its module kept");
+    let (s, done) = slot();
+    let req = ops::OwnerInstall {
+        arena: "duel".into(),
+        id: ID.into(),
+        version: "0.2.0".into(),
+        bundle: bundle(&spec("0.2.0")),
+        settings: BTreeMap::new(),
+    };
+    let before = read(&dir, "arenas/duel/arena.conf");
+    ops::owner_install(
+        &mut h.zone,
+        Who::default(),
+        req,
+        8,
+        Box::new(|_| true),
+        done,
+    );
+    let e = h.wait(&s).expect_err("unmet");
+    assert_eq!(e.code, "unmet", "{e:?}");
+    let u = &e.detail.unmet[0];
+    assert_eq!(
+        (u.kind, u.name.as_deref(), u.have.as_deref()),
+        ("module_taken", Some("king"), None)
+    );
+    assert_eq!(read(&dir, "arenas/duel/arena.conf"), before);
 }
 
 #[test]
