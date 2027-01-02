@@ -1,6 +1,6 @@
 //! Arenas: the core per-arena state every module shares (ASSS `Arena`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::config::ConfigFile;
@@ -88,10 +88,12 @@ impl Arena {
     }
 }
 
-/// The arena table.
+/// The arena table. It keeps arenas in the order they were made (ids only
+/// grow), as ASSS keeps its arena list, so [`Arenas::iter`] and
+/// [`Arenas::ids`] give the same order on every run (oss-server#734).
 #[derive(Default)]
 pub struct Arenas {
-    map: HashMap<ArenaId, Arena>,
+    map: BTreeMap<ArenaId, Arena>,
     by_name: HashMap<String, ArenaId>,
     next: u32,
 }
@@ -142,14 +144,25 @@ impl Arenas {
         self.by_name.get(&name.to_ascii_lowercase()).copied()
     }
 
-    /// All arenas.
+    /// All arenas, in the order they were made.
     pub fn iter(&self) -> impl Iterator<Item = &Arena> {
         self.map.values()
     }
 
-    /// Snapshot of arena ids.
+    /// Snapshot of arena ids, in the order the arenas were made.
     pub fn ids(&self) -> Vec<ArenaId> {
         self.map.keys().copied().collect()
+    }
+
+    /// The order in which a player refused one arena is offered the others:
+    /// public arenas first, then the rest, each in the order they were made.
+    /// `arenaperm`, arena ownership and the required-packs refusal all send
+    /// a refused player to the first arena in this order that will have them
+    /// (oss-server#734).
+    pub fn redirect_order(&self) -> Vec<ArenaId> {
+        let (public, rest): (Vec<&Arena>, Vec<&Arena>) =
+            self.map.values().partition(|a| a.is_public());
+        public.into_iter().chain(rest).map(|a| a.id).collect()
     }
 
     /// Number of arenas.

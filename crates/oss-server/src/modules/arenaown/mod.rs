@@ -1009,24 +1009,23 @@ pub fn may_stay(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId)
 
 /// Sends a player who may not enter `arena` to another arena they may stay
 /// in ([`may_stay`]), as `arenaperm` does, or out of the zone when there is
-/// none: a public arena first, then any other. The caller logs why.
+/// none: the first running one in the zone's redirect order (public arenas
+/// first, then the rest, each in the order they were made;
+/// `Arenas::redirect_order`, oss-server#734). The caller logs why.
 fn keep_out(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
     let base = zone
         .arenas
         .get(arena)
         .map(|a| a.basename.clone())
         .unwrap_or_default();
-    let mut open: Vec<(crate::arena::ArenaId, String)> = zone
-        .arenas
-        .iter()
-        .filter(|a| a.id != arena && a.status == crate::arena::ArenaStatus::Running)
-        .map(|a| (a.id, a.basename.clone()))
-        .collect();
-    open.sort_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)");
-    let other = open
-        .into_iter()
-        .find(|(id, _)| may_stay(zone, player, *id))
-        .map(|(id, _)| id);
+    let other = zone.arenas.redirect_order().into_iter().find(|&id| {
+        id != arena
+            && zone
+                .arenas
+                .get(id)
+                .is_some_and(|a| a.status == crate::arena::ArenaStatus::Running)
+            && may_stay(zone, player, id)
+    });
     match other {
         Some(o) => {
             let to = zone
