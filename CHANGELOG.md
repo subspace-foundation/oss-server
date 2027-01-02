@@ -7,6 +7,18 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Owners may discard their arena** (oss-server#699, zone-link 0.40.0).
+  A new `OwnerControls` kind, `discard`, lets the owner of an arena whose
+  record is active archive it themselves from the site, and revive it
+  later. It is off by default: a zone that doesn't list `discard` is as
+  before, and only staff archive. Co-moderators never may. `archive_arena`
+  now takes `move_players`: an arena with players in it is still refused
+  as `occupied` unless it is `true`, which sends them to arena `0`, for
+  staff as for the owner. An owner's discard and an owner's revive count
+  towards the arena's `WritesPerMinute` with the owner writes, and one past
+  it is refused with `limit_reached`; staff's are neither checked nor
+  counted. See docs/arenaown.md#the-owners-discard.
+
 - **Owner scripts run** (oss-server#312, zone-link 0.27.0 "Owner
   scripts"). A zone that loads `lua` runs an arena's enabled owner scripts
   while owner scripts are on, its record is active (or it is a zone arena)
