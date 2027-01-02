@@ -78,6 +78,13 @@ pub fn periodic_points(reward_points: i32, flags: i32, total_players: i32) -> i3
     pts.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
+/// A freq's points as a ding pays them: held to the `i16` range the
+/// `PeriodicReward` packet carries, so players are shown the points they are
+/// paid. (ASSS truncates the packet's value and pays the full one.)
+fn paid_points(pts: i32) -> i16 {
+    pts.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
 struct Timer(Option<crate::timers::TimerId>);
 
 fn reward(zone: &mut Zone, a: ArenaId) -> bool {
@@ -100,11 +107,11 @@ fn reward(zone: &mut Zone, a: ArenaId) -> bool {
     let mut rewards = Vec::new();
     for (&freq, &n) in &freqs {
         let flags = super::flagcore::count_freq_flags(zone, a, freq as i16);
-        let pts = pp.points(zone, a, freq, n, total, flags);
-        table.insert(freq, pts);
+        let pts = paid_points(pp.points(zone, a, freq, n, total, flags));
+        table.insert(freq, i32::from(pts));
         rewards.push(Reward {
             freq: freq as i16,
-            points: pts as i16,
+            points: pts,
         });
     }
     let mut buf = Vec::with_capacity(1 + 4 * rewards.len());
@@ -191,6 +198,17 @@ impl Module for PointsPeriodicModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_are_paid_within_the_packets_range() {
+        assert_eq!(paid_points(100), 100);
+        assert_eq!(paid_points(-100), -100);
+        assert_eq!(paid_points(32767), i16::MAX);
+        assert_eq!(paid_points(32768), i16::MAX);
+        assert_eq!(paid_points(i32::MAX), i16::MAX);
+        assert_eq!(paid_points(-32769), i16::MIN);
+        assert_eq!(paid_points(i32::MIN), i16::MIN);
+    }
 
     #[test]
     fn extreme_reward_points_are_held_to_the_i32_range() {

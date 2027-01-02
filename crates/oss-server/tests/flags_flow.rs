@@ -595,6 +595,35 @@ fn periodic_turf_rewards() {
     );
 }
 
+/// A reward beyond the `PeriodicReward` packet's `i16` is paid as it is
+/// shown: held to the packet's range, not truncated (#733).
+#[test]
+fn a_periodic_reward_beyond_the_packet_is_paid_as_shown() {
+    for (points, shown) in [("40000", 32767), ("2147483647", 32767), ("-20000", 32767)] {
+        let map = tile_list(&[(100, 100, 170), (200, 200, 170)]);
+        let conf = format!(
+            "[General]\nMap = test.lvl\n[Modules]\nAttachModules = fg_turf points_periodic\n\
+             [Periodic]\nRewardDelay = 1000\nRewardPoints = {points}\n[Team]\nDesiredTeams = 2\n"
+        );
+        let mut h = H::new(&conf, Some(map));
+        let a = h.player("alpha", 0);
+        let b = h.player("bravo", 1);
+        h.touch(a, 0);
+        h.touch(a, 1);
+        h.take(b);
+        h.tick(1000);
+        let r = s2c::PeriodicReward::decode(&of(&h.take(b), s2c::kind::PERIODIC_REWARD)[0])
+            .expect("0x23");
+        let r: Vec<(i16, i16)> = r.rewards.iter().map(|x| (x.freq, x.points)).collect();
+        assert_eq!(r, vec![(0, shown), (1, 0)], "RewardPoints = {points}");
+        assert_eq!(
+            h.zone.players.get(a).map(|p| p.score.flag_points),
+            Some(i32::from(shown)),
+            "RewardPoints = {points}"
+        );
+    }
+}
+
 /// eLVL regions: entering and leaving raise events every
 /// `Misc:RegionCheckInterval`, and no-weapons / no-antiwarp regions strip
 /// those from relayed positions.
