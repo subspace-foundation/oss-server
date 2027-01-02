@@ -136,7 +136,8 @@ impl Ty {
 /// holds at most `MAX_LINE - 1` of those, and the value doesn't end in
 /// `\`. (A value the link takes, at most 1024 characters, is far below the
 /// length; it is checked all the same, since a module's write is not bound
-/// by the link's.)
+/// by the link's.) And `Section:Key` is at most [`ALL_KEY_MAX`], which the
+/// reader keeps whole: a longer key would be read as a shorter one.
 pub fn owner_conf_line_fits(section: &str, key: &str, value: &str) -> bool {
     let escaped = |t: &str| {
         t.chars()
@@ -144,7 +145,10 @@ pub fn owner_conf_line_fits(section: &str, key: &str, value: &str) -> bool {
             .sum::<usize>()
     };
     let line = escaped(section) + 1 + escaped(key) + " = ".len() + escaped(value) + 1;
-    line < crate::config::app::MAX_LINE && !value.ends_with('\\')
+    // a longer `Section:Key` is cut short where it is read (ALL_KEY_MAX)
+    section.len() + 1 + key.len() <= ALL_KEY_MAX
+        && line < crate::config::app::MAX_LINE
+        && !value.ends_with('\\')
 }
 
 /// A choice's options: `a|b|c`, 2–32 options of 1–64 of `A–Z a–z 0–9 _ - .`,
@@ -549,10 +553,6 @@ impl OwnerPolicy {
         )
     }
 
-    /// Reads the owner setting text (zone-link 0.14.0): `entries` are the
-    /// keys and values of `[OwnerSettingText]`, each key
-    /// `<section>.<key>.<Label|Help|Group>`. Returns a warning for each one
-    /// the zone ignores.
     /// Drops what the zone's own modules lock in every arena (0.27.0): a
     /// typed entry or owner setting text for a section named after one of
     /// `modules`, with a warning for each, so `zone_info` never offers a
@@ -588,6 +588,10 @@ impl OwnerPolicy {
         warn
     }
 
+    /// Reads the owner setting text (zone-link 0.14.0): `entries` are the
+    /// keys and values of `[OwnerSettingText]`, each key
+    /// `<section>.<key>.<Label|Help|Group>`. Returns a warning for each one
+    /// the zone ignores.
     pub fn read_text<'a>(
         &mut self,
         entries: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -2919,6 +2923,26 @@ pub fn set_settings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_owner_conf_line_reads_back_as_one_setting() {
+        use super::{ALL_KEY_MAX, owner_conf_line_fits};
+        assert!(owner_conf_line_fits("Misc", "GreetMessage", "a\\b = c"));
+        assert!(!owner_conf_line_fits("Misc", "GreetMessage", "c:\\"));
+        let key = "k".repeat(ALL_KEY_MAX - "Misc:".len());
+        assert!(owner_conf_line_fits("Misc", &key, "1"));
+        assert!(!owner_conf_line_fits("Misc", &format!("{key}k"), "1"));
+        // Latin-1 as written, `=` and `\` twice: 4095 bytes with the newline
+        let room = crate::config::app::MAX_LINE - 1 - "Misc:Motd = ".len() - 1;
+        let v = "=".repeat(room / 2) + &"x".repeat(room % 2);
+        assert!(owner_conf_line_fits("Misc", "Motd", &v));
+        assert!(!owner_conf_line_fits("Misc", "Motd", &format!("{v}x")));
+        let wide = "\u{1D11E}".repeat(room);
+        assert!(
+            owner_conf_line_fits("Misc", "Motd", &wide),
+            "one byte a character"
+        );
+    }
+
     #[test]
     fn all_is_read_first_and_reported() {
         use super::OwnerPolicy;
