@@ -832,12 +832,27 @@ fn write_state(
     Ok(())
 }
 
+/// Whether a feature op under way holds the owner's files in `dir` in its
+/// journal (it cleared the owner's values in a module's section,
+/// zone-link 0.27.0): its rollback would put them back as they were, so
+/// nothing else writes them until it is over.
+fn files_held(zone: &Zone, dir: &Path) -> bool {
+    [STATE, CONF]
+        .iter()
+        .any(|f| crate::modules::features::ops::journal_holds(zone, &dir.join(f)))
+}
+
 /// Puts a pending map in place once nobody is in the arena. Returns
-/// whether one was.
+/// whether one was. Not while a feature op holds the owner's files in its
+/// journal, whose rollback would put them back: the next check puts it in
+/// place.
 pub fn apply_pending(zone: &mut Zone, name: &str) -> bool {
     let Some(dir) = arena_dir(zone, name) else {
         return false;
     };
+    if files_held(zone, &dir) {
+        return false;
+    }
     let old = load(&dir);
     let Some(p) = old.pending_map.clone() else {
         return false;
@@ -951,12 +966,7 @@ impl OwnerWorld for Live<'_> {
             .collect()
     }
     fn owner_files_held(&mut self, arena: &str) -> bool {
-        let Some(dir) = arena_dir(self.w.zone, arena) else {
-            return false;
-        };
-        [STATE, CONF]
-            .iter()
-            .any(|f| crate::modules::features::ops::journal_holds(self.w.zone, &dir.join(f)))
+        arena_dir(self.w.zone, arena).is_some_and(|dir| files_held(self.w.zone, &dir))
     }
     fn owner_values(&mut self, arena: &str) -> Vec<(String, String, String)> {
         arena_dir(self.w.zone, arena)

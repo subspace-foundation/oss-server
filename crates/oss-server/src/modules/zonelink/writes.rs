@@ -1038,8 +1038,6 @@ pub trait OwnerWorld: ArenaWorld {
     fn features(&mut self, _arena: &str) -> Vec<Value> {
         Vec::new()
     }
-    /// The settings the owner set, (section, key, value), without the
-    /// template's: what a settings write replaces, for an exact undo.
     /// Whether the arena owner's files (`owner.json`, `owner.conf`) are
     /// held by a feature op under way, whose rollback would put them back
     /// as they were before it (zone-link 0.27.0: an op that adds a module
@@ -1047,6 +1045,8 @@ pub trait OwnerWorld: ArenaWorld {
     fn owner_files_held(&mut self, _arena: &str) -> bool {
         false
     }
+    /// The settings the owner set, (section, key, value), without the
+    /// template's: what a settings write replaces, for an exact undo.
     fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
         Vec::new()
     }
@@ -2936,6 +2936,14 @@ pub fn set_settings(
     let owned = ArenaOwnerSettings::new(policy, content.as_ref());
     let rows = owner_rows(&owned, changes, false)?;
     active(record)?;
+    // as a site's write waits at its turn ([`finish`]): a feature op's
+    // rollback would put the owner's files back, and lose this write
+    if world.owner_files_held(&name) {
+        return Err(err(
+            "busy",
+            "A feature op is changing this arena; try again.",
+        ));
+    }
     take_minute(world, policy, &name)?;
     values_fit(&owned, &rows)?;
     let had = world.owner_values(&name);

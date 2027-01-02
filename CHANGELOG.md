@@ -37,10 +37,12 @@ notes on GitHub cover what is listed under its version here.
   the module's section out of the arena's own configuration, and out of
   its owner's values, in the same transaction as the op's own settings, so
   the module reads only what its installer wrote. A rollback puts them
-  back; while the op is under way, an owner write to that arena's
-  `owner.json` is refused `busy`, so a rollback can't lose it. Each arena
-  that lost keys is logged as a warning for the operator,
-  naming them. An owner's settings write that began while the section was
+  back. So that a rollback loses no other write, while an op that cleared
+  an owner's values is under way nothing else writes that owner's files:
+  an owner write that changes them (settings, map, files or pack, from a
+  site, `?ownerset` or the assistant) is refused `busy`, and a pending map
+  waits for the next check. Each arena that lost keys is logged as a
+  warning for the operator, naming them. An owner's settings write that began while the section was
   open and comes to its turn after the op is refused (`forbidden`), as it
   would be if it began then. A module named in an owned arena by hand
   starts with a warning naming any keys its owner wrote into its section

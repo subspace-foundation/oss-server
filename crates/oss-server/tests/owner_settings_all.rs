@@ -994,12 +994,28 @@ fn a_write_in_flight_into_a_section_locked_since_is_refused() {
 
 /// While a feature op holds the arena owner's files in its journal (an
 /// op that clears a module's section there, whose rollback would put them
-/// back), an owner write to them is refused `busy`, so the rollback can't
-/// lose it; once the op is over it goes through (oss-server#714).
+/// back), nothing else writes them, so the rollback can't lose a write: a
+/// site's write and an in-zone one (`?ownerset`, the assistant) are
+/// refused `busy`, and a pending map waits. Once the op is over each goes
+/// through (oss-server#714).
 #[test]
 fn an_owner_write_waits_for_a_feature_op_holding_the_owner_files() {
     use oss_server::modules::features::{ops as fops, store};
     let mut t = T::build("OwnerSettings = all", TEMPLATE, &["features"]);
+    // a map waiting for the arena to empty
+    write(
+        &t.dir,
+        "arenas/duel/owner/pending/next.lvl",
+        b"invented map",
+    );
+    let state = std::fs::read(t.dir.join("arenas/duel/owner.json")).unwrap_or_default();
+    let mut state: Value = serde_json::from_slice(&state).unwrap_or_else(|_| json!({}));
+    state["pending_map"] = json!({"name": "next.lvl", "size": 12, "sha256": "00"});
+    write(
+        &t.dir,
+        "arenas/duel/owner.json",
+        state.to_string().as_bytes(),
+    );
     let p = fops::paths(&t.zone);
     let journal = store::Journal {
         op: "install_arena_feature".into(),
@@ -1015,13 +1031,29 @@ fn an_owner_write_waits_for_a_feature_op_holding_the_owner_files() {
         modules: Vec::new(),
     };
     store::write_journal(&p, &journal).expect("journal");
+    let greet = |v: &str| {
+        vec![(
+            "Misc".to_owned(),
+            "GreetMessage".to_owned(),
+            Some(v.to_owned()),
+        )]
+    };
     let res = t.set(one("Misc", "GreetMessage", Some("Hi")));
     assert_eq!(res["error"]["code"], "busy", "{res}");
+    let in_zone = arenaown::set_settings(&mut t.zone, "duel", "Alice", &greet("Yo"));
+    assert_eq!(in_zone.err().map(|e| e.code).as_deref(), Some("busy"));
+    assert!(!arenaown::owner::apply_pending(&mut t.zone, "duel"));
+    assert!(t.dir.join("arenas/duel/owner/pending/next.lvl").is_file());
     assert_eq!(t.setting("Misc", "GreetMessage").as_deref(), Some("Hello."));
     std::fs::remove_file(p.journal()).expect("journal gone");
     let res = t.set(one("Misc", "GreetMessage", Some("Hi")));
     assert!(res["error"].is_null(), "{res}");
     assert_eq!(t.setting("Misc", "GreetMessage").as_deref(), Some("Hi"));
+    let in_zone = arenaown::set_settings(&mut t.zone, "duel", "Alice", &greet("Yo"));
+    assert!(in_zone.is_ok(), "{:?}", in_zone.err());
+    assert_eq!(t.setting("Misc", "GreetMessage").as_deref(), Some("Yo"));
+    assert!(arenaown::owner::apply_pending(&mut t.zone, "duel"));
+    assert!(t.dir.join("arenas/duel/owner/next.lvl").is_file());
 }
 
 /// One captured `tracing` event.

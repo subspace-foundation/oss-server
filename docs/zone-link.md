@@ -186,9 +186,12 @@ rollback puts them back. The section was not
 [locked](arenaown.md#locked-settings) while the module did not run there,
 so an owner may have written keys into it with `OwnerSettings = all`; an
 owner's settings write that began before the op and comes to its turn
-after it is refused (`forbidden`), and while the op is under way an owner
-write to the arena's owner files is refused `busy`, since a rollback would
-put them back as they were. Each arena that lost keys is logged as
+after it is refused (`forbidden`). While an op that cleared an owner's
+values is under way, nothing else writes that owner's files, since its
+rollback would put them back as they were: an owner write that changes
+them (settings, map, files or pack, from a site, `?ownerset` or the
+assistant) is refused `busy`, and a pending map waits for the next check.
+Each arena that lost keys is logged as
 a warning naming them: staff who want a key they wrote there by hand set
 it again after the op. An update that
 keeps its module, `configure_feature` and `set_arena_feature_settings`
