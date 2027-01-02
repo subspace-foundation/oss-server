@@ -833,6 +833,16 @@ enum Standing {
     Refused,
 }
 
+/// Whether `arenaown::may_stay` may send `player` to `arena` as far as its
+/// required packs go: every pack is one they have, or one they are still
+/// to download (the entry hold then waits for it). Only a definite refusal
+/// counts against it: a client that can't take the packs, or packs the
+/// zone can't serve. An arena with no required packs, or in a zone that
+/// doesn't run this module, is fine (oss-server#732).
+pub fn packs_ok(zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
+    standing(zone, player, arena) != Standing::Refused
+}
+
 fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
     let Some(needs) = zone
         .arenas
@@ -932,7 +942,8 @@ impl ArenaEntryGate for Gate {
 }
 
 /// `arenaperm`'s refusal: tell the player and send them to the first running
-/// arena they can enter.
+/// arena they can enter: one whose packs they have now and that the zone's
+/// other entry rules let them stay in (`arenaown::may_stay`, oss-server#732).
 fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     // its arena-only packs, before the player enters (zone-link 0.5.0)
     offer_arena_only(zone, player, arena);
@@ -960,6 +971,7 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
                 .get(id)
                 .is_some_and(|a| a.status == ArenaStatus::Running)
             && standing(zone, player, id) == Standing::Ok
+            && super::arenaown::may_stay(zone, player, id)
     });
     let Some(other) = elsewhere else {
         super::chat::message(

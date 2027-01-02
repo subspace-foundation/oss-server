@@ -3,11 +3,18 @@
 //!
 //! An arena with `General:NeedCap` set may only be entered by players whose
 //! group has that capability. Someone who asks for such an arena is told so
-//! and sent to the first arena they are allowed into instead; if there is no
-//! such arena, the attempt is logged and they stay where they were sent, as
-//! in ASSS. Where `arenaown` runs, an arena it would not let them stay in
-//! (suspended, archived, or invite only to them) is not one they are
-//! allowed into (oss-server#729).
+//! and sent to the first arena they are allowed into instead. An arena the
+//! zone's other entry rules would not let them stay in (suspended,
+//! archived, invite only to them, or requiring packs their client can't
+//! take) is not one they are allowed into: see `arenaown::may_stay`
+//! (oss-server#729, #732).
+//!
+//! With nowhere to send them: if no other arena has a capability they have,
+//! the attempt is logged and they stay where they were sent, as in ASSS.
+//! If there are such arenas but the other rules refuse them all of them,
+//! they are told and disconnected, as `arenaown` and the required-packs
+//! refusal do: leaving them in the arena would let them play without the
+//! capability.
 //!
 //! Load this globally (it is not an arena-attached module): the check runs
 //! for every arena entry in the zone.
@@ -36,17 +43,6 @@ pub fn has_permission(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> bool
         .is_some_and(|c| c.has_capability(zone, player, &cap))
 }
 
-/// Whether `arenaown`, where it runs, would let `player` stay in `arena`.
-fn open_to(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> bool {
-    if !zone.modules.is_loaded("arenaown") {
-        return true;
-    }
-    let Some(base) = zone.arenas.get(arena).map(|a| a.basename.clone()) else {
-        return false;
-    };
-    super::arenaown::open_to(zone, player, &base)
-}
-
 fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     if has_permission(zone, player, arena) {
         return;
@@ -56,19 +52,39 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         .get(arena)
         .map(|a| a.name.clone())
         .unwrap_or_default();
-    let elsewhere = zone
+    let permitted: Vec<ArenaId> = zone
         .arenas
         .ids()
         .into_iter()
-        .filter(|&id| id != arena)
-        .find(|&id| has_permission(zone, player, id) && open_to(zone, player, id));
+        .filter(|&id| id != arena && has_permission(zone, player, id))
+        .collect();
+    let elsewhere = permitted
+        .iter()
+        .copied()
+        .find(|&id| super::arenaown::may_stay(zone, player, id));
     let Some(other) = elsewhere else {
         let who = zone
             .players
             .get(player)
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        tracing::warn!(target: "arenaperm", %who, arena = %name, "no unrestricted arena to send them to");
+        if permitted.is_empty() {
+            tracing::warn!(target: "arenaperm", %who, arena = %name, "no unrestricted arena to send them to");
+            return;
+        }
+        // arenas they have the capability for, all refused them by the
+        // zone's other entry rules (oss-server#732)
+        super::chat::message(
+            zone,
+            player,
+            &format!(
+                "You don't have permission to enter arena {name}, and there is no other arena you may join."
+            ),
+        );
+        tracing::warn!(target: "arenaperm", %who, arena = %name, "no arena they may stay in: disconnecting them");
+        // the message is queued first; kick leaves the arena and the
+        // connection is dropped once leaving the zone is done
+        super::core::kick(zone, player);
         return;
     };
     let to = zone
